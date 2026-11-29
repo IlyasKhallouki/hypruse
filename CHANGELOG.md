@@ -32,7 +32,7 @@ All notable changes to this project are documented here. The format follows
   the reason, as it did on 0.56.
 - The server instructions were 4,471 characters, and Claude Code cuts them
   at 4,096, so the background-mode rules never reached the agent. They are
-  rewritten to under 3,000 characters in every mode, keep every rule, and
+  rewritten to under 3,000 characters in every mode, keep every safety rule, and
   open with what hypruse does, which is what tool search matches on.
 - A misspelled `then` (say `then="Desktop"`) was rejected only after the
   click or keypress had been delivered, so the agent saw an error for an
@@ -57,6 +57,12 @@ All notable changes to this project are documented here. The format follows
 - `then`, and each tool's `action` or `event`, are enums in the tool
   schemas, so a client rejects a value hypruse does not accept before the
   call is made.
+- `desktop` now gives a kind (`launcher`, `bar`, `notifications`, `auth`,
+  `osk`) to about 70 layer namespaces of end-4's dots, dux-shell, Caelestia,
+  Noctalia and Omarchy that it reported as `unknown`, and `panel` is a new
+  kind (Noctalia's panels, which can hold its polkit prompt). A `sequence`
+  now stops when a step opens or closes one of these surfaces, as it
+  already did for rofi or Omarchy's menu.
 
 ## [0.15.2] - 2026-11-24
 
