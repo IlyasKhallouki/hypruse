@@ -227,7 +227,8 @@ def _path(text: str) -> str | None:
         return "accessibility"
     if "with sendshortcut" in text:
         return "sendshortcut"
-    if text.startswith(("clicked ", "click ok", "drag ok", "scroll ok", "move ok")):
+    # a drag answers "drag sent, not verified: ...", and "drag ok" on older hypruse
+    if text.startswith(("clicked ", "click ok", "drag sent, ", "drag ok", "scroll ok", "move ok")):
         return "pointer"
     if text.startswith(("typed ", "pressed ")):
         return "keyboard"
