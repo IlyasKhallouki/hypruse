@@ -159,3 +159,34 @@ def test_the_guarantee_holds_live(live, monkeypatch):
     with pytest.raises(trust.TrustError, match="window="):
         srv.keyboard("type", text="x")
     assert _seat() == live["before"], _MOVED
+
+
+def _by_role(addr: str, role: str) -> dict:
+    found = [c for c in srv._ui_read(addr, actionable=False) if c.get("role") == role]
+    assert found, f"no {role} in {addr}"
+    return found[0]
+
+
+def test_a_slider_a_spin_button_and_a_field_are_set_unseen(live):
+    # yad gives each field a mnemonic label, so a name finds the control
+    # through its label; the slider and the spin button have no name of
+    # their own, so they are read back by role
+    addr = live["open"]("Level:SCL", "Count:NUM", "City", title="hypruse-bg-set")
+    out = str(srv.click_ui(name="Level", window=addr, value=40))
+    assert "accessibility value" in out and "now: 40 (40%)" in out, out
+    assert _by_role(addr, "slider").get("value") == 40.0
+    assert _seat() == live["before"], _MOVED
+
+    out = str(srv.click_ui(name="Count", window=addr, value=7))
+    assert "now: 7 (" in out, out
+    assert _by_role(addr, "spin button").get("value") == 7.0
+    assert _seat() == live["before"], _MOVED
+
+    out = str(srv.click_ui(name="City", window=addr, text="Bonjour ✓"))
+    assert "the field now holds the given text (9 characters)" in out, out
+    assert _control(addr, "City").get("value") == "Bonjour ✓"
+    assert _seat() == live["before"], _MOVED
+
+    with pytest.raises(ValueError, match="outside the range"):
+        srv.click_ui(name="Level", window=addr, value=101)
+    assert _by_role(addr, "slider").get("value") == 40.0

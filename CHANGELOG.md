@@ -28,6 +28,18 @@ All notable changes to this project are documented here. The format follows
   `sequence` steps, because a verb's process lets go of the button when
   it exits. Thanks to @Alelau18, whose fork showed the down and up pair
   and the motion after each warp.
+- `click_ui` can set a control instead of clicking it. `value=` moves a
+  slider or spin button to a number in the control's own units, and
+  `text=` replaces a text field's whole contents, through the
+  accessibility interface (AT-SPI Value and EditableText), in the window
+  you are in or any other, with no pointer and no focus change. The result
+  reads the control back and says when the app holds something else,
+  because a toolkit can answer a write with success and ignore it. A value
+  outside the control's range is refused, a password field needs
+  `allow_auth=true`, and the journal keeps a digest of the text, never the
+  text. The shell verb takes `--value N` and `--text TEXT|-`. Thanks to
+  @connorhet, whose fork showed `set_ui` writing values through AT-SPI and
+  reading them back.
 
 ### Changed
 

@@ -873,6 +873,6 @@ class HypruseBackend(ComputerUseBackend):
 
     def set_value(self, value: str, element: int | None = None) -> ActionResult:
         return _unsupported("set_value", (
-            "hypruse has no set-value verb. For a text field, click it by element, then type; for "
-            "a check box or button, click it by element; for a dropdown, click it and then click "
-            "the option."))
+            "this provider does not map set_value yet. For a text field, click it by element, "
+            "then type; for a check box or button, click it by element; for a dropdown, click it "
+            "and then click the option."))

@@ -137,6 +137,8 @@ def _busctl(address: str, verb: str, *args: str) -> Any:
         raise A11yError(f"busctl {verb} timed out (unresponsive app?)") from exc
     if proc.returncode != 0:
         raise CallRefused(f"busctl {verb} failed: {proc.stderr.strip() or proc.stdout.strip()}")
+    if verb == "set-property":  # it prints nothing when it succeeds
+        return {}
     try:
         return json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
@@ -246,6 +248,22 @@ class Bus:
         if self._wire() is None:
             return _busctl(self.address, "get-property", svc, path, iface, name)["data"]
         return self.call(svc, path, "org.freedesktop.DBus.Properties", "Get", "ss", iface, name)[0]
+
+    def set_prop(self, svc: str, path: str, iface: str, name: str, sig: str, value: Any) -> None:
+        """Write a property: Properties.Set, the value in a variant of the one
+        D-Bus type `sig` ("d" for a number). Raises CallRefused when the app
+        refuses the write, A11yError when it does not answer."""
+        wire = self._wire()
+        if wire is None:
+            _busctl(self.address, "set-property", svc, path, iface, name, sig, str(value))
+            return
+        try:
+            wire.call(svc, path, "org.freedesktop.DBus.Properties", "Set", "ssv",
+                      [iface, name, (sig, value)])
+        except dbuswire.CallError as exc:
+            raise CallRefused(f"setting {name} failed: {exc}") from None
+        except dbuswire.DBusError as exc:
+            raise A11yError(f"setting {name} failed: {exc}") from None
 
     def conn_pid(self, svc: str) -> int | None:
         try:
@@ -1189,5 +1207,58 @@ def do_action(bus: Bus, svc: str, path: str, index: int = 0) -> bool:
     journal.refuse_if_dry("do_action")
     try:
         return bool(bus.call(svc, path, _ACTION, "DoAction", "i", str(index))[0])
+    except (CallRefused, IndexError):
+        return False
+
+
+def value_reading(bus: Bus, svc: str, path: str) -> dict[str, float] | None:
+    """{value, min, max, and percent where the range gives one} of a control
+    with the Value interface, whatever its role (`ui` reads values only for
+    sliders and spin buttons, but a dial or a scroll bar carries one too);
+    None when it has none or it cannot be read."""
+    if "Value" not in _interfaces(bus, svc, path):
+        return None
+    try:
+        current = float(bus.prop(svc, path, _VALUE, "CurrentValue"))
+        low = float(bus.prop(svc, path, _VALUE, "MinimumValue"))
+        high = float(bus.prop(svc, path, _VALUE, "MaximumValue"))
+    except (CallRefused, ValueError, TypeError):
+        return None
+    out: dict[str, float] = {"value": current, "min": low, "max": high}
+    if high > low:
+        out.update(_percent(current, low, high))
+    return out
+
+
+def set_value(bus: Bus, svc: str, path: str, value: float) -> bool:
+    """Move a slider or spin button to `value`, with no pointer. AT-SPI has
+    no method for it: CurrentValue is a writable property, the one libatspi's
+    atspi_value_set_current_value writes. True means the app took the write,
+    not that it holds the value (the ATK bridge reports success whatever
+    the widget did, and a spin button rounds), so the caller reads it back."""
+    journal.refuse_if_dry("set_value")
+    try:
+        bus.set_prop(svc, path, _VALUE, "CurrentValue", "d", float(value))
+    except CallRefused:
+        return False
+    return True
+
+
+def text_field_role(bus: Bus, svc: str, path: str) -> int | None:
+    """The role number of an element whose whole text can be replaced
+    (EditableText), so a caller can refuse a password field; None when its
+    text cannot be replaced."""
+    if "EditableText" not in _interfaces(bus, svc, path):
+        return None
+    return _role_num(bus, svc, path)
+
+
+def set_text(bus: Bus, svc: str, path: str, text: str) -> bool:
+    """Replace a field's whole contents (EditableText.SetTextContents), with
+    no keyboard and no focus; insert_text adds at the caret instead. The
+    reply is the app's word only, so the caller reads it back."""
+    journal.refuse_if_dry("set_text")
+    try:
+        return bool(bus.call(svc, path, _EDITABLE, "SetTextContents", "s", text)[0])
     except (CallRefused, IndexError):
         return False

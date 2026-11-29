@@ -889,6 +889,7 @@ which appends the effect; pointer, keyboard and click_ui take --allow-auth):
           (down and up hold a button across steps: in a sequence only)
   keyboard type TEXT|- [--window ADDR] | key COMBO [--window ADDR]
   click_ui NAME [--window ADDR] [--index I] [--button B] [--double]   or   click_ui --mark N
+           either one also takes --value N or --text TEXT|- to set the control instead
   hypr workspace WS | focus_window ADDR | move_window ADDR WS | close_window ADDR
        | fullscreen [ADDR] | toggle_floating [ADDR]
   launch [--workspace WS] [--wait S] COMMAND...   (the app's own flags after --)

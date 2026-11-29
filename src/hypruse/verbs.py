@@ -199,6 +199,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="pick among ambiguous candidates (0-based)")
     v.add_argument("--button", choices=("left", "right", "middle"), default=_S)
     v.add_argument("--double", action="store_true", default=_S)
+    sets = v.add_mutually_exclusive_group()
+    sets.add_argument("--value", type=float, default=_S, metavar="N",
+                      help="set a slider or spin button to N, in the units ui reports")
+    sets.add_argument("--text", default=_S, metavar="TEXT",
+                      help="replace a text field's whole contents; '-' reads stdin")
     acting(v, auth=True)
     placement(v)
 
@@ -337,6 +342,8 @@ def normalize(verb: str, ns: argparse.Namespace) -> tuple[dict[str, Any], dict[s
     elif verb == "click_ui":
         if ("name" in d) == ("mark" in d):
             raise Usage("pass NAME or --mark N, not both, not neither")
+        if "text" in d:
+            d["text"] = _stdin_text(d["text"])
     elif verb == "launch":
         words = d.pop("command")
         d["command"] = words[0] if len(words) == 1 else shlex.join(words)
@@ -524,7 +531,8 @@ def exit_for(tool: str, result: Any) -> int:
         if tool in ("ui", "marks"):
             return EXIT_NORESULT  # no tree, no matching elements, or the read failed
         if tool == "click_ui":  # a plain string is either the click, or why there was none
-            delivered = result.startswith(("clicked ", "pressed ", "focused "))
+            delivered = result.startswith(("clicked ", "pressed ", "focused ", "set ",
+                                           "replaced "))
             return EXIT_OK if delivered else EXIT_NORESULT
         if tool == "sequence" and ": stopped after" in result.split("\n", 1)[0]:
             return EXIT_NORESULT

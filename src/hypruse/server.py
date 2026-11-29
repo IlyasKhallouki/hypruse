@@ -13,6 +13,7 @@ import base64
 import contextlib
 import functools
 import json
+import math
 import os
 import re
 import shutil
@@ -56,10 +57,11 @@ Launchers, bars, popups and on-screen keyboards are layers, not
 windows, and a listed layer may be dormant, so `screenshot` when
 visibility matters. To click a control in an app, call `click_ui`
 first: it finds the control in the accessibility tree and clicks it in
-one call. `ui` lists controls with their current values; `marks` shows
-a numbered screenshot, then `click_ui(mark=N)`. When an app exposes no
-tree (terminals, canvas UIs, Chrome or Electron without a flag), use
-`screenshot`, `zoom` and `pointer`.
+one call, or with value= or text= sets a slider, spin button or whole
+text field with no pointer. `ui` lists controls with their current
+values; `marks` shows a numbered screenshot, then `click_ui(mark=N)`.
+When an app exposes no tree (terminals, canvas UIs, Chrome or Electron
+without a flag), use `screenshot`, `zoom` and `pointer`.
 
 Acting tools take then='desktop'|'ui'|'screenshot' to return the result
 in the same call. `use_bind` runs a keybind from `binds`, except one
@@ -1142,6 +1144,8 @@ def click_ui(
     then: Then = "none",
     allow_auth: bool = False,
     background: bool | None = None,
+    value: float | None = None,
+    text: str | None = None,
 ) -> list[Any] | str:
     """Click a control by its accessible NAME, or by a `mark` number from
     the last `marks` capture, in ONE call: the control comes from the
@@ -1166,12 +1170,30 @@ def click_ui(
     `then` ('desktop'|'screenshot'|'ui'|'none') appends the result;
     'ui' shows the click's effect on the controls in the same call.
     `allow_auth=true` overrides the refusal to click a system
-    authentication dialog."""
+    authentication dialog.
+    `value` or `text` SETS the control instead of clicking it, in any
+    window, through its accessibility interface: no pointer, no focus
+    change. `value` moves a slider or spin button, in the control's own
+    units (the `value` that `ui` reports, not `percent`); a value outside
+    its range is refused. `text` replaces a text field's whole contents
+    (keyboard types at the caret instead); a password field needs
+    `allow_auth=true`. The result reads the control back, and says so when
+    the app holds something else (a spin button rounds to its digits)."""
     _check_then(then)
     safety.touch("click_ui")
     trust.guard_seat()
     if bool(name) == bool(mark):
         raise ValueError("pass exactly one of `name` or `mark`")
+    setting = value is not None or text is not None
+    if setting:
+        # every argument is checked before the control is looked up
+        if value is not None and text is not None:
+            raise ValueError("pass value or text, not both")
+        if button != "left" or double:
+            raise ValueError("value and text set a control; button and double are for a click")
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int | float)
+                                  or not math.isfinite(value)):
+            raise ValueError(f"value must be a finite number, not {value!r}")
     if mark:
         if not _last_marks or mark not in _last_marks["items"]:
             known = sorted(_last_marks.get("items", {}))
@@ -1226,6 +1248,12 @@ def click_ui(
         x, y = e["x"], e["y"]
         desc = f"{e['role']} {e['name']!r}"
         control = e
+    if setting:
+        # a set needs no pointer and no focus in any window, so the human's
+        # window and a background one take the same path; decide() is asked
+        # only so that the guarantee still refuses background=false
+        bg.decide(True, background)
+        return _set_control(client, control, desc, value, text, then, allow_auth)
     if bg.decide(client["address"] == _active_address(), background):
         if button != "left" or double:
             # the accessibility action is the control's primary one
@@ -1498,6 +1526,120 @@ def _click_in_background(
         elif before:
             msg += "; no change seen"
     return _acted(msg + warning, then, window=client["address"], fallback=False)
+
+
+def _set_control(
+    client: dict[str, Any],
+    control: dict[str, Any],
+    desc: str,
+    value: float | None,
+    text: str | None,
+    then: str,
+    allow_auth: bool,
+) -> list[Any] | str:
+    """click_ui with value= or text=: the control set through its
+    accessibility interface, then read back. The reads that can refuse come
+    before the dry run, so a rehearsal refuses what the real run would."""
+    trust.guard_client(client)  # confinement (the agent's workspaces under the guarantee)
+    trust.guard_auth_client(client, allow_auth)
+    trust.guard_session_lock(True, allow_auth)
+    addr, cls = client["address"], client.get("class", "")
+    if control.get("_unsure"):
+        raise trust.TrustError(_UNSURE.format(addr=addr, cls=cls)
+                               + ", and the change could land in the other window; nothing "
+                               "was set")
+    svc, path = control.get("_svc"), control.get("_path")
+    if not isinstance(svc, str) or not isinstance(path, str):
+        raise trust.TrustError("this control was not resolved through the accessibility tree; "
+                               "nothing was set")
+    bus = a11y.connect()
+    if value is not None:
+        span = a11y.value_reading(bus, svc, path)
+        if span is None:
+            raise ValueError(f"{desc} has no accessibility value to set (it is not a slider or "
+                             "spin button, or its toolkit does not expose one); nothing was set")
+        low, high = span["min"], span["max"]
+        if high > low and not low <= value <= high:
+            raise ValueError(f"{value:g} is outside the range of {desc} ({low:g} to {high:g}); "
+                             "nothing was set")
+        if journal.dry_run():
+            return _acted(f"{_DRY} set {desc} from {span['value']:g} to {value:g} through its "
+                          f"accessibility value in {cls}", then, window=addr)
+        seat = _seat_now()
+        if not a11y.set_value(bus, svc, path, value):
+            raise a11y.A11yError(f"{cls} refused the value for {desc}; nothing was set")
+        time.sleep(0.05)  # let the app apply it before reading back
+        head = f"set {desc} to {value:g} through its accessibility value"
+        seen = _value_read_back(span, value, a11y.value_reading(bus, svc, path))
+    else:
+        text = text or ""  # the caller passed one of the two
+        if a11y.value_reading(bus, svc, path) is not None:
+            # a spin button parses its text only when it commits it (Enter,
+            # or losing focus), so new text could read back while the
+            # number it holds stays the old one
+            raise ValueError(f"{desc} holds a number: set it with value=, not text; nothing "
+                             "was set")
+        role = a11y.text_field_role(bus, svc, path)
+        if role is None:
+            raise ValueError(f"{desc} has no editable text to replace; click_ui it, then type "
+                             "with keyboard; nothing was set")
+        secret = role == a11y.PASSWORD_ROLE  # never read, only set with consent
+        if secret and not allow_auth:
+            raise trust.TrustError(
+                f"{desc} in {cls} is a password field; refusing to set it. "
+                "Pass allow_auth=true only if a human intends this credential entry.")
+        if journal.dry_run():
+            return _acted(f"{_DRY} replace the text of {desc} with {len(text)} characters "
+                          f"through its accessibility text in {cls}", then, window=addr)
+        seat = _seat_now()
+        before = "" if secret else a11y.text_of(bus, svc, path)
+        if not a11y.set_text(bus, svc, path, text):
+            raise a11y.A11yError(f"{cls} refused the text for {desc}; nothing was set")
+        time.sleep(0.05)
+        head = (f"replaced the text of {desc} with {len(text)} characters through its "
+                "accessibility text")
+        seen = ("not read back" if secret
+                else _text_read_back(before, a11y.text_of(bus, svc, path), text))
+    untouched, warning = _seat_report(seat)
+    paren = "no pointer, the human's focus untouched" if untouched else "no pointer"
+    msg = f"{head} ({paren}) in {cls}; {seen}"
+    if not any(c.get("address") == addr for c in hyprctl.query("clients")):
+        msg += "; the window closed"
+    return _acted(msg + warning, then, window=addr, fallback=False)
+
+
+def _reading(span: dict[str, float]) -> str:
+    pct = span.get("percent")
+    return f"{span['value']:g}" + (f" ({pct}%)" if pct is not None else "")
+
+
+def _value_read_back(
+    before: dict[str, float], asked: float, after: dict[str, float] | None
+) -> str:
+    """What a slider or spin button holds after a set. The app's own answer
+    to the write proves nothing (the ATK bridge reports success whatever
+    the widget did), and the app can hold another number than the one
+    given (a spin button rounds to its digits, a slider to its steps)."""
+    if after is None:
+        return "not read back (the app no longer reports a value)"
+    now = after["value"]
+    if math.isclose(now, asked, rel_tol=1e-9, abs_tol=1e-9):
+        return f"now: {_reading(after)}"
+    if math.isclose(now, before["value"], rel_tol=1e-9, abs_tol=1e-9):
+        return f"no change seen: it still reads {_reading(after)}"
+    return (f"now: {_reading(after)}, not the {asked:g} asked for (the app rounds or limits "
+            "it to its own steps)")
+
+
+def _text_read_back(before: str, after: str, text: str) -> str:
+    """What a field holds after its text was replaced, without the text
+    itself: the journal keeps every result line, and text is only ever
+    recorded as a length plus a digest. `ui` shows the value."""
+    if after == text:
+        return f"the field now holds the given text ({len(after)} characters)"
+    if after == before:
+        return "no change seen"
+    return f"the field holds other text than given ({len(after)} characters)"
 
 
 def _seat_now() -> tuple[Any, Any] | None:
@@ -2615,7 +2757,7 @@ _TITLES = {
     "wait_for": "Wait for a desktop event",
     "pointer": "Mouse",
     "keyboard": "Keyboard",
-    "click_ui": "Click a control by name",
+    "click_ui": "Click or set a control by name",
     "hypr": "Windows and workspaces",
     "launch": "Launch an app",
     "use_bind": "Run a keybind",

@@ -745,3 +745,24 @@ def test_desktop_renders_the_window_facts_it_gained(stub, capsys):
     assert verbs.main(["desktop"]) == 0
     assert ('win 0x3 ws 7 mpv "a" at 0,0 10x10 maximized pinned xwayland not-drawn '
             "group 0x3,0x4 tags work on eDP-1 id 18000002\n") in capsys.readouterr().out
+
+
+def test_click_ui_sets_a_value_or_text_from_the_shell(monkeypatch):
+    assert kwargs_of("click_ui", "Volume", "--value", "40") == {"name": "Volume", "value": 40.0}
+    assert kwargs_of("click_ui", "--mark", "2", "--value", "-5") == {"mark": 2, "value": -5.0}
+    assert kwargs_of("click-ui", "City", "--text", "Berlin") == {"name": "City", "text": "Berlin"}
+    monkeypatch.setattr("sys.stdin", __import__("io").StringIO("secret\n"))
+    assert kwargs_of("click_ui", "Password", "--text", "-") == {"name": "Password",
+                                                                 "text": "secret"}
+
+
+def test_value_and_text_together_are_a_usage_error(capsys):
+    with pytest.raises(SystemExit) as e:
+        verbs.main(["click_ui", "Volume", "--value", "1", "--text", "x"])
+    assert e.value.code == verbs.EXIT_USAGE
+    assert "not allowed with argument" in capsys.readouterr().err
+
+
+def test_a_set_is_a_delivered_action():
+    assert verbs.exit_for("click_ui", "set slider 'Volume' to 40 through its ...") == 0
+    assert verbs.exit_for("click_ui", "replaced the text of text 'City' with 6 ...") == 0

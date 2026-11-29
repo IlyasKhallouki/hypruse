@@ -350,6 +350,45 @@ def test_bus_reads_a_property_through_properties_get(monkeypatch):
                                  ["org.a11y.atspi.Accessible", "Name"])
 
 
+def test_a_property_write_goes_out_as_properties_set_with_a_variant(monkeypatch):
+    conn = _FakeConnection(reply=[])
+    monkeypatch.setattr(dbuswire, "connection", lambda address: conn)
+    a11y.Bus("unix:path=/x").set_prop("app", "/s", "org.a11y.atspi.Value", "CurrentValue",
+                                      "d", 40.0)
+    assert conn.calls[0][2:] == ("org.freedesktop.DBus.Properties", "Set", "ssv",
+                                 ["org.a11y.atspi.Value", "CurrentValue", ("d", 40.0)])
+
+
+def test_a_double_in_a_variant_round_trips():
+    args = ["org.a11y.atspi.Value", "CurrentValue", ("d", 40.5)]
+    assert dbuswire.unmarshal("ssv", dbuswire.marshal("ssv", args)) == args[:2] + [40.5]
+
+
+def test_a_refused_write_is_a_refusal_and_a_lost_answer_is_not(monkeypatch):
+    conn = _FakeConnection(error=dbuswire.CallError("org.freedesktop.DBus.Error.PropertyReadOnly",
+                                                    ""))
+    monkeypatch.setattr(dbuswire, "connection", lambda address: conn)
+    bus = a11y.Bus("unix:path=/x")
+    with pytest.raises(a11y.CallRefused):
+        bus.set_prop("app", "/s", "org.a11y.atspi.Value", "CurrentValue", "d", 1.0)
+    conn.error = dbuswire.DBusError("no answer to Set within 10 s")
+    with pytest.raises(a11y.A11yError) as err:
+        bus.set_prop("app", "/s", "org.a11y.atspi.Value", "CurrentValue", "d", 1.0)
+    assert not isinstance(err.value, a11y.CallRefused)
+
+
+def test_a_busctl_property_write_prints_nothing_and_is_not_an_error(monkeypatch):
+    monkeypatch.setattr(a11y.shutil, "which", lambda n: "/usr/bin/busctl")
+    argv = []
+    monkeypatch.setattr(a11y.subprocess, "run", lambda a, **k: argv.append(a) or
+                        subprocess.CompletedProcess(a, 0, "", ""))
+    # conftest makes dbuswire.connection raise Unreachable: the busctl path
+    a11y.Bus("unix:path=/x").set_prop("app", "/s", "org.a11y.atspi.Value", "CurrentValue",
+                                      "d", 40.0)
+    assert argv == [["busctl", "--json=short", "--address", "unix:path=/x", "set-property",
+                     "app", "/s", "org.a11y.atspi.Value", "CurrentValue", "d", "40.0"]]
+
+
 def test_a_refusal_reads_as_absence_and_a_lost_answer_does_not(monkeypatch):
     # an object the app says is gone has no children; an app that did not
     # answer must not pass for one with no children
