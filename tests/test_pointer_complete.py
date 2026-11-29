@@ -148,6 +148,23 @@ def test_modifiers_press_in_order_and_release_in_reverse_on_one_keyboard():
                     (3, wire.PRESSED)]
 
 
+def test_held_modifiers_are_announced_in_the_modifiers_event_after_their_keys():
+    # Hyprland's virtual keyboard turns key events into pressed keys only;
+    # the modifier state that mouse binds and native clients read comes from
+    # zwp_virtual_keyboard_v1.modifiers
+    p = WirePointer()
+    p.mod_keys(["ctrl", "shift"], wire.PRESSED)
+    p.mod_keys(["ctrl", "shift"], wire.RELEASED)
+    p.mod_keys(["alt", "logo"], wire.PRESSED)
+    on_kb = [(op, body) for obj, op, body in p.sent if obj == p._mod_kb]
+    assert [op for op, _ in on_kb] == [wire.VK_KEY, wire.VK_KEY, wire.VK_MODIFIERS] * 3
+    # depressed, latched, locked, group; the masks of the keymap's real
+    # modifiers: Shift 1, Control 4, Mod1 (alt) 8, Mod4 (super) 64
+    assert [struct.unpack("<IIII", body) for op, body in on_kb if op == wire.VK_MODIFIERS] == [
+        (5, 0, 0, 0), (0, 0, 0, 0), (72, 0, 0, 0)]
+    assert p.roundtrips == 4  # the keyboard's creation, then one per call
+
+
 def test_a_keyboard_on_a_named_seat_goes_on_that_seat_and_binds_no_other():
     p = WirePointer()
     p._seat = 33  # HYPRUSE_SEAT named a seat, bound when the pointer was made

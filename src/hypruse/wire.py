@@ -429,7 +429,13 @@ class VirtualPointer:
         to hold them through a click, drag or scroll. They live on a virtual
         keyboard of this same connection, made once with every modifier in
         MOD_KEYS, so the keys and the button reach the compositor in the
-        order sent and no keyboard is made or destroyed per click."""
+        order sent and no keyboard is made or destroyed per click.
+
+        The keys alone do not hold anything. Hyprland's virtual keyboard
+        records a key event as a pressed key and leaves its modifier state
+        alone; that state, which mouse binds and native clients read, comes
+        only from the modifiers request. So after the keys, the pressed set
+        is announced there, and cleared after the release, as wtype does."""
         if self._mod_kb is None:
             keymap, _ = _keymap_for_combo(None, list(MOD_KEYS))
             kb = self._new_keyboard()
@@ -437,6 +443,8 @@ class VirtualPointer:
             self._mod_kb = kb
         for body in mod_key_bodies(mods, state):
             self._send(self._mod_kb, VK_KEY, body)
+        depressed = mod_mask(mods) if state == PRESSED else 0
+        self._send(self._mod_kb, VK_MODIFIERS, struct.pack("<IIII", depressed, 0, 0, 0))
         self._roundtrip()
 
     def close(self) -> None:
@@ -565,6 +573,20 @@ def mod_key_bodies(mods: list[str], state: int) -> list[bytes]:
     order = list(mods) if state == PRESSED else list(reversed(mods))
     t = _now_ms()
     return [struct.pack("<III", t, MOD_KEYS.index(m) + 1, state) for m in order]
+
+
+# XKB's eight real modifiers, in mask-bit order. A keymap's modifier_map
+# names one of these for each modifier key, which fixes that key's mask bit.
+XKB_REAL_MODS = ("Shift", "Lock", "Control", "Mod1", "Mod2", "Mod3", "Mod4", "Mod5")
+
+
+def mod_mask(mods: list[str]) -> int:
+    """The modifier mask that holding `mods` sets on a keymap from
+    _keymap_for_combo: shift 1, ctrl 4, alt 8, super 64, OR'd together."""
+    mask = 0
+    for m in mods:
+        mask |= 1 << XKB_REAL_MODS.index(COMBO_MOD_XKB[m])
+    return mask
 
 
 class VirtualKeyboard(VirtualPointer):
