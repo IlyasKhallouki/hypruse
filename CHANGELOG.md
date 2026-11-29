@@ -23,9 +23,8 @@ All notable changes to this project are documented here. The format follows
   in the background (`keyboard` with `window=`, or a `sequence` step): the
   key went into `hyprctl dispatch sendshortcut`, and released hyprctl ran
   the text after `/--batch;` as a separate command. Key names must now be
-  XKB keysym names, and hypruse no longer passes `/--batch`, `/hyprpaper`,
-  `/hyprsunset` or `/instances` inside any `hyprctl` argument, so a `launch`
-  command containing one is refused with the reason instead of misrouted.
+  XKB keysym names, and hypruse refuses to pass `/--batch` inside any
+  `hyprctl` argument, in a dry run too.
 
 ## [0.15.2] - 2026-11-24
 

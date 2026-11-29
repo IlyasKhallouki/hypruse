@@ -1484,6 +1484,7 @@ def _workspace(name: str) -> str:
             f"{name!r} is not a workspace: {''.join(bad)!r} cannot appear in one. "
             "Use a number, a name, or special:name."
         )
+    hyprctl.refuse_batch_token(name)  # in a dry run too, which never reaches hyprctl
     return name
 
 
@@ -1760,6 +1761,8 @@ def launch(
     note."""
     safety.touch("launch")
     wait_s = min(max(wait_s, 1.0), 30.0)
+    # refused here, not by hyprctl, so a dry run refuses what the real call would
+    hyprctl.refuse_batch_token(command)
     # Background mode: with no workspace, automatic mode and the guarantee
     # open the app on the next agent workspace that is off screen
     # (background=false refuses under the guarantee, here); the guarantee
@@ -1979,6 +1982,7 @@ def use_bind(combo: str, then: str = "none") -> list[Any] | str:
             "`hypr` for window and workspace ops, `launch` for apps."
         )
     action, arg = bind["action"], bind.get("arg", "")
+    hyprctl.refuse_batch_token(arg)  # a rehearsal must refuse what the real call would
     if journal.dry_run():
         return _acted(f"{_DRY} run {bind['combo']}: {action} {arg}".rstrip(), then)
     hyprctl.dispatch(action, *([arg] if arg else []))

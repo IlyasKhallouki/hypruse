@@ -33,24 +33,28 @@ class HyprctlError(RuntimeError):
 
 
 # Released hyprctl (through 0.57.2) routes a request by searching the whole
-# joined command line for these tokens, and runs a "/--batch" request as
-# ';'-separated commands, so an argument carrying one can misroute the call
-# or smuggle in a second command. hypruse never needs them inside an
-# argument, so it refuses instead of sending (Hyprland main, 59792259d,
-# routes on the command word alone).
-_HYPRCTL_ROUTE_TOKENS = ("/--batch", "/hyprpaper", "/hyprsunset", "/instances")
+# joined command line for "/--batch", and runs a request that has it as
+# ';'-separated commands, so an argument carrying it can smuggle in a second
+# command. This is the one token refused: "/hyprpaper", "/hyprsunset" and
+# "/instances" only misroute a request that fails on released hyprctl
+# anyway, and they work on Hyprland main (59792259d, which routes on the
+# command word alone), where a launch like `nvim hyprpaper.conf` is fine.
+_BATCH_TOKEN = "/--batch"
+
+
+def refuse_batch_token(text: str) -> None:
+    """Refuse an argument released hyprctl would split into a second command."""
+    if _BATCH_TOKEN in text:
+        raise HyprctlError(
+            f"refusing to send {_BATCH_TOKEN!r} inside a hyprctl argument: released "
+            "hyprctl (through 0.57.2) would run the text after it as separate commands"
+        )
 
 
 def _run(*args: str) -> str:
     # batch_query's own leading "--batch" flag is the one legitimate use
     checked = args[1:] if args and args[0] == "--batch" else args
-    joined = " ".join(checked)
-    hit = next((t for t in _HYPRCTL_ROUTE_TOKENS if t in joined), None)
-    if hit is not None:
-        raise HyprctlError(
-            f"refusing to send {hit!r} inside a hyprctl argument: released hyprctl "
-            "would route the request elsewhere or run part of it as a separate command"
-        )
+    refuse_batch_token(" ".join(checked))
     if shutil.which("hyprctl") is None:
         raise HyprctlError("hyprctl not found, hypruse needs a running Hyprland session")
     try:

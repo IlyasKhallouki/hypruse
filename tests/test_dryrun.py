@@ -193,6 +193,32 @@ def test_the_auth_guard_still_refuses(dry, monkeypatch):
         srv.pointer("click", x=10, y=10)
 
 
+# released hyprctl runs the text after "/--batch" as a separate command, and
+# a rehearsal that returned its plan would say yes to what the real call refuses
+
+
+def test_a_workspace_name_with_the_batch_token_is_refused_in_a_dry_run(dry):
+    with pytest.raises(hyprctl.HyprctlError, match="/--batch"):
+        srv.hypr("workspace", workspace="x/--batch")
+    assert dry == []
+
+
+def test_a_launch_command_with_the_batch_token_is_refused_in_a_dry_run(dry):
+    with pytest.raises(hyprctl.HyprctlError, match="/--batch"):
+        srv.launch("foot /--batch;exec true")
+    assert dry == []
+
+
+def test_a_bind_argument_with_the_batch_token_is_refused_in_a_dry_run(dry, monkeypatch):
+    monkeypatch.setattr(
+        hyprctl, "find_bind",
+        lambda combo: {"combo": "SUPER+F", "action": "exec", "arg": "foot /--batch;exec true"},
+    )
+    with pytest.raises(hyprctl.HyprctlError, match="/--batch"):
+        srv.use_bind("SUPER+F")
+    assert dry == []
+
+
 def test_a_locked_session_still_refuses(dry, monkeypatch):
     monkeypatch.setattr(trust, "session_locked", lambda: "hyprlock")
     with pytest.raises(trust.TrustError, match="session is locked"):
