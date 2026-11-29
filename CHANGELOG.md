@@ -13,6 +13,12 @@ All notable changes to this project are documented here. The format follows
   only, and hypruse raised its own errors. Every tool error now reaches the
   agent with its reason, as it always did on mcp 1. A crash also keeps its
   message, and its traceback goes to the server log.
+- With `HYPRUSE_MARK=1`, the class of a window the agent launched went into
+  `hyprctl notify` as given. Every released `hyprctl` through 0.57.2 runs a
+  request as a `;`-separated batch when `/--batch` appears anywhere in it,
+  so an app that named its own window class that way could run a
+  compositor command. Notification text now reaches `hyprctl` without `;`,
+  `/` or line breaks.
 
 ## [0.15.2] - 2026-11-24
 

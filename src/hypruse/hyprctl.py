@@ -402,11 +402,19 @@ def border_rule(tag: str, color: str) -> None:
     raise HyprctlError(f"no windowrule spelling this Hyprland accepts for tag {tag}")
 
 
+# hyprctl up to 0.57.2 routes a request by searching the WHOLE joined command
+# line for "/--batch", "/hyprpaper", "/hyprsunset" and "/instances", and the
+# compositor runs a batch as ';'-separated commands. Notify text can carry a
+# window class an app chose, so neither character reaches hyprctl from it,
+# and no newline either (Hyprland main fixed the routing in 59792259d).
+_NOTIFY_UNSAFE = str.maketrans({";": " ", "/": " ", "\n": " ", "\r": " "})
+
+
 def notify(message: str, ms: int = 4000, icon: int = -1, color: str = "0") -> None:
     """Show a Hyprland on-screen notification. Best-effort: a notify failure
     must never break the action that triggered it."""
     with contextlib.suppress(HyprctlError):
-        _run("notify", str(icon), str(ms), color, message)
+        _run("notify", str(icon), str(ms), color, message.translate(_NOTIFY_UNSAFE))
 
 
 def cursor_pos() -> tuple[int, int]:
