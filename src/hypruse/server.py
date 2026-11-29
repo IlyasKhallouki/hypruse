@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -2516,12 +2517,38 @@ _TITLES = {
 # once would share the held keys, the seat baseline and the journal.
 _TOOL_LOCK = threading.Lock()
 
+# Every hypruse error class is a RuntimeError, and argument errors are
+# ValueErrors: those are refusals hypruse meant to make. Anything else is a
+# bug, and its traceback goes to stderr (the client's server log) as well.
+_ANTICIPATED = (RuntimeError, ValueError)
+
+
+def _tool_error_class() -> type[Exception]:
+    """The SDK's ToolError, the one exception whose message the SDK hands
+    to the model. mcp 2 replaces any other with 'Error executing tool
+    <name>', which is how every refusal lost its reason there."""
+    try:
+        from mcp.server.mcpserver.exceptions import ToolError
+    except ImportError:
+        from mcp.server.fastmcp.exceptions import ToolError
+    return ToolError
+
 
 def _one_at_a_time(fn: Callable[..., Any]) -> Callable[..., Any]:
+    tool_error = _tool_error_class()
+
     @functools.wraps(fn)  # the SDK reads the signature and docstring through this
     def call(*args: Any, **kwargs: Any) -> Any:
         with _TOOL_LOCK:
-            return fn(*args, **kwargs)
+            try:
+                return fn(*args, **kwargs)
+            except tool_error:
+                raise
+            except Exception as exc:
+                if not isinstance(exc, _ANTICIPATED):
+                    traceback.print_exc(file=sys.stderr)
+                raise tool_error(str(exc) or type(exc).__name__) from exc
+
     return call
 
 

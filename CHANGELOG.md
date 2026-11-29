@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- On mcp 2, a refusal reached the agent as the bare text "Error executing
+  tool <name>": the SDK hands the model the message of its own `ToolError`
+  only, and hypruse raised its own errors. Every tool error now reaches the
+  agent with its reason, as it always did on mcp 1. A crash also keeps its
+  message, and its traceback goes to the server log.
+
 ## [0.15.2] - 2026-11-24
 
 ### Fixed

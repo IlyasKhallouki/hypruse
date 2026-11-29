@@ -48,12 +48,12 @@ def wire(obj, field: str):
     return obj.model_dump(by_alias=True)[field]
 
 
-def call(tool: str, args: dict, mode: str):
+def call(tool: str, args: dict, mode: str, env: dict | None = None):
     async def go():
         params = StdioServerParameters(
             command=sys.executable,
             args=["-m", "hypruse"],
-            env={**os.environ, "HYPRUSE_SCREENSHOT_MODE": mode},
+            env={**os.environ, "HYPRUSE_SCREENSHOT_MODE": mode, **(env or {})},
         )
         async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
             await session.initialize()
@@ -69,6 +69,18 @@ def test_desktop_roundtrip():
     text = next(c.text for c in result.content if isinstance(c, TextContent))
     state = json.loads(text)
     assert state["monitors"]
+
+
+@needs_hyprland
+def test_a_refusal_arrives_with_its_reason():
+    # A combo nobody binds: use_bind refuses after reading the bind list,
+    # before any dispatch. Dry run too, so nothing could be delivered even
+    # if the refusal regressed.
+    result = call("use_bind", {"combo": "SUPER+CTRL+ALT+SHIFT+F24"}, "file",
+                  env={"HYPRUSE_DRYRUN": "1"})
+    assert wire(result, "isError")
+    text = " ".join(c.text for c in result.content if isinstance(c, TextContent))
+    assert "no keybind" in text, text
 
 
 JPEG_MAGIC = b"\xff\xd8\xff"
