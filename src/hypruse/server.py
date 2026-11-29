@@ -2319,12 +2319,6 @@ def sequence(
     pointer, keyboard and click_ui step that does not set its own, and
     background=true refuses a hypr step that takes the human's view."""
     _check_then(then)
-    for i, step in enumerate(steps or []):
-        if "then" in step:
-            try:
-                _check_then(step["then"])
-            except ValueError as exc:
-                raise ValueError(f"step {i}: {exc}") from None
     safety.touch("sequence")
     if not steps:
         raise ValueError("sequence needs at least one step")

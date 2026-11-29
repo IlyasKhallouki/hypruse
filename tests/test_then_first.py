@@ -32,12 +32,11 @@ def test_a_bad_then_is_refused_before_anything_runs(nothing_may_run, tool, args)
         tool(**args, then="Desktop")
 
 
-def test_sequence_refuses_a_bad_step_then_before_step_zero(nothing_may_run):
-    steps = [
-        {"op": "keyboard", "action": "key", "keys": "esc"},
-        {"op": "hypr", "action": "workspace", "workspace": "2", "then": "Desktop"},
-    ]
-    with pytest.raises(ValueError, match="step 1"):
+def test_a_steps_own_then_is_still_ignored(nothing_may_run):
+    # _dispatch_step drops a step's `then` (the sequence's own `then` observes
+    # the end), so refusing a value nothing reads would break working calls
+    steps = [{"op": "keyboard", "action": "key", "keys": "esc", "then": "Desktop"}]
+    with pytest.raises(AssertionError, match="started acting"):
         server.sequence(steps=steps)
 
 
