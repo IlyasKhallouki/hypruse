@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.15.3] - 2026-11-29
+
 ### Fixed
 
 - On mcp 2, a refusal reached the agent as the bare text "Error executing
