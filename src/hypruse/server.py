@@ -1918,9 +1918,10 @@ def binds() -> list[dict[str, Any]]:
     with the combo (it runs the bound action). An action of `lua` means the
     bind is in a Lua Hyprland config, which nothing can run from outside:
     read its description and do the same thing with `hypr` or `launch`.
-    NOTE: the `keyboard` tool canNOT trigger these compositor binds
-    (synthetic keys reach apps, not Hyprland's bind matcher), so do not try
-    to press them."""
+    Hyprland 0.57 and later is Lua-only, so there every bind reads `lua` and
+    `use_bind` cannot run it. NOTE: the `keyboard` tool canNOT trigger these
+    compositor binds (synthetic keys reach apps, not Hyprland's bind
+    matcher), so do not try to press them."""
     return hyprctl.binds()
 
 
@@ -1977,8 +1978,8 @@ def use_bind(combo: str, then: str = "none") -> list[Any] | str:
         ) else ""
         raise ValueError(
             f"{bind['combo']} is bound in a Lua Hyprland config, and Hyprland exposes "
-            "no way to run a Lua bind over IPC. No tool can run it and retrying will "
-            f"not help.{described} Do the action directly instead: "
+            "no supported way to run a Lua bind over IPC. No tool can run it and "
+            f"retrying will not help.{described} Do the action directly instead: "
             "`hypr` for window and workspace ops, `launch` for apps."
         )
     action, arg = bind["action"], bind.get("arg", "")
@@ -2479,8 +2480,9 @@ _READONLY_DOCS = {
     description when the config provides one. This is how the desktop's
     owner drives it; read them to understand the owner's workflows. An
     action of `lua` means the bind is in a Lua Hyprland config, so only its
-    combo and description are readable. Running a bind is an acting
-    operation and is disabled in read-only mode.""",
+    combo and description are readable. Hyprland 0.57 and later is Lua-only,
+    so there every bind reads `lua` and no tool can run it. Running a bind
+    is an acting operation and is disabled in read-only mode.""",
 }
 
 # Observation tools register in BOTH modes (docstrings become the MCP tool

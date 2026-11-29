@@ -77,8 +77,9 @@ def test_parse_binds_drops_mouse_binds():
     assert not any("mouse" in b["combo"] for b in parsed)
 
 
-# A Lua config binds closures, not named dispatchers: Hyprland reports every
-# one as `__lua` with a registry index, and never sets the `mouse` flag.
+# A Lua config binds closures, not named dispatchers: Hyprland 0.56 reports
+# every Lua bind as `__lua` with a registry index, and never sets the
+# `mouse` flag.
 LUA_RAW = [
     {
         "modmask": 64,

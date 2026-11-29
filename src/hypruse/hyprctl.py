@@ -710,9 +710,12 @@ def modmask_to_names(mask: int) -> list[str]:
 # always with a Lua registry index as its arg: the pseudo-dispatcher `__lua`
 # (0.56), `HL.Dispatcher(<name>)` for a built-in dispatcher object (0.57),
 # and `function: 0x...` for a closure (0.57). The index means nothing outside
-# the compositor and no IPC route calls the handler, so parse_binds reports
-# the fact instead of the number: the combo and the description still say
-# what the owner's workflow IS, which is most of what `binds` is for.
+# the compositor and there is no supported IPC route to the handler (0.57's
+# Lua dispatch can reach the registry through the `debug` library, but the
+# index is display-only and refs are recycled after a reload, so running it
+# could call a different function). parse_binds therefore reports the fact
+# instead of the number: the combo and the description still say what the
+# owner's workflow IS, which is most of what `binds` is for.
 _LUA_HANDLER = re.compile(r"__lua|HL\.Dispatcher\(.*\)|function: 0x[0-9a-fA-F]+")
 LUA_BIND = "lua"
 
@@ -722,10 +725,10 @@ def _is_lua_handler(dispatcher: str) -> bool:
 
 
 # A bind on a device that is not the keyboard. `mouse` is the hyprlang
-# manager's own flag and a Lua config never sets it, so the key name has to
-# be read too. Prefixes, not bare words: `mouse_up`/`mouse_down` are the
-# scroll binds, and those DO carry a real dispatcher, so they stay listed
-# and use_bind still runs them.
+# manager's own flag; a 0.56 Lua config never sets it and 0.57 sets it for
+# button binds, so the key name has to be read too. Prefixes, not bare
+# words: `mouse_up`/`mouse_down` are the scroll binds, and those DO carry a
+# real dispatcher, so they stay listed and use_bind still runs them.
 _UNPRESSABLE_KEYS = ("mouse:", "switch:")
 
 
