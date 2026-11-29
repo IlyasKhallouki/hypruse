@@ -374,6 +374,7 @@ class VirtualPointer:
         vk = [(n, v) for n, i, v in self._globals_cache if i == VK_INTERFACE]
         if not vk:
             raise WireError(f"compositor does not advertise {VK_INTERFACE}")
+        seat = self._seat or self._bind_default_seat()
         name, version = vk[0]
         mgr = self._new_id()
         self._send(
@@ -384,9 +385,32 @@ class VirtualPointer:
             + struct.pack("<II", min(version, 1), mgr),
         )
         kb = self._new_id()
-        self._send(mgr, VK_CREATE, struct.pack("<II", self._seat, kb))
+        self._send(mgr, VK_CREATE, struct.pack("<II", seat, kb))
         self._roundtrip()
         return kb
+
+    def _bind_default_seat(self) -> int:
+        """Bind the compositor's wl_seat and return its object id, for a
+        keyboard on the default seat.
+
+        A pointer on the default seat passes 0, because
+        create_virtual_pointer's seat is nullable. create_virtual_keyboard's
+        is not: libwayland-server rejects a null seat there, and the
+        compositor posts an error and drops the whole connection, pointer
+        included. wtype binds the advertised wl_seat for the same call.
+        Hyprland advertises one; if a compositor advertises several, this
+        takes the first. The object is only passed as an argument, so
+        version 1 is enough."""
+        seats = [n for n, i, _ in self._globals_cache if i == SEAT_INTERFACE]
+        if not seats:
+            raise WireError(f"compositor does not advertise {SEAT_INTERFACE}")
+        oid = self._new_id()
+        self._send(
+            self._registry,
+            0,
+            struct.pack("<I", seats[0]) + wl_string(SEAT_INTERFACE) + struct.pack("<II", 1, oid),
+        )
+        return oid
 
     def _upload_keymap(self, kb: int, keymap: bytes) -> None:
         """The protocol requires a keymap before any key event, passed as an fd."""

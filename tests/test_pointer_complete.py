@@ -56,7 +56,7 @@ class WirePointer(wire.VirtualPointer):
         self._version = 2
         self._pos = None
         self._mod_kb = None
-        self._globals_cache = [(9, wire.VK_INTERFACE, 1)]
+        self._globals_cache = [(7, wire.SEAT_INTERFACE, 9), (9, wire.VK_INTERFACE, 1)]
 
     def _send(self, obj, opcode, body=b""):
         self.sent.append((obj, opcode, body))
@@ -71,6 +71,23 @@ class WirePointer(wire.VirtualPointer):
 
 def _motion(body):
     return struct.unpack("<Iii", body)[1:]
+
+
+def _binds(p):
+    """The registry binds a pointer sent: (global name, interface, new id)."""
+    out = []
+    for obj, op, body in p.sent:
+        if obj == p._registry and op == 0:
+            slen = struct.unpack_from("<I", body, 4)[0]
+            out.append((struct.unpack_from("<I", body)[0], body[8:8 + slen - 1].decode(),
+                        struct.unpack_from("<I", body, len(body) - 4)[0]))
+    return out
+
+
+def _creates(p):
+    """The bodies of the create_virtual_keyboard requests a pointer sent."""
+    return [body for obj, op, body in p.sent
+            if op == wire.VK_CREATE and obj not in (wire.DISPLAY_ID, p._registry, p._pointer)]
 
 
 def test_a_nudge_goes_one_pixel_right_and_back_in_two_frames():
@@ -113,9 +130,11 @@ def test_modifiers_press_in_order_and_release_in_reverse_on_one_keyboard():
     p.mod_keys(["ctrl", "shift"], wire.RELEASED)
     p.mod_keys(["alt"], wire.PRESSED)
     kb = p._mod_kb
-    creates = [body for obj, op, body in p.sent
-               if op == wire.VK_CREATE and obj not in (wire.DISPLAY_ID, p._registry)]
-    assert creates == [struct.pack("<II", 0, kb)]  # one keyboard, on the default seat
+    # one keyboard, on the wl_seat bound for it: create_virtual_keyboard's
+    # seat cannot be null, so on the default seat it is never 0
+    seats = [(name, oid) for name, iface, oid in _binds(p) if iface == wire.SEAT_INTERFACE]
+    assert len(seats) == 1 and seats[0][0] == 7 and seats[0][1] != 0
+    assert _creates(p) == [struct.pack("<II", seats[0][1], kb)]
     assert len(p.keymaps) == 1 and p.keymaps[0][0] == kb
     keymap = p.keymaps[0][1]
     for sym in (b"Shift_L", b"Control_L", b"Alt_L", b"Super_L"):
@@ -127,6 +146,22 @@ def test_modifiers_press_in_order_and_release_in_reverse_on_one_keyboard():
     assert keys == [(2, wire.PRESSED), (1, wire.PRESSED),
                     (1, wire.RELEASED), (2, wire.RELEASED),
                     (3, wire.PRESSED)]
+
+
+def test_a_keyboard_on_a_named_seat_goes_on_that_seat_and_binds_no_other():
+    p = WirePointer()
+    p._seat = 33  # HYPRUSE_SEAT named a seat, bound when the pointer was made
+    p.mod_keys(["ctrl"], wire.PRESSED)
+    assert [iface for _, iface, _ in _binds(p)] == [wire.VK_INTERFACE]
+    assert _creates(p) == [struct.pack("<II", 33, p._mod_kb)]
+
+
+def test_no_keyboard_is_made_without_a_seat_to_put_it_on():
+    p = WirePointer()
+    p._globals_cache = [(9, wire.VK_INTERFACE, 1)]
+    with pytest.raises(wire.WireError, match="wl_seat"):
+        p.mod_keys(["ctrl"], wire.PRESSED)
+    assert _creates(p) == []
 
 
 # --- the input layer: order of events on a fake pointer ------------------------
