@@ -52,6 +52,7 @@ def test_the_rules_that_used_to_fall_off_the_end_arrive(reload_with):
     assert "read its state with `ui`" in auto
     assert "background=false takes over the human's screen" in auto
     assert "A refusal says why" in auto
+    assert "check them with `ui`" in " ".join(auto.split())
     guarantee = reload_with({"HYPRUSE_BACKGROUND": "1"})._instructions
     assert "GUARANTEED" in guarantee
     assert "Read a hidden window's" in guarantee

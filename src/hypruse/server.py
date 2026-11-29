@@ -74,9 +74,10 @@ and leaves their cursor, focus and workspace alone: `click_ui` presses
 the control through accessibility, keyboard(window=...) types into that
 window alone, and `launch` with no workspace opens the app on an agent
 workspace ({workspaces}). Each result says which method ran; a WARNING
-means the human's focus moved, so stop and tell them. The pointer
-cannot work in the background, so use `click_ui` there. A hidden
-window's screenshot can be stale: read its state with `ui`.
+means the human's focus moved, so stop and tell them. A pressed button
+or sent keys carry no value to read back: check them with `ui`. The
+pointer cannot work in the background, so use `click_ui` there. A
+hidden window's screenshot can be stale: read its state with `ui`.
 background=false takes over the human's screen, so pass it only when
 they expect it."""
 
