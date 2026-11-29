@@ -357,6 +357,15 @@ def test_read_only_hints_do_not_name_tools_that_are_not_there(monkeypatch):
     assert "hypr(" not in str(e.value) and "ask the human" in str(e.value)
 
 
+def test_a_floating_window_off_every_monitor_is_brought_back_with_center_window():
+    # it used to be told to tile the window, which also rearranges the
+    # windows it would tile among
+    reason = "it sits off every monitor, and focusing does not move it"
+    hint = screenshot._bring_forward({"address": "0xo"}, reason)
+    assert "hypr(action='center_window', target='0xo')" in hint
+    assert "toggle_floating" not in hint
+
+
 def test_a_missing_grim_is_reported_as_missing(monkeypatch):
     def gone(args):
         raise screenshot.ScreenshotError("grim not found, install grim for screenshots")

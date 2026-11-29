@@ -383,6 +383,46 @@ def _lua_setprop(window: str, prop: str, value: str) -> str:
     )
 
 
+def _lua_pin(window: str = "") -> str:
+    target = f", window = {lua_str(window)}" if window else ""
+    return f'hl.dsp.window.pin({{ action = "toggle"{target} }})'
+
+
+def _window_vector(arg: str) -> tuple[int, int, str]:
+    """The `exact X Y,WINDOW` argument of the legacy movewindowpixel and
+    resizewindowpixel, as two integers and a window selector. Only the
+    absolute form hypruse sends is taken, and the numbers go into the Lua
+    source unquoted, so anything that is not an integer is refused here
+    rather than spliced in."""
+    vector, _, window = arg.partition(",")
+    exact, x, y = vector.split()
+    if exact != "exact":
+        raise ValueError(f"expected 'exact X Y', got {vector!r}")
+    return int(x), int(y), window
+
+
+def _lua_movewindowpixel(arg: str) -> str:
+    # the x, y form of hl.dsp.window.move is absolute (relative defaults to
+    # false) and in global layout pixels, the space hyprctl reports `at` in
+    x, y, window = _window_vector(arg)
+    target = f", window = {lua_str(window)}" if window else ""
+    return f"hl.dsp.window.move({{ x = {x}, y = {y}{target} }})"
+
+
+def _lua_resizewindowpixel(arg: str) -> str:
+    # hl.dsp.window.resize calls the new width and height x and y
+    w, h, window = _window_vector(arg)
+    target = f", window = {lua_str(window)}" if window else ""
+    return f"hl.dsp.window.resize({{ x = {w}, y = {h}{target} }})"
+
+
+def _lua_togglespecialworkspace(name: str = "") -> str:
+    # the bare name, as the legacy dispatcher takes it: Hyprland adds the
+    # `special:` prefix itself, so "special:term" would name
+    # special:special:term. No name is its unnamed one, special:special.
+    return f"hl.dsp.workspace.toggle_special({lua_str(name or 'special')})"
+
+
 _LUA_DISPATCH = {
     "exec": _lua_exec,
     "movecursor": _lua_movecursor,
@@ -395,6 +435,10 @@ _LUA_DISPATCH = {
     "tagwindow": _lua_tagwindow,
     "sendshortcut": _lua_sendshortcut,
     "setprop": _lua_setprop,
+    "pin": _lua_pin,
+    "movewindowpixel": _lua_movewindowpixel,
+    "resizewindowpixel": _lua_resizewindowpixel,
+    "togglespecialworkspace": _lua_togglespecialworkspace,
 }
 
 

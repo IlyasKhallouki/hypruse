@@ -39,11 +39,15 @@ OWNER = ("doctor", "init", "stop", "journal", "replay", "skill", "a11y")
 ALIASES = {"click-ui": "click_ui", "use-bind": "use_bind", "wait-for": "wait_for"}
 THEN = ("none", "desktop", "ui", "screenshot")
 HYPR_ACTIONS = (
-    "workspace", "focus_window", "move_window", "close_window", "fullscreen", "toggle_floating",
+    "workspace", "focus_window", "move_window", "close_window", "fullscreen", "maximize",
+    "toggle_floating", "toggle_pin", "place_window", "resize_window", "center_window",
+    "toggle_special",
 )
 WAIT_EVENTS = (
     "window_open", "window_close", "workspace", "title_change",
     "layer_open", "layer_close", "urgent", "screencast",
+    "scratchpad", "fullscreen", "monitor_added", "monitor_removed", "keyboard_layout",
+    "config_reload",
 )
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_REFUSED, EXIT_NORESULT = 0, 1, 2, 3, 4
@@ -223,6 +227,22 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("target", nargs="?", default=_S, metavar="ADDR")
     a = hs.add_parser("toggle_floating", help="toggle floating on ADDR (default: active)")
     a.add_argument("target", nargs="?", default=_S, metavar="ADDR")
+    a = hs.add_parser("maximize", help="toggle maximize on ADDR (default: active)")
+    a.add_argument("target", nargs="?", default=_S, metavar="ADDR")
+    a = hs.add_parser("toggle_pin", help="toggle pin on floating ADDR (default: active)")
+    a.add_argument("target", nargs="?", default=_S, metavar="ADDR")
+    a = hs.add_parser("place_window", help="move floating ADDR so its top-left is at X Y")
+    a.add_argument("target", metavar="ADDR")
+    a.add_argument("x", type=int, metavar="X")
+    a.add_argument("y", type=int, metavar="Y")
+    a = hs.add_parser("resize_window", help="resize floating ADDR to W by H")
+    a.add_argument("target", metavar="ADDR")
+    a.add_argument("width", type=int, metavar="W")
+    a.add_argument("height", type=int, metavar="H")
+    a = hs.add_parser("center_window", help="center floating ADDR on its monitor")
+    a.add_argument("target", metavar="ADDR")
+    a = hs.add_parser("toggle_special", help="show or hide scratchpad NAME (default: special)")
+    a.add_argument("workspace", nargs="?", default=_S, metavar="NAME")
     for a in hs.choices.values():
         acting(a)
 

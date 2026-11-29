@@ -297,6 +297,20 @@ LUA_FORMS = [
      'hl.dsp.window.float({ action = "toggle" })'),
     (("tagwindow", "+hypruse-owned", "address:0xabc"),
      'hl.dsp.window.tag({ tag = "+hypruse-owned", window = "address:0xabc" })'),
+    (("fullscreen", "1"),
+     'hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" })'),
+    (("pin", "address:0xabc"),
+     'hl.dsp.window.pin({ action = "toggle", window = "address:0xabc" })'),
+    (("pin",),
+     'hl.dsp.window.pin({ action = "toggle" })'),
+    (("movewindowpixel", "exact 560 240,address:0xabc"),
+     'hl.dsp.window.move({ x = 560, y = 240, window = "address:0xabc" })'),
+    (("movewindowpixel", "exact -1280 0,address:0xabc"),
+     'hl.dsp.window.move({ x = -1280, y = 0, window = "address:0xabc" })'),
+    (("resizewindowpixel", "exact 1000 700,address:0xabc"),
+     'hl.dsp.window.resize({ x = 1000, y = 700, window = "address:0xabc" })'),
+    (("togglespecialworkspace", "term"),
+     'hl.dsp.workspace.toggle_special("term")'),
 ]
 
 
@@ -626,3 +640,28 @@ def test_group_tabs_pins_xwayland_tags_and_an_undrawn_window_are_reported():
 
 def test_a_monitor_id_no_monitor_carries_is_left_out():
     assert "monitor" not in _win(monitor=7)
+
+
+@pytest.mark.parametrize("arg", [
+    "100 200,address:0xabc",  # relative: hypruse sends only the exact form
+    "exact 1.5 2,address:0xabc",  # not integers
+    "exact 1 2 3,address:0xabc",
+    'exact 1 os.execute("id"),address:0xabc',
+])
+def test_window_pixel_arguments_reach_lua_only_as_exact_integers(arg):
+    # the numbers go into the Lua source unquoted, so anything that is not
+    # an integer is refused rather than spliced in
+    for name in ("movewindowpixel", "resizewindowpixel"):
+        with pytest.raises(hyprctl.HyprctlError, match=name) as caught:
+            hyprctl.lua_dispatch(name, (arg,))
+        assert "no Lua form" not in str(caught.value)
+
+
+def test_a_scratchpad_name_reaches_lua_as_a_literal():
+    assert hyprctl.lua_dispatch("togglespecialworkspace", ('a") os.exit("',)) == (
+        'hl.dsp.workspace.toggle_special("a\\034) os.exit(\\034")'
+    )
+    # no name is Hyprland's own unnamed scratchpad, special:special
+    assert hyprctl.lua_dispatch("togglespecialworkspace", ("",)) == (
+        'hl.dsp.workspace.toggle_special("special")'
+    )

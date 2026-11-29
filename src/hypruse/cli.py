@@ -1029,7 +1029,9 @@ which appends the effect; pointer, keyboard and click_ui take --allow-auth):
   click_ui NAME [--window ADDR] [--index I] [--button B] [--double]   or   click_ui --mark N
            either one also takes --value N or --text TEXT|- to set the control instead
   hypr workspace WS | focus_window ADDR | move_window ADDR WS | close_window ADDR
-       | fullscreen [ADDR] | toggle_floating [ADDR]
+       | fullscreen [ADDR] | maximize [ADDR] | toggle_floating [ADDR] | toggle_pin [ADDR]
+       | place_window ADDR X Y | resize_window ADDR W H | center_window ADDR
+       | toggle_special [NAME]
   launch [--workspace WS] [--wait S] COMMAND...   (the app's own flags after --)
   use_bind COMBO
   sequence STEPS|@file|- [--no-stop-on-change]

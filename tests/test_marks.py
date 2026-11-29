@@ -402,6 +402,19 @@ def test_a_scratchpad_on_the_points_monitor_refuses_at_fallthrough_0(monkeypatch
             _check(target, x=1800, y=300, focused=focused)
 
 
+@pytest.mark.parametrize("pad", [
+    {"id": -98, "name": "special:term"},  # Hyprland 0.56
+    {"address": "special:term", "type": "special", "name": "term"},  # 0.57
+])
+def test_the_scratchpad_refusal_names_the_action_that_hides_it(monkeypatch, pad):
+    target = _overhang(monkeypatch, 0)
+    mons = [dict(MONS[0], specialWorkspace=pad), MONS[1]]
+    monkeypatch.setattr(srv.trust, "_click_scene", lambda: (mons, []))
+    with pytest.raises(srv.trust.TrustError,
+                       match=r"hypr\(action='toggle_special', workspace='special:term'\)"):
+        _check(target, x=1800, y=300)
+
+
 def test_at_fallthrough_1_the_scratchpads_own_windows_count(monkeypatch):
     target = _overhang(monkeypatch, 1)
     with pytest.raises(srv.trust.TrustError, match="confinement"):

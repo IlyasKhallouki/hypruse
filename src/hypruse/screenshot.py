@@ -297,8 +297,8 @@ def _bring_forward(c: dict[str, Any], reason: str = "") -> str:
         if _readonly():
             return "it has to be moved on screen, so ask the human to move it"
         return (
-            "it has to be moved on screen: hypr(action='toggle_floating', "
-            f"target='{c['address']}') tiles it, or ask the human to move it"
+            "it has to be moved on screen: hypr(action='center_window', "
+            f"target='{c['address']}') brings it back, or ask the human to move it"
         )
     if _readonly():
         return "ask the human to bring it on screen"

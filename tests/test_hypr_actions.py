@@ -1,0 +1,230 @@
+"""The hypr actions for scratchpads, pinning, maximize and floating geometry,
+with every hyprctl call stubbed: what each one dispatches, what it refuses
+before anything is sent, and that a dry run refuses the same."""
+
+import pytest
+
+from hypruse import server as srv
+
+MON = {"id": 0, "name": "eDP-1", "x": 0, "y": 0, "width": 1920, "height": 1080,
+       "scale": 1.0, "transform": 0, "activeWorkspace": {"id": 1, "name": "1"},
+       "specialWorkspace": {"address": "", "type": "", "name": ""}}
+FLOAT = {"address": "0xabc", "class": "foot", "title": "~", "pid": 7, "mapped": True,
+         "at": [100, 100], "size": [800, 600], "floating": True, "fullscreen": 0,
+         "pinned": False, "monitor": 0, "workspace": {"id": 1, "name": "1"}}
+TILED = dict(FLOAT, address="0xdef", at=[0, 0], floating=False)
+
+
+@pytest.fixture
+def desk(monkeypatch):
+    """A floating and a tiled window on one 1920x1080 monitor. Every dispatch
+    is recorded; a test edits the clients or monitors to set the scene."""
+    seen = {"dispatch": [], "monitors": [dict(MON)], "clients": [dict(FLOAT), dict(TILED)],
+            "active": "0xabc"}
+    monkeypatch.delenv("HYPRUSE_STRICT", raising=False)
+    monkeypatch.setattr(srv.safety, "touch", lambda *a: None)
+
+    def query(cmd):
+        if cmd == "clients":
+            return seen["clients"]
+        if cmd == "monitors":
+            return seen["monitors"]
+        if cmd == "activewindow":
+            return next((c for c in seen["clients"] if c["address"] == seen["active"]), {})
+        return {}
+
+    monkeypatch.setattr(srv.hyprctl, "query", query)
+    monkeypatch.setattr(srv.hyprctl, "dispatch", lambda *a: seen["dispatch"].append(a))
+    return seen
+
+
+@pytest.mark.parametrize(("action", "kwargs", "sent", "reply"), [
+    ("place_window", {"target": "0xabc", "x": 200, "y": 50},
+     [("movewindowpixel", "exact 200 50,address:0xabc")], "moved 0xabc to (200, 50)"),
+    ("resize_window", {"target": "0xabc", "width": 1000, "height": 700},
+     [("resizewindowpixel", "exact 1000 700,address:0xabc")], "resized 0xabc to 1000x700"),
+    ("center_window", {"target": "0xabc"},
+     [("movewindowpixel", "exact 560 240,address:0xabc")], "centered 0xabc at (560, 240)"),
+    ("toggle_pin", {"target": "0xabc"}, [("pin", "address:0xabc")], "pin toggled"),
+    ("toggle_pin", {}, [("pin",)], "pin toggled"),
+    ("maximize", {"target": "0xabc"},
+     [("focuswindow", "address:0xabc"), ("fullscreen", "1")], "maximize toggled"),
+    ("maximize", {}, [("fullscreen", "1")], "maximize toggled"),
+])
+def test_each_action_sends_its_dispatcher(desk, action, kwargs, sent, reply):
+    assert srv.hypr(action, **kwargs) == reply
+    assert desk["dispatch"] == sent
+
+
+def test_center_uses_the_logical_rect_of_the_windows_own_monitor(desk):
+    # a 4K panel at scale 2 to the right of the laptop: 1920x1080 logical
+    desk["monitors"].append(dict(MON, id=1, name="DP-1", x=1920, width=3840, height=2160,
+                                 scale=2.0))
+    desk["clients"][0].update(monitor=1, at=[5000, 3000])  # dragged off every monitor
+    assert srv.hypr("center_window", target="0xabc") == "centered 0xabc at (2480, 240)"
+
+
+@pytest.mark.parametrize(("action", "kwargs"), [
+    ("place_window", {"x": 100, "y": 50}),
+    ("resize_window", {"width": 900, "height": 600}),
+    ("center_window", {}),
+    ("toggle_pin", {}),
+])
+def test_a_tiled_window_is_refused_with_the_way_to_float_it(desk, action, kwargs):
+    with pytest.raises(ValueError, match=r"0xdef is tiled.*toggle_floating', target='0xdef'"):
+        srv.hypr(action, target="0xdef", **kwargs)
+    assert desk["dispatch"] == []
+
+
+@pytest.mark.parametrize(("mode", "undo"), [(1, "maximize"), (2, "fullscreen"),
+                                            (True, "fullscreen")])
+def test_a_fullscreen_or_maximized_window_is_refused(desk, mode, undo):
+    desk["clients"][0]["fullscreen"] = mode
+    with pytest.raises(ValueError, match=rf"hypr\(action='{undo}', target='0xabc'\)"):
+        srv.hypr("place_window", target="0xabc", x=100, y=50)
+    assert desk["dispatch"] == []
+
+
+def test_a_targetless_pin_checks_the_focused_window(desk):
+    desk["active"] = "0xdef"
+    with pytest.raises(ValueError, match="0xdef is tiled"):
+        srv.hypr("toggle_pin")
+    assert desk["dispatch"] == []
+
+
+@pytest.mark.parametrize(("action", "kwargs", "error"), [
+    ("place_window", {"target": "0xabc", "x": 100}, "place_window needs x and y"),
+    ("resize_window", {"target": "0xabc", "width": 900}, "resize_window needs width and height"),
+    ("center_window", {"target": "0xabc", "x": 5}, "center_window takes no x"),
+    ("toggle_floating", {"target": "0xabc", "width": 5, "height": 5},
+     "toggle_floating takes no height or width"),
+    ("place_window", {"x": 1, "y": 1}, "not a window address"),
+])
+def test_geometry_arguments_belong_to_their_action(desk, action, kwargs, error):
+    with pytest.raises(ValueError, match=error):
+        srv.hypr(action, **kwargs)
+    assert desk["dispatch"] == []
+
+
+def test_a_placement_that_takes_the_window_off_its_monitor_is_refused(desk):
+    with pytest.raises(ValueError, match=r"\(2100, 350\), off its monitor eDP-1"):
+        srv.hypr("place_window", target="0xabc", x=1700, y=50)  # its middle at x 2100
+    assert desk["dispatch"] == []
+
+
+def test_a_size_beyond_the_monitor_is_refused(desk):
+    for width in (2000, 0):
+        with pytest.raises(ValueError, match="does not fit eDP-1"):
+            srv.hypr("resize_window", target="0xabc", width=width, height=600)
+    assert desk["dispatch"] == []
+
+
+def test_a_window_on_an_unknown_monitor_is_refused(desk):
+    desk["clients"][0]["monitor"] = 7
+    with pytest.raises(ValueError, match="which monitor"):
+        srv.hypr("center_window", target="0xabc")
+    assert desk["dispatch"] == []
+
+
+@pytest.mark.parametrize(("workspace", "name"), [
+    ("", "special"), ("special:term", "term"), ("term", "term"), ("special:", "special"),
+])
+def test_toggle_special_sends_the_bare_name(desk, workspace, name):
+    srv.hypr("toggle_special", workspace=workspace)
+    assert desk["dispatch"] == [("togglespecialworkspace", name)]
+
+
+def test_toggle_special_reports_what_it_left_on_screen(desk):
+    pad = desk["monitors"][0]
+    pad["specialWorkspace"] = {"address": "special:term", "type": "special", "name": "term"}
+    assert srv.hypr("toggle_special", workspace="term") == "special:term is shown on eDP-1"
+    pad["specialWorkspace"] = {"address": "", "type": "", "name": ""}
+    assert srv.hypr("toggle_special", workspace="term") == "special:term is hidden"
+    pad["specialWorkspace"] = {"id": -98, "name": "special:term"}  # Hyprland 0.56
+    assert srv.hypr("toggle_special", workspace="special:term") == (
+        "special:term is shown on eDP-1"
+    )
+
+
+def test_toggle_special_says_only_what_it_sent_when_it_cannot_read_back(desk, monkeypatch):
+    live = srv.hyprctl.query
+
+    def query(cmd):
+        if cmd == "monitors":
+            raise srv.hyprctl.HyprctlError("compositor went quiet")
+        return live(cmd)
+
+    monkeypatch.setattr(srv.hyprctl, "query", query)
+    assert srv.hypr("toggle_special", workspace="term") == "toggled special:term"
+
+
+def test_a_scratchpad_name_cannot_carry_code(desk):
+    with pytest.raises(ValueError, match="is not a workspace"):
+        srv.hypr("toggle_special", workspace='x") os.execute("id')
+    assert desk["dispatch"] == []
+
+
+def test_a_dry_run_plans_the_computed_center_and_sends_nothing(desk, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    assert srv.hypr("center_window", target="0xabc") == (
+        "DRY RUN, nothing was delivered: would center 0xabc at (560, 240)"
+    )
+    assert desk["dispatch"] == []
+
+
+@pytest.mark.parametrize(("action", "kwargs", "error"), [
+    ("place_window", {"target": "0xdef", "x": 1, "y": 1}, "is tiled"),
+    ("place_window", {"target": "0xabc", "x": 5000, "y": 1}, "off its monitor"),
+    ("resize_window", {"target": "0xabc", "width": 9000, "height": 1}, "does not fit"),
+    ("toggle_pin", {"target": "0xdef"}, "is tiled"),
+])
+def test_a_dry_run_refuses_what_the_real_call_refuses(desk, monkeypatch, action, kwargs, error):
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    with pytest.raises(ValueError, match=error):
+        srv.hypr(action, **kwargs)
+    assert desk["dispatch"] == []
+
+
+@pytest.mark.parametrize(("action", "kwargs"), [
+    ("toggle_special", {"workspace": "term"}),
+    ("toggle_pin", {"target": "0xabc"}),
+    ("maximize", {"target": "0xabc"}),
+    ("maximize", {}),
+])
+def test_the_guarantee_refuses_what_changes_the_humans_view(desk, monkeypatch, action, kwargs):
+    monkeypatch.setenv("HYPRUSE_BACKGROUND", "1")
+    with pytest.raises(srv.trust.TrustError, match="HYPRUSE_BACKGROUND"):
+        srv.hypr(action, **kwargs)
+    assert desk["dispatch"] == []
+
+
+def test_the_guarantee_lets_the_agent_arrange_its_own_floating_window(desk, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_BACKGROUND", "1")
+    desk["clients"][0]["workspace"] = {"id": 99, "name": "99"}
+    srv.hypr("center_window", target="0xabc")
+    srv.hypr("resize_window", target="0xabc", width=640, height=480)
+    assert [d[0] for d in desk["dispatch"]] == ["movewindowpixel", "resizewindowpixel"]
+
+
+def test_the_guarantee_keeps_the_humans_windows_out_of_reach(desk, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_BACKGROUND", "1")  # 0xabc is on workspace 1
+    with pytest.raises(srv.trust.TrustError, match="confinement"):
+        srv.hypr("center_window", target="0xabc")
+    assert desk["dispatch"] == []
+
+
+def test_a_sequence_expects_a_pin_to_bring_the_window_to_the_shown_workspace():
+    # Hyprland moves a window it pins to the monitor's active workspace and
+    # posts movewindow for it: the step's own doing, not the human's
+    step = {"op": "hypr", "action": "toggle_pin", "target": "0xABC"}
+    assert srv._step_expected_signatures(step) == {"movewindow:0xabc"}
+
+
+def test_a_sequence_knows_maximize_focuses_its_target_first():
+    assert srv._step_may_switch_workspace({"op": "hypr", "action": "maximize", "target": "0xa"})
+
+
+def test_a_background_sequence_refuses_a_scratchpad_toggle(desk):
+    out = srv.sequence([{"op": "hypr", "action": "toggle_special", "workspace": "term"}],
+                       background=True, stop_on_change=False, then="none")
+    assert "a scratchpad shows over" in str(out) and desk["dispatch"] == []

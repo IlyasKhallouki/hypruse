@@ -165,7 +165,9 @@ multi-monitor layouts and fractional scale; never convert by hand from
 ## Verb sketch
 
 ```bash
-hypruse hypr workspace 3                   # focus_window ADDR | move_window ADDR WS | close_window ADDR | fullscreen [ADDR] | toggle_floating [ADDR]
+hypruse hypr workspace 3                   # focus_window ADDR | move_window ADDR WS | close_window ADDR | fullscreen [ADDR] | maximize [ADDR] | toggle_floating [ADDR]
+hypruse hypr center_window 0x5f2a         # floating only: place_window ADDR X Y | resize_window ADDR W H | toggle_pin [ADDR]
+hypruse hypr toggle_special term          # show or hide scratchpad special:term; the reply says which
 hypruse launch kitty                       # 0x55a4479a1200 kitty "~" workspace 99, plus a note: an agent workspace
 hypruse launch kitty --workspace 2         # 0x55a4479a1200 kitty "~" workspace 2
 hypruse launch --workspace 2 -- firefox --new-window https://example.org   # the app's own flags go after --
@@ -185,8 +187,10 @@ hypruse sequence '[{"op":"click_ui","name":"Search","window":"0x5f2a"},
 ```
 
 `wait_for` events: window_open, window_close, workspace, title_change,
-layer_open, layer_close, urgent, screencast. Every verb takes `--json` for
-one compact `{"ok":true,"tool":...,"result":...}` line.
+layer_open, layer_close, urgent, screencast, scratchpad, fullscreen,
+monitor_added, monitor_removed, keyboard_layout, config_reload. Every
+verb takes `--json` for one compact `{"ok":true,"tool":...,"result":...}`
+line.
 
 ## When the tree exposes nothing
 

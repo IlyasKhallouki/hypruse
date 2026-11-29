@@ -71,6 +71,18 @@ All notable changes to this project are documented here. The format follows
   `ACCESSIBILITY_ENABLED=1`, and to @Ahmad-A0, whose
   codex-computer-use-hyprland turns the session switch on the way a screen
   reader does.
+- `hypr` can show or hide a scratchpad (`toggle_special`, and the reply
+  says which it did), pin a window (`toggle_pin`), maximize one
+  (`maximize`, kept apart from fullscreen), and move, resize or center a
+  floating window (`place_window`, `resize_window`, `center_window`). They
+  work with both config managers and check the window before anything is
+  sent, so a dry run refuses what the real call would. Under
+  `HYPRUSE_BACKGROUND=1` the scratchpad, pin and maximize actions are
+  refused, because they change what the human sees.
+- `wait_for` has six more events: `scratchpad`, `fullscreen`,
+  `monitor_added`, `monitor_removed`, `keyboard_layout` and
+  `config_reload`. A filtered `scratchpad` wait answers at once when that
+  scratchpad is already up.
 
 ### Changed
 
@@ -104,6 +116,12 @@ All notable changes to this project are documented here. The format follows
   schema any more. Den's desktop filter and Thursday's parser both read the
   new form. Thanks to @Alelau18, whose fork showed results sent once and
   compact.
+- Two refusals gave advice the agent could not follow well. A click
+  blocked by a scratchpad said to hide it, which nothing in hypruse could
+  do; it now names the `toggle_special` call that does. A screenshot of a
+  floating window that sits off every monitor suggested tiling it, which
+  also rearranges the windows it tiles among; it now suggests
+  `center_window`.
 
 ### Fixed
 

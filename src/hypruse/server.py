@@ -38,12 +38,16 @@ Then = Literal["none", "desktop", "screenshot", "ui"]
 PointerAction = Literal["move", "click", "drag", "scroll", "down", "up"]
 KeyboardAction = Literal["type", "key"]
 HyprAction = Literal[
-    "workspace", "focus_window", "move_window", "close_window", "fullscreen", "toggle_floating"
+    "workspace", "focus_window", "move_window", "close_window", "fullscreen", "maximize",
+    "toggle_floating", "toggle_pin", "place_window", "resize_window", "center_window",
+    "toggle_special",
 ]
 ClipboardAction = Literal["read", "write"]
 WaitEvent = Literal[
     "window_open", "window_close", "workspace", "title_change",
     "layer_open", "layer_close", "urgent", "screencast",
+    "scratchpad", "fullscreen", "monitor_added", "monitor_removed", "keyboard_layout",
+    "config_reload",
 ]
 
 INSTRUCTIONS = """\
@@ -1782,7 +1786,13 @@ _HYPR_PLANS = {
     "move_window": "move {target} to workspace {workspace}",
     "close_window": "ask {target} to close",
     "fullscreen": "toggle fullscreen on {target_or_active}",
+    "maximize": "toggle maximize on {target_or_active}",
     "toggle_floating": "toggle floating on {target_or_active}",
+    "toggle_pin": "toggle pin on {target_or_active}",
+    "place_window": "move {target} to ({x}, {y})",
+    "resize_window": "resize {target} to {width}x{height}",
+    "center_window": "center {target} at ({x}, {y})",
+    "toggle_special": "show or hide special:{special}",
 }
 
 
@@ -1790,24 +1800,151 @@ _HYPR_TAKES_VIEW = {
     "workspace": "switching the workspace changes what the human sees",
     "focus_window": "focusing a window takes the human's keyboard focus",
     "fullscreen": "fullscreen works on the focused window, so it takes the human's focus first",
+    "maximize": "maximize works on the focused window, so it takes the human's focus first",
+    "toggle_pin": "Hyprland moves a pinned window to the workspace on screen and shows it on "
+                  "every workspace there, in the human's sight",
+    "toggle_special": "a scratchpad shows over, or hides from, the human's screen",
 }
+
+# Whom each action acts on: one named window (a target is required), the
+# focused window unless a target is given, or no window at all.
+_HYPR_NEEDS_TARGET = frozenset({
+    "focus_window", "move_window", "close_window", "place_window", "resize_window",
+    "center_window",
+})
+_HYPR_ACTIVE_DEFAULT = frozenset({"fullscreen", "maximize", "toggle_floating", "toggle_pin"})
+_HYPR_NO_WINDOW = frozenset({"workspace", "toggle_special"})
+
+# Hyprland pins, moves, resizes and centers only a floating window that is
+# not fullscreen (pinWindow, move, resize and center in its ConfigActions).
+# Checking that here, before the dispatch, keeps a dry run refusing what the
+# real call would, and keeps the reply from claiming a change Hyprland
+# declined.
+_HYPR_FLOATING_ONLY = frozenset({"toggle_pin", "place_window", "resize_window", "center_window"})
+
+# the numbers each geometry action takes, and only it
+_HYPR_GEOMETRY = {"place_window": ("x", "y"), "resize_window": ("width", "height")}
+
+
+def _check_geometry_args(action: str, given: dict[str, int | None]) -> None:
+    """x and y belong to place_window, width and height to resize_window. A
+    number passed to any other action would be ignored, and the reply would
+    describe a change nobody asked Hyprland for."""
+    wanted = set(_HYPR_GEOMETRY.get(action, ()))
+    passed = {k for k, v in given.items() if v is not None}
+    if passed - wanted:
+        raise ValueError(f"{action} takes no {' or '.join(sorted(passed - wanted))}")
+    if wanted - passed:
+        raise ValueError(f"{action} needs {' and '.join(_HYPR_GEOMETRY[action])}")
+
+
+def _require_floating(action: str, client: dict[str, Any] | None) -> None:
+    """Refuse, with the way out, a window Hyprland would not pin or move:
+    a tiled one, or one that is fullscreen or maximized."""
+    if client is None:
+        return  # nothing is focused, so Hyprland has nothing to act on either
+    addr = client.get("address", "?")
+    mode = client.get("fullscreen")
+    if mode:
+        undo = "maximize" if mode == 1 and mode is not True else "fullscreen"
+        state = "maximized" if undo == "maximize" else "fullscreen"
+        raise ValueError(
+            f"{addr} is {state}, and {action} needs it windowed: "
+            f"hypr(action='{undo}', target='{addr}') restores it first"
+        )
+    if not client.get("floating"):
+        raise ValueError(
+            f"{addr} is tiled, and {action} works on a floating window: "
+            f"hypr(action='toggle_floating', target='{addr}') floats it first"
+        )
+
+
+def _floating_rect(
+    action: str,
+    client: dict[str, Any],
+    x: int | None,
+    y: int | None,
+    width: int | None,
+    height: int | None,
+) -> tuple[int, int, int, int]:
+    """Where place_window, resize_window or center_window leaves the window,
+    worked out and checked before anything is sent. Its middle has to stay
+    on its own monitor: the result is then on screen, and the window never
+    drifts toward another monitor, whose workspace may be the human's.
+    Coordinates are global logical pixels, the space of `at` and `size`."""
+    addr = client.get("address", "?")
+    monitors = hyprctl.query("monitors") or []
+    mon = next((m for m in monitors if m.get("id") == client.get("monitor")), None)
+    if mon is None:
+        raise ValueError(f"cannot tell which monitor {addr} is on; call desktop() and retry")
+    mx, my, mw, mh = hyprctl.logical_rect(mon)
+    ax, ay = client.get("at") or (mx, my)
+    w, h = client.get("size") or (1, 1)
+    if action == "center_window":
+        x, y = mx + (mw - w) // 2, my + (mh - h) // 2
+    elif action == "resize_window":
+        w, h, x, y = int(width or 0), int(height or 0), ax, ay
+        if not (1 <= w <= mw and 1 <= h <= mh):
+            raise ValueError(
+                f"{w}x{h} does not fit {mon.get('name')} ({mw}x{mh}); give a size between "
+                "1x1 and the monitor's"
+            )
+    else:  # place_window keeps the size; _check_geometry_args saw both numbers
+        x, y = int(x or 0), int(y or 0)
+    if not hyprctl.contains((mx, my, mw, mh), x + w / 2, y + h / 2):
+        raise ValueError(
+            f"{action} would put the middle of {addr} at ({x + w // 2}, {y + h // 2}), "
+            f"off its monitor {mon.get('name')} ({mx},{my} {mw}x{mh}); keep it on that "
+            "monitor. To put a window on another monitor, move_window it to the "
+            "workspace that monitor shows"
+        )
+    return x, y, w, h
+
+
+def _special_state(name: str) -> str:
+    """What a toggle of special:<name> left on screen, read back from the
+    monitors: Hyprland answers "ok" whether it showed or hid it. Hyprland
+    0.57 names it in `address`, 0.56 in `name`."""
+    full = f"special:{name}"
+    try:
+        monitors = hyprctl.query("monitors") or []
+    except Exception:
+        return f"toggled {full}"
+    for m in monitors:
+        ws = m.get("specialWorkspace") or {}
+        if full in (ws.get("address"), ws.get("name")):
+            return f"{full} is shown on {m.get('name')}"
+    return f"{full} is hidden"
 
 
 @journal.journaled("act")
 def hypr(
-    action: HyprAction, target: str = "", workspace: str = "", then: Then = "none"
+    action: HyprAction,
+    target: str = "",
+    workspace: str = "",
+    then: Then = "none",
+    x: int | None = None,
+    y: int | None = None,
+    width: int | None = None,
+    height: int | None = None,
 ) -> list[Any] | str:
     """Window/workspace ops over IPC (instant, no vision).
     action='workspace' (workspace: number/name/'special:name') |
     'focus_window' (target: address) | 'move_window' (target + workspace,
-    silent) | 'close_window' (target) | 'fullscreen' (target?; real
-    fullscreen, so a window desktop shows as `maximized` goes fullscreen
-    rather than back) | 'toggle_floating' (target?). `then`
+    silent; to change monitor, the workspace that monitor shows) |
+    'close_window' (target) | 'fullscreen' (target?; real fullscreen, so a
+    window desktop shows as `maximized` goes fullscreen rather than back:
+    use 'maximize' for that) | 'maximize' (target?) | 'toggle_floating'
+    (target?) | 'toggle_pin' (target?) | 'place_window' (target + x, y: its
+    new top-left, global logical px) | 'resize_window' (target + width,
+    height) | 'center_window' (target) | 'toggle_special' (workspace: the
+    scratchpad's name, default 'special'; shows or hides it on the focused
+    monitor). Pin, place, resize and center need a floating window. `then`
     ('desktop'|'screenshot'|'ui'|'none') appends the result to this call.
-    While the background guarantee is on (HYPRUSE_BACKGROUND=1),
-    workspace, focus_window and fullscreen are refused because they change
-    the human's view, and move_window moves only to the agent's own
-    workspaces."""
+    While the background guarantee is on (HYPRUSE_BACKGROUND=1), workspace,
+    focus_window, fullscreen, maximize, toggle_pin and toggle_special are
+    refused because they change the human's view, and move_window moves
+    only to the agent's own workspaces."""
     _check_then(then)
     safety.touch(f"hypr:{action}")
     workspace = workspace.strip()
@@ -1815,19 +1952,15 @@ def hypr(
     # is dispatched, so a bad call cannot half-run and a dry run raises
     # exactly what the real call would
     if action not in _HYPR_PLANS:
-        raise ValueError(
-            f"unknown action {action!r}: workspace|focus_window|move_window|"
-            "close_window|fullscreen|toggle_floating"
-        )
+        raise ValueError(f"unknown action {action!r}: {'|'.join(_HYPR_PLANS)}")
     if action == "workspace" and not workspace:
         raise ValueError("workspace action needs `workspace`")
     if action == "move_window" and not workspace:
         raise ValueError("move_window needs `workspace`")
+    _check_geometry_args(action, {"x": x, "y": y, "width": width, "height": height})
     if workspace:
         _workspace(workspace)
-    if action in ("focus_window", "move_window", "close_window") or (
-        target and action in ("fullscreen", "toggle_floating")
-    ):
+    if action in _HYPR_NEEDS_TARGET or (target and action in _HYPR_ACTIVE_DEFAULT):
         _addr(target)  # the shape; that the window exists is checked below
     if bg.mode() == bg.GUARANTEE:
         # what changes the human's view; the rest is confined to the agent's
@@ -1843,29 +1976,37 @@ def hypr(
                 bg.refuse(f"workspace {workspace} is on screen, so the window would show in the "
                           "human's sight")
     # confinement: any action naming a specific window must stay in scope;
-    # fullscreen/toggle_floating with no target hit the ACTIVE window, so
-    # resolve and guard that too, and check the seat has not moved under us
-    # (in strict mode, so we do not fullscreen a window the human just
+    # the _HYPR_ACTIVE_DEFAULT actions with no target hit the ACTIVE window,
+    # so resolve and guard that too, and check the seat has not moved under
+    # us (in strict mode, so we do not fullscreen a window the human just
     # refocused). Address-targeted actions name their window, so they skip
     # the seat guard to avoid false refusals.
-    if target and action != "workspace":
+    client: dict[str, Any] | None = None
+    if target and action not in _HYPR_NO_WINDOW:
         # Hyprland matches an address as an exact lowercase string and
         # answers "ok" when it matches no window: float, move and close then
         # do nothing, and this tool would report that they happened (#11).
         # So the window is looked up here, by the name Hyprland gives it,
         # and above the dry-run return so a rehearsal refuses it too.
         target = target.lower()
-        trust.guard_client(_resolve_window(target))
-    elif not target and action in ("fullscreen", "toggle_floating"):
+        client = _resolve_window(target)
+        trust.guard_client(client)
+    elif not target and action in _HYPR_ACTIVE_DEFAULT:
         trust.guard_seat()
-        active = _active_client()
-        if active is not None:
-            trust.guard_client(active)
+        client = _active_client()
+        if client is not None:
+            trust.guard_client(client)
+    if action in _HYPR_FLOATING_ONLY:
+        _require_floating(action, client)
+    if client is not None and action in ("place_window", "resize_window", "center_window"):
+        x, y, width, height = _floating_rect(action, client, x, y, width, height)
+    special = workspace.removeprefix("special:") or "special"
     if journal.dry_run():
         return _acted(
             f"{_DRY} "
             + _HYPR_PLANS[action].format(
-                target=target, workspace=workspace, target_or_active=target or "the active window"
+                target=target, workspace=workspace, target_or_active=target or "the active window",
+                special=special, x=x, y=y, width=width, height=height,
             ),
             then,
         )
@@ -1880,15 +2021,30 @@ def hypr(
         msg = f"moved {target} to workspace {workspace}"
     elif action == "close_window":
         msg = _close_and_confirm(target)
-    elif action == "fullscreen":
+    elif action in ("fullscreen", "maximize"):
+        # both work on the focused window on every Hyprland hypruse speaks
         if target:
             hyprctl.dispatch("focuswindow", _addr(target))
-        hyprctl.dispatch("fullscreen", "0")
-        msg = "fullscreen toggled"
-    else:  # toggle_floating, the last of _HYPR_PLANS
-        args = (_addr(target),) if target else ()
-        hyprctl.dispatch("togglefloating", *args)
+        hyprctl.dispatch("fullscreen", "0" if action == "fullscreen" else "1")
+        msg = f"{action} toggled"
+    elif action == "toggle_floating":
+        hyprctl.dispatch("togglefloating", *((_addr(target),) if target else ()))
         msg = "floating toggled"
+    elif action == "toggle_pin":
+        hyprctl.dispatch("pin", *((_addr(target),) if target else ()))
+        msg = "pin toggled"
+    elif action == "place_window":
+        hyprctl.dispatch("movewindowpixel", f"exact {x} {y},{_addr(target)}")
+        msg = f"moved {target} to ({x}, {y})"
+    elif action == "center_window":
+        hyprctl.dispatch("movewindowpixel", f"exact {x} {y},{_addr(target)}")
+        msg = f"centered {target} at ({x}, {y})"
+    elif action == "resize_window":
+        hyprctl.dispatch("resizewindowpixel", f"exact {width} {height},{_addr(target)}")
+        msg = f"resized {target} to {width}x{height}"
+    else:  # toggle_special, the last of _HYPR_PLANS
+        hyprctl.dispatch("togglespecialworkspace", special)
+        msg = _special_state(special)
     trust.remember_seat()  # our own focus/workspace change re-baselines the seat
     return _acted(msg, then)
 
@@ -2282,7 +2438,28 @@ _WAIT_EVENTS = {
     "layer_close": {"closelayer"},
     "urgent": {"urgent"},
     "screencast": {"screencast"},
+    "scratchpad": {"activespecial"},
+    "fullscreen": {"fullscreen"},
+    "monitor_added": {"monitoradded"},
+    "monitor_removed": {"monitorremoved"},
+    "keyboard_layout": {"activelayout"},
+    "config_reload": {"configreloaded"},
 }
+
+# events whose payload carries nothing a `match` could find
+_UNMATCHABLE_EVENTS = frozenset({"config_reload"})
+
+
+def _wait_names(event: str, needle: str) -> set[str]:
+    """The socket2 events a wait listens for, or a refusal: an unknown
+    event, or a match on an event that carries no fields, which could only
+    wait out its whole timeout and then report a miss."""
+    names = _WAIT_EVENTS.get(event)
+    if names is None:
+        raise ValueError(f"unknown event {event!r}: {'|'.join(_WAIT_EVENTS)}")
+    if needle and event in _UNMATCHABLE_EVENTS:
+        raise ValueError(f"{event} carries no fields to match; wait for it without match")
+    return names
 
 
 def _event_matcher(needle: str) -> Callable[[str, dict[str, Any]], bool]:
@@ -2300,7 +2477,9 @@ def _event_matcher(needle: str) -> Callable[[str, dict[str, Any]], bool]:
         ref = payload.get("workspace") if "workspace" in payload else (
             payload.get("name") if _name == "workspace" else None
         )
-        return ref is not None and needle in _workspace_aliases(str(ref)).lower()
+        # a hidden scratchpad's event names no workspace, and an empty name
+        # would match every Hyprland 0.57 workspace that has no id
+        return bool(ref) and needle in _workspace_aliases(str(ref)).lower()
 
     return matches
 
@@ -2373,6 +2552,15 @@ def _already_satisfied(event: str, needle: str) -> dict[str, Any] | None:
         )
         if mapped is not None:
             return {"event": "openlayer", "namespace": mapped["namespace"], "already": True}
+    # hypr toggle_special returns once the scratchpad is up, so its event has
+    # fired before the agent can wait for it. Filtered only, like workspace.
+    if event == "scratchpad" and needle:
+        for m in hyprctl.query("monitors") or []:
+            ws = m.get("specialWorkspace") or {}
+            name = str(ws.get("address") or ws.get("name") or "")
+            if name and any(needle in str(ws.get(k, "")).lower() for k in ("address", "name")):
+                return {"event": "activespecial", "workspace": name,
+                        "monitor": m.get("name", ""), "already": True}
     return None
 
 
@@ -2383,21 +2571,24 @@ def wait_for(event: WaitEvent, match: str = "", timeout_s: float = 10) -> dict[s
     'title_change' | 'layer_open' | 'layer_close' (layer-shell surfaces:
     launchers, notification popups; match on the namespace, e.g. 'wofi') |
     'urgent' (a window demands attention) | 'screencast' (screen sharing
-    started/stopped). match: optional case-insensitive substring filter
-    over the event's fields (class/title/workspace name/address/namespace).
-    timeout_s 1-60, default 10. Returns the event payload, or a timeout
-    note; a filtered wait whose condition ALREADY holds (the window is
-    already gone, the workspace already active, the layer already mapped)
-    returns instantly with `already: true` instead of missing an event
-    that fired before it could subscribe. Use it after actions with
-    delayed effects: app startups, page loads that change a window title,
-    a launcher bind that pops a layer."""
-    names = _WAIT_EVENTS.get(event)
-    if names is None:
-        raise ValueError(f"unknown event {event!r}: {'|'.join(_WAIT_EVENTS)}")
+    started/stopped) | 'scratchpad' (a special workspace shown, or hidden:
+    then its workspace is empty; match its name) | 'fullscreen' (state 1: a
+    window went fullscreen or maximized, 0: one left it; names no window) |
+    'monitor_added' | 'monitor_removed' | 'keyboard_layout' (match the
+    layout) | 'config_reload' (takes no match). match: optional
+    case-insensitive substring filter over the event's fields
+    (class/title/workspace name/address/namespace/monitor). timeout_s 1-60,
+    default 10. Returns the event payload, or a timeout note; a filtered
+    wait whose condition ALREADY holds (the window is already gone, the
+    workspace already active, the layer already mapped, the scratchpad
+    already shown) returns instantly with `already: true` instead of
+    missing an event that fired before it could subscribe. Use it after
+    actions with delayed effects: app startups, page loads that change a
+    window title, a launcher bind that pops a layer."""
+    needle = match.lower()
+    names = _wait_names(event, needle)
     safety.touch(f"wait_for:{event}")
     timeout_s = min(max(timeout_s, 1.0), 60.0)
-    needle = match.lower()
 
     already = _already_satisfied(event, needle)
     if already is not None:
@@ -2471,11 +2662,13 @@ def _step_expected_signatures(step: dict[str, Any]) -> set[str]:
     if action == "workspace":
         return {f"workspace:{step.get('workspace', '')}"}
     # hypr acts on the lowercase address, so that is what the event names
-    if action == "move_window":
+    # Hyprland moves a window it pins to the workspace on screen, and posts
+    # movewindow for it when that is not where the window was
+    if action in ("move_window", "toggle_pin"):
         return {f"movewindow:{str(step.get('target', '')).lower()}"}
     if action == "close_window":
         return {f"closewindow:{str(step.get('target', '')).lower()}"}
-    return set()  # focus_window/fullscreen/floating cause only unwatched focus churn
+    return set()  # the rest cause only unwatched focus churn or scratchpad events
 
 
 def _step_may_switch_workspace(step: dict[str, Any]) -> bool:
@@ -2485,7 +2678,7 @@ def _step_may_switch_workspace(step: dict[str, Any]) -> bool:
     sequence's OWN doing, not a human takeover."""
     op, action = step.get("op"), step.get("action", "")
     if op == "hypr":
-        return action in ("workspace", "focus_window", "fullscreen")
+        return action in ("workspace", "focus_window", "fullscreen", "maximize")
     if op == "keyboard":
         return bool(step.get("window"))  # window= focuses the target first
     return op == "click_ui"  # click_ui always focuses its target window first
@@ -2539,11 +2732,9 @@ def _seq_wait_for(
     always 'time out'. Check the drained backlog first, then keep listening
     on the same connection."""
     event = step.get("event", "")
-    names = _WAIT_EVENTS.get(event)
-    if names is None:
-        raise ValueError(f"unknown event {event!r}: {'|'.join(_WAIT_EVENTS)}")
-    safety.touch(f"wait_for:{event}")
     needle = str(step.get("match", "")).lower()
+    names = _wait_names(event, needle)
+    safety.touch(f"wait_for:{event}")
     timeout_s = min(max(float(step.get("timeout_s", 10)), 1.0), 60.0, max(budget_left, 1.0))
 
     already = _already_satisfied(event, needle)

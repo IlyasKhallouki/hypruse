@@ -280,8 +280,13 @@ hypruse wait_for EVENT [--match TEXT] [--timeout S]        (alias: wait-for)
 `layer_open`, `layer_close` (layer-shell surfaces such as launchers and
 notification popups; match on the namespace, for example `wofi`), `urgent`
 (a window demands attention), `screencast` (screen sharing started or
-stopped). `--match` is a case-insensitive substring over the event's fields
-(class, title, workspace name or number, address, namespace). `--timeout` 1-60,
+stopped), `scratchpad` (a special workspace shown, or hidden: then its
+`workspace` is empty; match its name), `fullscreen` (`state=1` when a
+window went fullscreen or maximized, `state=0` when one left it; it names
+no window), `monitor_added`, `monitor_removed`, `keyboard_layout` (match
+the layout's name) and `config_reload` (takes no `--match`). `--match` is
+a case-insensitive substring over the event's fields (class, title,
+workspace name or number, address, namespace, monitor). `--timeout` 1-60,
 default 10.
 
 Output, one line, the event name then its fields:
@@ -305,9 +310,9 @@ timeout: no matching window_open event within 10s
 Exit codes: 0; 1 (event socket unavailable); 4 (timeout).
 
 Notes: the `already:` pre-check exists for filtered `window_close`,
-`workspace` and `layer_open` only. A `window_open` that fired before the
-wait subscribed is not caught: look at `desktop`. Use this instead of
-`sleep` after launches, launcher binds and page loads.
+`workspace`, `layer_open` and `scratchpad` only. A `window_open` that
+fired before the wait subscribed is not caught: look at `desktop`. Use
+this instead of `sleep` after launches, launcher binds and page loads.
 
 ## pointer
 
@@ -524,13 +529,22 @@ hypruse hypr focus_window ADDR
 hypruse hypr move_window ADDR WS
 hypruse hypr close_window ADDR
 hypruse hypr fullscreen [ADDR]
+hypruse hypr maximize [ADDR]
 hypruse hypr toggle_floating [ADDR]
+hypruse hypr toggle_pin [ADDR]
+hypruse hypr place_window ADDR X Y
+hypruse hypr resize_window ADDR W H
+hypruse hypr center_window ADDR
+hypruse hypr toggle_special [NAME]
 ```
 
 Plus `--then`, `--dry-run`, `--json`. `WS` is a number, a name,
 `special:name`, or a Hyprland relative form (`+1`, `e+1`, `previous`);
 punctuation such as quotes, brackets, `;`, `=` and `,` is refused (exit 1).
-`ADDR` is an address from `desktop`.
+`ADDR` is an address from `desktop`. `X Y` is the window's new top-left in
+global logical pixels (the space of `at`); `W H` its new size. `NAME` is a
+scratchpad's name with or without `special:`, and no name means Hyprland's
+unnamed one, `special:special`.
 
 Output, one line:
 
@@ -540,8 +554,23 @@ focused 0x55a4479a1200
 moved 0x55a4479a1200 to workspace 3
 closed 0x55a4479a1200
 fullscreen toggled
+maximize toggled
 floating toggled
+pin toggled
+moved 0x55a4479a1200 to (100, 80)
+resized 0x55a4479a1200 to 900x600
+centered 0x55a4479a1200 at (510, 240)
+special:term is shown on eDP-1
+special:term is hidden
 ```
+
+`toggle_pin`, `place_window`, `resize_window` and `center_window` work on a
+floating window that is not fullscreen or maximized; any other is refused
+with exit 1 and the action that fixes it (`toggle_floating`, `fullscreen`
+or `maximize`). A window keeps its middle on its own monitor, and a size
+larger than that monitor is refused. To move a window to another monitor,
+`move_window` it to the workspace that monitor shows (`desktop` lists each
+monitor's `active_workspace`).
 
 An `ADDR` that names no open window is refused with exit 1, in a dry run too:
 
@@ -564,9 +593,11 @@ Notes: pure IPC, milliseconds, no image; the first choice for anything
 window- or workspace-shaped. `move_window` is silent (the workspace does not
 switch). `focus_window` on a window that lives on another workspace switches
 to that workspace, visibly. Window-targeted actions are refused outside
-HYPRUSE_CONFINE (exit 3); `workspace` is never confined. Under
-HYPRUSE_BACKGROUND=1, `workspace`, `focus_window` and `fullscreen` are
-refused because they change the human's view, `move_window` takes only the
+HYPRUSE_CONFINE (exit 3); `workspace` and `toggle_special` are never
+confined. `toggle_special` acts on the focused monitor. Under
+HYPRUSE_BACKGROUND=1, `workspace`, `focus_window`, `fullscreen`,
+`maximize`, `toggle_pin` and `toggle_special` are refused because they
+change the human's view, `move_window` takes only the
 agent's workspaces, and window actions work only on windows there. Closing
 a window can discard unsaved work: confirm first.
 

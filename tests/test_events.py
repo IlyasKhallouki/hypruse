@@ -58,3 +58,25 @@ def test_parse_urgent_normalizes_address():
 def test_parse_screencast():
     name, p = events.parse_event("screencast>>1,0")
     assert (name, p) == ("screencast", {"state": "1", "owner": "0"})
+
+
+def test_parse_activespecial_shown_and_hidden():
+    # shown: the scratchpad's name and the monitor; hidden: an empty name
+    assert events.parse_event("activespecial>>special:term,eDP-1") == (
+        "activespecial", {"workspace": "special:term", "monitor": "eDP-1"}
+    )
+    assert events.parse_event("activespecial>>,eDP-1") == (
+        "activespecial", {"workspace": "", "monitor": "eDP-1"}
+    )
+
+
+def test_parse_fullscreen_monitors_layout_and_reload():
+    assert events.parse_event("fullscreen>>1") == ("fullscreen", {"state": "1"})
+    assert events.parse_event("monitoradded>>DP-2") == ("monitoradded", {"name": "DP-2"})
+    assert events.parse_event("monitorremoved>>DP-2") == ("monitorremoved", {"name": "DP-2"})
+    # an XKB layout description can hold commas; a keyboard's name cannot
+    assert events.parse_event(
+        "activelayout>>at-translated-set-2-keyboard,English (US, intl., with dead keys)"
+    ) == ("activelayout", {"keyboard": "at-translated-set-2-keyboard",
+                           "layout": "English (US, intl., with dead keys)"})
+    assert events.parse_event("configreloaded>>") == ("configreloaded", {})

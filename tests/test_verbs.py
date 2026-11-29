@@ -163,6 +163,34 @@ def test_keyboard_hypr_click_ui_launch_wait_for_mappings():
     assert kwargs_of("launch", "kitty", "--wait", "3") == {"command": "kitty", "wait_s": 3.0}
 
 
+def test_hypr_scratchpad_pin_and_geometry_verbs_map_to_the_tool():
+    assert kwargs_of("hypr", "place_window", "0xabc", "100", "-20") == {
+        "action": "place_window", "target": "0xabc", "x": 100, "y": -20,
+    }
+    assert kwargs_of("hypr", "resize_window", "0xabc", "900", "600") == {
+        "action": "resize_window", "target": "0xabc", "width": 900, "height": 600,
+    }
+    assert kwargs_of("hypr", "center_window", "0xabc") == {
+        "action": "center_window", "target": "0xabc",
+    }
+    assert kwargs_of("hypr", "maximize") == {"action": "maximize"}
+    assert kwargs_of("hypr", "toggle_pin", "0xabc") == {"action": "toggle_pin", "target": "0xabc"}
+    assert kwargs_of("hypr", "toggle_special") == {"action": "toggle_special"}
+    assert kwargs_of("hypr", "toggle_special", "term") == {
+        "action": "toggle_special", "workspace": "term",
+    }
+
+
+HYPR_ARGV = {"workspace": ["3"], "focus_window": ["0xa"], "move_window": ["0xa", "3"],
+             "close_window": ["0xa"], "place_window": ["0xa", "1", "2"],
+             "resize_window": ["0xa", "3", "4"], "center_window": ["0xa"]}
+
+
+@pytest.mark.parametrize("action", verbs.HYPR_ACTIONS)
+def test_every_hypr_action_has_a_cli_action(action):
+    assert kwargs_of("hypr", action, *HYPR_ARGV.get(action, []))["action"] == action
+
+
 def test_shell_side_options_are_split_from_tool_arguments():
     verb, ns = parse("zoom", "1", "2", "--size", "300x200", "--out", "/tmp/z.png", "--json")
     kw, opts = verbs.normalize(verb, ns)

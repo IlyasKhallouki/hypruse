@@ -21,6 +21,11 @@ TARGETED = [
     ("close_window", {}),
     ("fullscreen", {}),
     ("toggle_floating", {}),
+    ("maximize", {}),
+    ("toggle_pin", {}),
+    ("place_window", {"x": 100, "y": 100}),
+    ("resize_window", {"width": 640, "height": 480}),
+    ("center_window", {}),
 ]
 
 

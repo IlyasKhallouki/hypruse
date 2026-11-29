@@ -420,10 +420,13 @@ def check_click_point(
             and hyprctl.workspace_ref(m.get("specialWorkspace")) is not None
             and _special_fallthrough() != 1
         ):
+            pad = m.get("specialWorkspace") or {}
+            name = pad.get("address") or pad.get("name") or "special"  # 0.57, 0.56
             raise TrustError(
                 f"({x:.0f}, {y:.0f}) is on {m.get('name')}, which has a scratchpad up: the "
-                "click would go to the scratchpad, not to the window; refusing. Hide the "
-                "scratchpad first."
+                "click would go to the scratchpad, not to the window; refusing. Hide it "
+                f"first with hypr(action='toggle_special', workspace='{name}'), or ask the "
+                "human to."
             )
     if scope is None and not auth:
         return

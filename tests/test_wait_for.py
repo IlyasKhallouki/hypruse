@@ -190,3 +190,75 @@ def test_a_digit_filter_does_not_match_a_named_workspace_on_056(monkeypatch):
     assert not matches("workspace", {"name": "web"})
     # a renamed numbered workspace still matches its number
     assert srv._event_matcher("2")("workspace", {"name": "mail"})
+
+
+@pytest.mark.parametrize(("event", "names"), [
+    ("scratchpad", {"activespecial"}),
+    ("fullscreen", {"fullscreen"}),
+    ("monitor_added", {"monitoradded"}),
+    ("monitor_removed", {"monitorremoved"}),
+    ("keyboard_layout", {"activelayout"}),
+    ("config_reload", {"configreloaded"}),
+])
+def test_each_new_event_listens_for_its_socket2_name(monkeypatch, event, names):
+    monkeypatch.setattr(srv.safety, "touch", lambda *a: None)
+    monkeypatch.setattr(srv.hyprctl, "query", lambda cmd: [])
+    (name,) = names
+    stream = OneShotStream((name, {}))
+    monkeypatch.setattr(srv.events, "EventStream", lambda: stream)
+    assert srv.wait_for(event) == {"event": name}
+    assert stream.calls[0][0] == names
+
+
+SPECIAL_057 = {"address": "special:term", "type": "special", "name": "term"}
+SPECIAL_056 = {"id": -98, "name": "special:term"}
+
+
+@pytest.mark.parametrize("pad", [SPECIAL_057, SPECIAL_056])
+def test_a_scratchpad_already_shown_answers_at_once(monkeypatch, pad):
+    # hypr toggle_special returns after the scratchpad is up, so the event
+    # has fired before the agent can wait for it
+    monkeypatch.setattr(srv.safety, "touch", lambda *a: None)
+    monitors = [{"name": "eDP-1", "specialWorkspace": pad}]
+    monkeypatch.setattr(srv.hyprctl, "query",
+                        lambda cmd: monitors if cmd == "monitors" else [])
+
+    def boom():
+        raise AssertionError("must not subscribe when already satisfied")
+
+    monkeypatch.setattr(srv.events, "EventStream", boom)
+    assert srv.wait_for("scratchpad", match="term") == {
+        "event": "activespecial", "workspace": "special:term", "monitor": "eDP-1",
+        "already": True,
+    }
+
+
+def test_a_scratchpad_hiding_does_not_satisfy_a_wait_for_it_to_show(monkeypatch):
+    # the hide event names no workspace; Hyprland 0.57 lists a special
+    # workspace with no id, and an empty name must not be looked up as if
+    # it named that one
+    monkeypatch.setattr(srv.hyprctl, "query",
+                        lambda what: [SPECIAL_057] if what == "workspaces" else {})
+    matches = srv._event_matcher("term")
+    assert not matches("activespecial", {"workspace": "", "monitor": "eDP-1"})
+    assert matches("activespecial", {"workspace": "special:term", "monitor": "eDP-1"})
+
+
+def test_config_reload_takes_no_match(monkeypatch):
+    # its event carries no fields, so a filtered wait could only time out
+    monkeypatch.setattr(srv.safety, "touch", lambda *a: None)
+    with pytest.raises(ValueError, match="no fields to match"):
+        srv.wait_for("config_reload", match="x")
+    with pytest.raises(ValueError, match="no fields to match"):
+        srv._seq_wait_for(None, [], {"event": "config_reload", "match": "x"}, 10)
+
+
+def test_a_sequence_wait_finds_a_scratchpad_toggle_in_its_backlog(monkeypatch):
+    # the toggle step's event was drained between steps; the wait step that
+    # follows must be served from that backlog
+    monkeypatch.setattr(srv.safety, "touch", lambda *a: None)
+    monkeypatch.setattr(srv.hyprctl, "query", lambda cmd: [])
+    backlog = [("activespecial", {"workspace": "special:term", "monitor": "eDP-1"})]
+    out = srv._seq_wait_for(None, backlog, {"event": "scratchpad", "match": "term"}, 10)
+    assert out == {"event": "activespecial", "workspace": "special:term", "monitor": "eDP-1"}
+    assert backlog == []
