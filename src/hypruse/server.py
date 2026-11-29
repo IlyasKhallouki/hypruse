@@ -34,7 +34,7 @@ from hypruse import screenshot as shot
 # The values each tool accepts, as types: the MCP SDK turns a Literal into a
 # JSON-schema enum, so a client rejects a typo before the tool runs.
 Then = Literal["none", "desktop", "screenshot", "ui"]
-PointerAction = Literal["move", "click", "drag", "scroll"]
+PointerAction = Literal["move", "click", "drag", "scroll", "down", "up"]
 KeyboardAction = Literal["type", "key"]
 HyprAction = Literal[
     "workspace", "focus_window", "move_window", "close_window", "fullscreen", "toggle_floating"
@@ -898,6 +898,8 @@ def pointer(
     scroll_dy: float = 0,
     scroll_dx: float = 0,
     double: bool = False,
+    triple: bool = False,
+    mods: str = "",
     then: Then = "none",
     allow_auth: bool = False,
     background: bool | None = None,
@@ -906,7 +908,11 @@ def pointer(
     x,y first; button left/right/middle; double=true) | 'drag' (x,y →
     to_x,to_y holding button; the reply cannot tell whether the app took
     the drop, so check it) | 'scroll' (scroll_dy notches, positive =
-    content down; optional x,y first). `then` appends the result to this
+    content down; optional x,y first) | 'down' (press button and keep it
+    held, optional x,y first) then 'up' (release it, optional x,y first):
+    a long press, or a drag you pace with moves. triple=true clicks three
+    times. `mods` holds keys through a click, drag or scroll: ctrl, shift,
+    alt or super, joined with +. `then` appends the result to this
     call so you skip a round-trip: 'desktop' a fresh snapshot, 'screenshot'
     a stable capture, 'ui' the focused window's elements with current
     values, 'none' (default) nothing. `allow_auth=true` overrides the
@@ -918,7 +924,10 @@ def pointer(
     _check_then(then)
     safety.touch(f"pointer:{action}")
     trust.guard_seat()
-    if action in ("move", "click", "drag", "scroll"):  # else the ValueError below
+    # an up with no point only ends a hold hypruse made, where the cursor
+    # already is, so no guard or policy may refuse it: a hold must be endable
+    ending = action == "up" and x is None and y is None
+    if action in get_args(PointerAction) and not ending:  # else the ValueError below
         _pointer_policy(action, x, y, to_x, to_y, background)
     # HYPRUSE_DRYRUN runs every check below and then delivers nothing, so
     # `plan` describes what each branch was about to do. The guards stay
@@ -927,13 +936,16 @@ def pointer(
     dry = journal.dry_run()
     plan = ""
     note = ""
-    if action != "move":
+    if action != "move" and not ending:
         # a locked session routes every event to its credential prompt, so
         # no window can receive this (a bare click can legitimately AIM at
         # the prompt, so window_given=False: note on allow_auth, else
         # refuse); a move only shifts the cursor. A lock DOMINATES the
         # layer note below: when locked, the input never reached any layer.
         note = trust.guard_session_lock(False, allow_auth)
+    held = hinput.check_mods(mods, action, button, scroll_dy, scroll_dx)
+    keys = f"{hinput.mods_label(held)}+" if held else ""
+    after = f"; {hinput.mods_label(held)} held through it" if held else ""
     # The input layer's own argument checks run HERE, not only inside the
     # hinput calls below, because a dry run stops before those and a
     # rehearsal that accepts a call the real run rejects is worse than no
@@ -949,34 +961,62 @@ def pointer(
     elif action == "click":
         hinput.check_button(button)
         hinput.check_xy(x, y)
+        count = hinput.check_clicks(double, triple)
+        hinput.check_free()
         trust.guard_pointer(x, y, allow_auth)  # None x/y = click at current cursor
         note = note or _layer_note(x, y)
-        plan = f"{'double-' if double else ''}click {button} at {_at(x, y)}"
+        kind = {1: "", 2: "double-", 3: "triple-"}[count]
+        plan = f"{keys}{kind}click {button} at {_at(x, y)}"
         if not dry:
-            hinput.click(x, y, button=button, double=double)
+            hinput.click(x, y, button=button, double=double, triple=triple, mods=held)
     elif action == "drag":
         if None in (x, y, to_x, to_y):
             raise ValueError("drag needs x, y, to_x, to_y")
         hinput.check_button(button)
+        hinput.check_free()
         trust.guard_pointer(x, y, allow_auth)
         trust.guard_pointer(to_x, to_y, allow_auth)  # the drag ends elsewhere; guard that too
         note = note or _layer_note(x, y)
-        plan = f"drag {button} from {_at(x, y)} to {_at(to_x, to_y)}"
+        plan = f"{keys}drag {button} from {_at(x, y)} to {_at(to_x, to_y)}"
         if not dry:
-            hinput.drag(x, y, to_x, to_y, button=button)  # type: ignore[arg-type]
+            hinput.drag(x, y, to_x, to_y, button=button, mods=held)  # type: ignore[arg-type]
     elif action == "scroll":
         hinput.check_scroll(scroll_dy, scroll_dx)
         hinput.check_xy(x, y)
         trust.guard_pointer(x, y, allow_auth)  # None x/y = scroll at current cursor
         note = note or _layer_note(x, y)
-        plan = f"scroll dy={scroll_dy:g} dx={scroll_dx:g} at {_at(x, y)}"
+        plan = f"{keys}scroll dy={scroll_dy:g} dx={scroll_dx:g} at {_at(x, y)}"
         if not dry:
-            hinput.scroll(dy=scroll_dy, dx=scroll_dx, x=x, y=y)
+            hinput.scroll(dy=scroll_dy, dx=scroll_dx, x=x, y=y, mods=held)
+    elif action == "down":
+        hinput.check_button(button)
+        hinput.check_xy(x, y)
+        hinput.check_free()
+        trust.guard_pointer(x, y, allow_auth)  # None x/y = press at current cursor
+        note = note or _layer_note(x, y)
+        plan = f"press and hold {button} at {_at(x, y)}"
+        after = (f"; the {button} button stays held until action='up', or until "
+                 "this hypruse process ends")
+        if not dry:
+            hinput.button_down(x, y, button=button)
+    elif action == "up":
+        hinput.check_xy(x, y)
+        if not ending:  # the drop point is a target like any other
+            trust.guard_pointer(x, y, allow_auth)
+            note = note or _layer_note(x, y)
+        plan = f"release the held button at {_at(x, y)}"
+        if not dry:
+            released = hinput.button_up(x, y)
+            if released is None:
+                return _acted("up: no button is held by pointer down, so nothing was "
+                              "moved or released", then)
+            after = f"; released the {released} button"
     else:
-        raise ValueError(f"unknown action {action!r}: move|click|drag|scroll")
+        raise ValueError(f"unknown action {action!r}: {'|'.join(get_args(PointerAction))}")
     if dry:
         return _acted(f"{_DRY} {plan}{note}", then)
     trust.remember_seat()
+    note = after + note
     pos = hyprctl.cursor_pos()
     if action == "drag":
         # the press, the path and the release were sent, but only the app

@@ -139,6 +139,23 @@ def scroll_messages(
     return msgs
 
 
+NUDGE_PX = 1.0  # the relative motion after a warp: this far out, then back
+
+
+def nudge_messages(direction: int = 1) -> list[tuple[int, bytes]]:
+    """The (opcode, body) sequence for a relative motion that ends where it
+    started: NUDGE_PX to the right, then back (left first when `direction`
+    is negative). Each motion gets a frame of its own, so a client that
+    merges the events of one frame cannot add them up to nothing."""
+    step = -NUDGE_PX if direction < 0 else NUDGE_PX
+    t = _now_ms()
+    msgs: list[tuple[int, bytes]] = []
+    for dx in (step, -step):
+        msgs.append((PTR_MOTION, struct.pack("<Iii", t, to_fixed(dx), 0)))
+        msgs.append((PTR_FRAME, b""))
+    return msgs
+
+
 # --- live connection ---------------------------------------------------------
 
 
@@ -186,6 +203,9 @@ class VirtualPointer:
         self._seat = self._resolve_seat(globals_seen)
         # tracked cursor position, established lazily by move_to()
         self._pos: tuple[float, float] | None = None
+        # the keyboard that holds modifiers through a pointer action, made
+        # on first use (mod_keys)
+        self._mod_kb: int | None = None
 
         self._pointer = self._new_id()
         self._send(self._manager, MGR_CREATE_POINTER, struct.pack("<II", self._seat, self._pointer))
@@ -323,18 +343,76 @@ class VirtualPointer:
         self._send(self._pointer, PTR_FRAME)
         self._roundtrip()
 
-    def click(self, name: str = "left", *, double: bool = False) -> None:
-        for i in range(2 if double else 1):
+    def click(self, name: str = "left", *, count: int = 1) -> None:
+        """`count` presses in a row: 2 is a double click, 3 a triple."""
+        for i in range(count):
             if i:
                 time.sleep(0.06)
             self.button(name, PRESSED)
             time.sleep(0.02)
             self.button(name, RELEASED)
 
+    def nudge(self, direction: int = 1) -> None:
+        """Real relative motion that ends where it began (nudge_messages).
+        A warp moves the cursor without the relative-motion event Hyprland
+        sends for a device's own motion, so a client that reads relative
+        motion never sees the pointer arrive."""
+        for opcode, body in nudge_messages(direction):
+            self._send(self._pointer, opcode, body)
+        self._roundtrip()
+
     def scroll(self, dy: float = 0.0, dx: float = 0.0) -> None:
         """Scroll by wheel notches; positive dy scrolls content down."""
         for opcode, body in scroll_messages(dy, dx, discrete_ok=self._version >= 2):
             self._send(self._pointer, opcode, body)
+        self._roundtrip()
+
+    # -- keyboards on this connection --
+
+    def _new_keyboard(self) -> int:
+        """Bind the manager and create a virtual keyboard on our seat."""
+        vk = [(n, v) for n, i, v in self._globals_cache if i == VK_INTERFACE]
+        if not vk:
+            raise WireError(f"compositor does not advertise {VK_INTERFACE}")
+        name, version = vk[0]
+        mgr = self._new_id()
+        self._send(
+            self._registry,
+            0,
+            struct.pack("<I", name)
+            + wl_string(VK_INTERFACE)
+            + struct.pack("<II", min(version, 1), mgr),
+        )
+        kb = self._new_id()
+        self._send(mgr, VK_CREATE, struct.pack("<II", self._seat, kb))
+        self._roundtrip()
+        return kb
+
+    def _upload_keymap(self, kb: int, keymap: bytes) -> None:
+        """The protocol requires a keymap before any key event, passed as an fd."""
+        with tempfile.TemporaryFile() as tf:
+            tf.write(keymap)
+            tf.flush()
+            tf.seek(0)
+            msg = encode_msg(kb, VK_KEYMAP, struct.pack("<II", XKB_KEYMAP_FORMAT_V1, len(keymap)))
+            self._sock.sendmsg(
+                [msg], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", tf.fileno()))]
+            )
+            self._roundtrip()
+
+    def mod_keys(self, mods: list[str], state: int) -> None:
+        """Press (in the order given) or release (in reverse) modifier keys,
+        to hold them through a click, drag or scroll. They live on a virtual
+        keyboard of this same connection, made once with every modifier in
+        MOD_KEYS, so the keys and the button reach the compositor in the
+        order sent and no keyboard is made or destroyed per click."""
+        if self._mod_kb is None:
+            keymap, _ = _keymap_for_combo(None, list(MOD_KEYS))
+            kb = self._new_keyboard()
+            self._upload_keymap(kb, keymap)
+            self._mod_kb = kb
+        for body in mod_key_bodies(mods, state):
+            self._send(self._mod_kb, VK_KEY, body)
         self._roundtrip()
 
     def close(self) -> None:
@@ -452,6 +530,19 @@ def _keymap_for_combo(key: str | None, mods: list[str]) -> tuple[bytes, dict[str
     return km.encode(), codes
 
 
+# The modifiers a pointer action can hold, in the order of their keys in the
+# keymap mod_keys uploads (shift is key 1, ctrl 2, alt 3, super 4).
+MOD_KEYS = ("shift", "ctrl", "alt", "logo")
+
+
+def mod_key_bodies(mods: list[str], state: int) -> list[bytes]:
+    """zwp_virtual_keyboard_v1.key bodies for modifier keys on the MOD_KEYS
+    keymap: pressed in the order given, released in reverse, as a hand does."""
+    order = list(mods) if state == PRESSED else list(reversed(mods))
+    t = _now_ms()
+    return [struct.pack("<III", t, MOD_KEYS.index(m) + 1, state) for m in order]
+
+
 class VirtualKeyboard(VirtualPointer):
     """A virtual keyboard on a chosen seat. Reuses VirtualPointer's connection.
 
@@ -474,37 +565,6 @@ class VirtualKeyboard(VirtualPointer):
             code = index[ch] + 1  # evdev code; compositor adds the +8 offset
             for state in (PRESSED, RELEASED):
                 self._send(kb, VK_KEY, struct.pack("<III", _now_ms(), code, state))
-            self._roundtrip()
-
-    def _new_keyboard(self) -> int:
-        """Bind the manager and create a virtual keyboard on our seat."""
-        vk = [(n, v) for n, i, v in self._globals_cache if i == VK_INTERFACE]
-        if not vk:
-            raise WireError(f"compositor does not advertise {VK_INTERFACE}")
-        name, version = vk[0]
-        mgr = self._new_id()
-        self._send(
-            self._registry,
-            0,
-            struct.pack("<I", name)
-            + wl_string(VK_INTERFACE)
-            + struct.pack("<II", min(version, 1), mgr),
-        )
-        kb = self._new_id()
-        self._send(mgr, VK_CREATE, struct.pack("<II", self._seat, kb))
-        self._roundtrip()
-        return kb
-
-    def _upload_keymap(self, kb: int, keymap: bytes) -> None:
-        """The protocol requires a keymap before any key event, passed as an fd."""
-        with tempfile.TemporaryFile() as tf:
-            tf.write(keymap)
-            tf.flush()
-            tf.seek(0)
-            msg = encode_msg(kb, VK_KEYMAP, struct.pack("<II", XKB_KEYMAP_FORMAT_V1, len(keymap)))
-            self._sock.sendmsg(
-                [msg], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", tf.fileno()))]
-            )
             self._roundtrip()
 
     def key_combo(self, mods: list[str], key: str | None) -> None:

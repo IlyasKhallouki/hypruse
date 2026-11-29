@@ -1,0 +1,507 @@
+"""Pointer completeness: real motion after a warp, modifier keys held
+through a click, drag or scroll, a button held across calls (down, then
+up), and triple clicks.
+
+Nothing here reaches a display: the wire tests record the bytes a pointer
+would send, the input tests run on a fake pointer, and conftest makes any
+real Wayland connection fail.
+"""
+
+import asyncio
+import struct
+
+import pytest
+
+from hypruse import input as hinput
+from hypruse import journal, verbs, wire
+from hypruse import server as srv
+
+# One 1920x1080 monitor, and the same with a second one to its right.
+ONE = [{"name": "DP-1", "x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0}]
+TWO = ONE + [{"name": "DP-2", "x": 1920, "y": 0, "width": 1920, "height": 1080, "scale": 1.0}]
+
+# Real records from `hyprctl -j binds` on the owner's Hyprland 0.57.1, trimmed
+# to the fields hypruse reads: SUPER with the left button drags the window
+# (consuming); SHIFT and CTRL with it run a Lua function and pass the click on;
+# SUPER with the wheel switches workspace (consuming).
+BINDS = [
+    {"modmask": 64, "key": "mouse:272", "mouse": True, "non_consuming": False,
+     "dispatcher": "HL.Dispatcher(drag)",
+     "description": "[Window Management|Move & Resize with mouse] hold to move window"},
+    {"modmask": 1, "key": "mouse:272", "mouse": False, "non_consuming": True,
+     "dispatcher": "function: 0x55b8ce513760", "description": ""},
+    {"modmask": 4, "key": "mouse:272", "mouse": False, "non_consuming": True,
+     "dispatcher": "function: 0x55b8ce513c40", "description": ""},
+    {"modmask": 64, "key": "mouse_down", "mouse": False, "non_consuming": False,
+     "dispatcher": "HL.Dispatcher(focus)", "description": ""},
+    {"modmask": 64, "key": "mouse_up", "mouse": False, "non_consuming": False,
+     "dispatcher": "HL.Dispatcher(focus)", "description": ""},
+]
+
+
+# --- the wire: what goes out ------------------------------------------------
+
+
+class WirePointer(wire.VirtualPointer):
+    """A VirtualPointer with no socket: it records what it would send."""
+
+    def __init__(self):
+        self.sent = []
+        self.keymaps = []
+        self.roundtrips = 0
+        self._pointer = 40
+        self._registry = 2
+        self._next_id = 50
+        self._seat = 0
+        self._version = 2
+        self._pos = None
+        self._mod_kb = None
+        self._globals_cache = [(9, wire.VK_INTERFACE, 1)]
+
+    def _send(self, obj, opcode, body=b""):
+        self.sent.append((obj, opcode, body))
+
+    def _roundtrip(self, collect_globals=False):
+        self.roundtrips += 1
+        return []
+
+    def _upload_keymap(self, kb, keymap):
+        self.keymaps.append((kb, keymap))
+
+
+def _motion(body):
+    return struct.unpack("<Iii", body)[1:]
+
+
+def test_a_nudge_goes_one_pixel_right_and_back_in_two_frames():
+    msgs = wire.nudge_messages()
+    assert [op for op, _ in msgs] == [wire.PTR_MOTION, wire.PTR_FRAME,
+                                      wire.PTR_MOTION, wire.PTR_FRAME]
+    assert _motion(msgs[0][1]) == (256, 0)  # +1.0 in 24.8 fixed point
+    assert _motion(msgs[2][1]) == (-256, 0)
+    assert msgs[1][1] == msgs[3][1] == b""
+
+
+def test_a_nudge_can_go_left_first():
+    msgs = wire.nudge_messages(-1)
+    assert _motion(msgs[0][1]) == (-256, 0)
+    assert _motion(msgs[2][1]) == (256, 0)
+
+
+def test_a_pointer_nudges_in_one_roundtrip_and_keeps_its_position():
+    p = WirePointer()
+    p._pos = (100.0, 200.0)  # a named seat's tracked position
+    p.nudge()
+    assert [(obj, op) for obj, op, _ in p.sent] == [
+        (40, wire.PTR_MOTION), (40, wire.PTR_FRAME), (40, wire.PTR_MOTION), (40, wire.PTR_FRAME)]
+    assert p.roundtrips == 1
+    assert p._pos == (100.0, 200.0)
+
+
+def test_a_triple_click_is_three_presses_each_in_its_own_frame(monkeypatch):
+    monkeypatch.setattr(wire.time, "sleep", lambda s: None)
+    p = WirePointer()
+    p.click("left", count=3)
+    buttons = [struct.unpack("<III", body)[1:] for _, op, body in p.sent if op == wire.PTR_BUTTON]
+    assert buttons == [(0x110, wire.PRESSED), (0x110, wire.RELEASED)] * 3
+    assert [op for _, op, _ in p.sent].count(wire.PTR_FRAME) == 6
+
+
+def test_modifiers_press_in_order_and_release_in_reverse_on_one_keyboard():
+    p = WirePointer()
+    p.mod_keys(["ctrl", "shift"], wire.PRESSED)
+    p.mod_keys(["ctrl", "shift"], wire.RELEASED)
+    p.mod_keys(["alt"], wire.PRESSED)
+    kb = p._mod_kb
+    creates = [body for obj, op, body in p.sent
+               if op == wire.VK_CREATE and obj not in (wire.DISPLAY_ID, p._registry)]
+    assert creates == [struct.pack("<II", 0, kb)]  # one keyboard, on the default seat
+    assert len(p.keymaps) == 1 and p.keymaps[0][0] == kb
+    keymap = p.keymaps[0][1]
+    for sym in (b"Shift_L", b"Control_L", b"Alt_L", b"Super_L"):
+        assert sym in keymap
+    assert b"modifier_map Control { <M_ctrl> };" in keymap
+    keys = [struct.unpack("<III", body)[1:] for obj, op, body in p.sent
+            if obj == kb and op == wire.VK_KEY]
+    # shift is key 1, ctrl 2, alt 3, super 4 (wire.MOD_KEYS)
+    assert keys == [(2, wire.PRESSED), (1, wire.PRESSED),
+                    (1, wire.RELEASED), (2, wire.RELEASED),
+                    (3, wire.PRESSED)]
+
+
+# --- the input layer: order of events on a fake pointer ------------------------
+
+
+class FakeVP:
+    on_named_seat = False
+
+    def __init__(self, events):
+        self.events = events
+
+    def nudge(self, direction=1):
+        self.events.append(("nudge", direction))
+
+    def button(self, name, state):
+        self.events.append(("button", name, state))
+
+    def click(self, name, *, count=1):
+        self.events.append(("click", name, count))
+
+    def scroll(self, dy=0.0, dx=0.0):
+        self.events.append(("scroll", dy, dx))
+
+    def mod_keys(self, mods, state):
+        self.events.append(("mods", tuple(mods), state))
+
+
+@pytest.fixture
+def seat(monkeypatch):
+    """A fake pointer, a scripted compositor, and no hold left over."""
+    events = []
+    queries = []
+    s = {"events": events, "queries": queries, "monitors": ONE}
+    monkeypatch.setattr(hinput, "_vp", FakeVP(events))
+    for name in ("_down", "_held_button", "_held_mods", "_layout"):
+        monkeypatch.setattr(hinput, name, None)
+    monkeypatch.setattr(hinput.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(hinput.hyprctl, "dispatch", lambda *a: events.append(("warp", *a)))
+
+    def query(what):
+        queries.append(what)
+        return {"monitors": s["monitors"], "binds": BINDS}[what]
+
+    monkeypatch.setattr(hinput.hyprctl, "query", query)
+    return s
+
+
+def test_a_move_warps_then_nudges(seat):
+    hinput.move(100.4, 200.6)
+    assert seat["events"] == [("warp", "movecursor", "100", "201"), ("nudge", 1)]
+
+
+def test_a_move_to_the_layouts_right_edge_nudges_left_first(seat):
+    hinput.move(1919, 500)
+    assert seat["events"][-1] == ("nudge", -1)
+
+
+def test_a_monitor_edge_with_a_monitor_beyond_it_nudges_right(seat):
+    seat["monitors"] = TWO
+    hinput.move(1919, 500)
+    assert seat["events"][-1] == ("nudge", 1)
+
+
+def test_the_layout_is_read_once_for_a_burst_of_moves(seat):
+    for x in (10, 20, 30):
+        hinput.move(x, 10)
+    assert seat["queries"] == ["monitors"]
+
+
+def test_an_unreadable_layout_still_nudges(seat, monkeypatch):
+    def down(what):
+        raise hinput.hyprctl.HyprctlError("no compositor")
+
+    monkeypatch.setattr(hinput.hyprctl, "query", down)
+    hinput.move(10, 10)
+    assert seat["events"][-1] == ("nudge", 1)
+
+
+def test_a_failed_nudge_does_not_fail_the_move(seat, monkeypatch):
+    def broken(direction=1):
+        raise wire.WireError("compositor connection lost")
+
+    monkeypatch.setattr(hinput._vp, "nudge", broken)
+    hinput.move(10, 10)  # the reconnect fails too: conftest allows no display
+    assert seat["events"] == [("warp", "movecursor", "10", "10")]
+
+
+def test_unit_tests_cannot_open_a_wayland_connection(monkeypatch):
+    monkeypatch.setattr(hinput, "_vp", None)
+    with pytest.raises(wire.WireError, match="no Wayland display"):
+        hinput._with_pointer(lambda p: None)
+
+
+def test_a_triple_click_reaches_the_wire_as_three(seat):
+    hinput.click(10, 20, triple=True)
+    assert seat["events"][-1] == ("click", "left", 3)
+
+
+def test_double_and_triple_together_are_refused_before_anything(seat):
+    with pytest.raises(hinput.InputError, match="double and triple"):
+        hinput.click(10, 20, double=True, triple=True)
+    assert seat["events"] == []
+
+
+def test_a_modifier_click_holds_the_keys_around_the_button_only(seat):
+    hinput.click(10, 20, mods=["ctrl", "shift"])
+    assert seat["events"] == [
+        ("warp", "movecursor", "10", "20"), ("nudge", 1),
+        ("mods", ("ctrl", "shift"), wire.PRESSED),
+        ("click", "left", 1),
+        ("mods", ("ctrl", "shift"), wire.RELEASED),
+    ]
+    assert hinput._held_mods is None
+
+
+def test_the_keys_are_released_when_the_click_fails(seat, monkeypatch):
+    def boom(name, *, count=1):
+        raise RuntimeError("the button event was refused")
+
+    monkeypatch.setattr(hinput._vp, "click", boom)
+    with pytest.raises(RuntimeError, match="refused"):
+        hinput.click(10, 20, mods=["ctrl"])
+    assert seat["events"][-1] == ("mods", ("ctrl",), wire.RELEASED)
+    assert hinput._held_mods is None
+
+
+def test_a_modifier_drag_holds_the_keys_around_press_and_release(seat):
+    hinput.drag(0, 0, 40, 40, mods=["shift"])
+    held = [e for e in seat["events"] if e[0] in ("mods", "button")]
+    assert held == [("mods", ("shift",), wire.PRESSED), ("button", "left", wire.PRESSED),
+                    ("button", "left", wire.RELEASED), ("mods", ("shift",), wire.RELEASED)]
+
+
+def test_a_modifier_scroll_holds_the_keys_around_the_wheel(seat):
+    hinput.scroll(dy=3, mods=["ctrl"])
+    assert seat["events"] == [("mods", ("ctrl",), wire.PRESSED), ("scroll", 3, 0.0),
+                              ("mods", ("ctrl",), wire.RELEASED)]
+
+
+def test_down_holds_the_button_until_up(seat):
+    hinput.button_down(10, 20)
+    assert seat["events"][-1] == ("button", "left", wire.PRESSED)
+    assert hinput.held_down() == "left" and hinput._held_button == "left"
+    hinput.move(30, 40)  # a move while held is the drag's path
+    assert hinput.button_up(50, 60) == "left"
+    assert seat["events"][-3:] == [("warp", "movecursor", "50", "60"), ("nudge", 1),
+                                   ("button", "left", wire.RELEASED)]
+    assert hinput.held_down() is None and hinput._held_button is None
+
+
+@pytest.mark.parametrize("press", [
+    lambda: hinput.click(1, 2),
+    lambda: hinput.drag(1, 2, 3, 4),
+    lambda: hinput.button_down(1, 2, button="right"),
+])
+def test_nothing_else_presses_while_a_down_holds_a_button(seat, press):
+    hinput.button_down()
+    before = list(seat["events"])
+    with pytest.raises(hinput.InputError, match="held by pointer down"):
+        press()
+    assert seat["events"] == before
+
+
+def test_up_with_nothing_held_moves_and_sends_nothing(seat):
+    assert hinput.button_up(5, 5) is None
+    assert seat["events"] == []
+
+
+def test_the_shutdown_path_releases_the_button_then_the_keys(seat):
+    hinput.button_down()
+    hinput._held_mods = (hinput._vp, ["ctrl"])  # as if killed inside a modifier click
+    hinput.release_held()
+    assert seat["events"][-2:] == [("button", "left", wire.RELEASED),
+                                   ("mods", ("ctrl",), wire.RELEASED)]
+    assert hinput.held_down() is None and hinput._held_mods is None
+
+
+@pytest.mark.parametrize("call", [lambda: hinput.button_down(1, 2),
+                                  lambda: hinput.button_up(1, 2)])
+def test_down_and_up_stop_at_the_dry_run_barrier(monkeypatch, call):
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+
+    def escaped(*_a, **_k):
+        raise AssertionError("the dry-run barrier let a real effect through")
+
+    monkeypatch.setattr(hinput, "_with_pointer", escaped)
+    monkeypatch.setattr(hinput.hyprctl, "_run", escaped)
+    with pytest.raises(journal.DryRunError, match="dry-run barrier"):
+        call()
+
+
+# --- which modifiers, and the binds that would take the click ---------------------
+
+
+def test_mods_parse_names_and_aliases_once_each():
+    assert hinput.parse_mods("Ctrl+shift") == ["ctrl", "shift"]
+    assert hinput.parse_mods("control+ctrl") == ["ctrl"]
+    assert hinput.parse_mods("super") == ["logo"]
+    assert hinput.parse_mods("") == []
+
+
+@pytest.mark.parametrize("mods", ["altgr", "hyper", "ctrl+x"])
+def test_mods_that_cannot_be_held_are_refused(mods):
+    with pytest.raises(hinput.InputError, match="cannot be held"):
+        hinput.parse_mods(mods)
+
+
+def test_a_bind_that_takes_the_click_refuses_it_and_names_the_bind(seat):
+    with pytest.raises(hinput.InputError, match=r"super\+left click is bound.*hold to move"):
+        hinput.check_mods("super", "click")
+
+
+def test_a_bind_that_passes_the_click_on_lets_it_through(seat):
+    assert hinput.check_mods("ctrl", "click") == ["ctrl"]
+    assert hinput.check_mods("shift", "drag") == ["shift"]
+    assert hinput.check_mods("ctrl+shift", "click") == ["ctrl", "shift"]  # bound: neither
+
+
+def test_a_wheel_bind_refuses_a_modified_scroll(seat):
+    with pytest.raises(hinput.InputError, match=r"super\+scroll is bound"):
+        hinput.check_mods("super", "scroll", dy=1)
+    assert hinput.check_mods("ctrl", "scroll", dy=1) == ["ctrl"]
+
+
+@pytest.mark.parametrize("action", ["move", "down", "up"])
+def test_mods_are_held_through_one_click_drag_or_scroll_only(seat, action):
+    with pytest.raises(hinput.InputError, match="one click, drag or scroll"):
+        hinput.check_mods("ctrl", action)
+
+
+def test_no_mods_reads_no_binds(seat):
+    assert hinput.check_mods("", "click") == []
+    assert seat["queries"] == []
+
+
+# --- the tool ---------------------------------------------------------------------
+
+
+@pytest.fixture
+def tool(monkeypatch):
+    """pointer with every guard passing and the input layer recorded."""
+    s = {"calls": [], "down": None}
+    monkeypatch.setattr(srv.safety, "touch", lambda *a: None)
+    monkeypatch.setattr(srv.trust, "guard_pointer", lambda *a, **k: None)
+    monkeypatch.setattr(srv.trust, "covering_layer", lambda x, y: None)
+    monkeypatch.setattr(srv.hyprctl, "cursor_pos", lambda: (5, 5))
+    monkeypatch.setattr(srv.hyprctl, "query", lambda what: {"binds": BINDS}[what])
+    monkeypatch.setattr(hinput, "_down", None)
+    for name in ("click", "drag", "scroll"):
+        monkeypatch.setattr(srv.hinput, name,
+                            lambda *a, _n=name, **k: s["calls"].append((_n, a, k)))
+
+    def down(x=None, y=None, button="left"):
+        s["calls"].append(("down", (x, y), {"button": button}))
+        s["down"] = button
+
+    def up(x=None, y=None):
+        s["calls"].append(("up", (x, y), {}))
+        released, s["down"] = s["down"], None
+        return released
+
+    monkeypatch.setattr(srv.hinput, "button_down", down)
+    monkeypatch.setattr(srv.hinput, "button_up", up)
+    return s
+
+
+def test_a_modifier_click_says_what_was_held(tool):
+    out = srv.pointer("click", x=600, y=350, mods="ctrl")
+    assert out == "click ok; cursor now at (5, 5); ctrl held through it"
+    assert tool["calls"] == [("click", (600, 350),
+                              {"button": "left", "double": False, "triple": False,
+                               "mods": ["ctrl"]})]
+
+
+def test_a_plain_click_reads_as_before(tool):
+    assert srv.pointer("click", x=600, y=350) == "click ok; cursor now at (5, 5)"
+
+
+def test_a_triple_click_reaches_the_input_layer(tool):
+    srv.pointer("click", x=1, y=2, triple=True)
+    assert tool["calls"][0][2]["triple"] is True
+
+
+def test_a_bound_modifier_click_is_refused_before_anything(tool):
+    with pytest.raises(hinput.InputError, match="hold to move window"):
+        srv.pointer("click", x=1, y=2, mods="super")
+    assert tool["calls"] == []
+
+
+def test_mods_on_a_move_are_refused(tool):
+    with pytest.raises(hinput.InputError, match="one click, drag or scroll"):
+        srv.pointer("move", x=1, y=2, mods="ctrl")
+
+
+def test_a_click_is_refused_while_a_down_holds_a_button(tool, monkeypatch):
+    monkeypatch.setattr(hinput, "_down", "left")
+    with pytest.raises(hinput.InputError, match="held by pointer down"):
+        srv.pointer("click", x=1, y=2)
+    assert tool["calls"] == []
+
+
+def test_down_then_up(tool):
+    out = srv.pointer("down", x=1, y=2)
+    assert out.startswith("down ok; cursor now at (5, 5); the left button stays held")
+    out = srv.pointer("up", x=3, y=4)
+    assert out == "up ok; cursor now at (5, 5); released the left button"
+    assert [c[0] for c in tool["calls"]] == ["down", "up"]
+
+
+def test_up_with_nothing_held_says_so(tool):
+    out = srv.pointer("up", x=3, y=4)
+    assert out == "up: no button is held by pointer down, so nothing was moved or released"
+
+
+def test_a_hold_can_always_end(tool, monkeypatch):
+    # an up with no point releases where the cursor is: no guard, lock or
+    # background rule may refuse it, or the human's button would stay down
+    def refuse(*a, **k):
+        raise srv.trust.TrustError("refused")
+
+    srv.pointer("down", x=1, y=2)
+    monkeypatch.setattr(srv.trust, "guard_pointer", refuse)
+    monkeypatch.setattr(srv.trust, "guard_session_lock", refuse)
+    monkeypatch.setenv("HYPRUSE_BACKGROUND", "1")
+    with pytest.raises(srv.trust.TrustError):
+        srv.pointer("up", x=3, y=4)  # a drop point is guarded like any target
+    assert tool["down"] == "left"
+    assert srv.pointer("up").endswith("released the left button")
+
+
+def test_dry_run_plans_say_what_would_be_held(tool, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    plans = [
+        srv.pointer("click", x=800, y=60, mods="ctrl+shift", triple=True),
+        srv.pointer("drag", x=1, y=2, to_x=3, to_y=4, mods="shift"),
+        srv.pointer("scroll", scroll_dy=3, x=10, y=10, mods="ctrl"),
+        srv.pointer("down", x=1, y=2),
+        srv.pointer("up", x=3, y=4),
+    ]
+    assert plans == [
+        "DRY RUN, nothing was delivered: would ctrl+shift+triple-click left at (800, 60)",
+        "DRY RUN, nothing was delivered: would shift+drag left from (1, 2) to (3, 4)",
+        "DRY RUN, nothing was delivered: would ctrl+scroll dy=3 dx=0 at (10, 10)",
+        "DRY RUN, nothing was delivered: would press and hold left at (1, 2)",
+        "DRY RUN, nothing was delivered: would release the held button at (3, 4)",
+    ]
+    assert tool["calls"] == []
+
+
+def test_the_schema_offers_down_up_triple_and_mods():
+    app = srv.build_app()
+    tools = {t.name: t.model_dump(by_alias=True)["inputSchema"]
+             for t in asyncio.run(app.list_tools())}
+    props = tools["pointer"]["properties"]
+    assert {"down", "up"} <= set(props["action"]["enum"])
+    assert props["triple"]["type"] == "boolean"
+    assert props["mods"]["type"] == "string"
+
+
+# --- the shell verbs -----------------------------------------------------------------
+
+
+def _kwargs(*argv):
+    ns = verbs.build_parser().parse_args(list(argv))
+    return verbs.normalize(ns.verb, ns)[0]
+
+
+def test_the_cli_passes_triple_and_mods():
+    assert _kwargs("pointer", "click", "1", "2", "--triple", "--mods", "ctrl+shift") == {
+        "action": "click", "x": 1.0, "y": 2.0, "triple": True, "mods": "ctrl+shift"}
+    assert _kwargs("pointer", "drag", "1", "2", "3", "4", "--mods", "shift")["mods"] == "shift"
+    assert _kwargs("pointer", "scroll", "3", "--mods", "ctrl")["mods"] == "ctrl"
+
+
+@pytest.mark.parametrize("argv", [["pointer", "down", "1", "2"], ["pointer", "up"]])
+def test_down_and_up_as_verbs_point_at_sequence(argv, capsys):
+    assert verbs.main(argv) == verbs.EXIT_USAGE
+    assert "hypruse sequence" in capsys.readouterr().err

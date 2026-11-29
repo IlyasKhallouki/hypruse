@@ -61,7 +61,7 @@ def test_then_is_an_enum_in_every_acting_schema(tool):
 @pytest.mark.parametrize(
     "tool,prop,values",
     [
-        ("pointer", "action", {"move", "click", "drag", "scroll"}),
+        ("pointer", "action", {"move", "click", "drag", "scroll", "down", "up"}),
         ("keyboard", "action", {"type", "key"}),
         ("hypr", "action", set(server._HYPR_PLANS)),
         ("wait_for", "event", set(server._WAIT_EVENTS)),

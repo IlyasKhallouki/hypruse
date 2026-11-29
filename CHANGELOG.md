@@ -16,6 +16,18 @@ All notable changes to this project are documented here. The format follows
   Every other field is unchanged, and `hypruse desktop` prints the new
   ones too. Thanks to @Alelau18, whose fork showed `stableId` as the
   identity that survives a reused address.
+- `pointer` can hold modifier keys through a click, drag or scroll
+  (`mods="ctrl"` or `"ctrl+shift"`, CLI `--mods`), click three times
+  (`triple=true`, `--triple`), and press a button in one call and release
+  it in a later one (`action="down"`, then `"up"`) for a long press or a
+  drag the agent paces itself. Hyprland matches its mouse and wheel binds
+  on the modifiers of every keyboard, hypruse's virtual one included, so a
+  combination the config binds to a compositor action that keeps the
+  event, such as SUPER with the left button on most configs, is refused
+  before anything moves. In the shell, `down` and `up` work only as
+  `sequence` steps, because a verb's process lets go of the button when
+  it exits. Thanks to @Alelau18, whose fork showed the down and up pair
+  and the motion after each warp.
 
 ### Changed
 
@@ -71,6 +83,10 @@ All notable changes to this project are documented here. The format follows
   down a large window looked absent. A full page now ends with a note that
   gives the `offset` for the next 60, and `ui(offset=N)` (`hypruse ui
   --offset N`) reads them.
+- After each cursor warp the pointer now moves one pixel out and back.
+  Hyprland sends relative motion only when a pointer device moves, never
+  for a warp, and Alelau18's fork reports that without it hover did
+  nothing in XWayland, Wine and GameMaker games.
 
 ## [0.15.3] - 2026-11-29
 

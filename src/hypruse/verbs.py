@@ -163,6 +163,18 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("dx", nargs="?", default=_S, metavar="DX")
     a.add_argument("--at", nargs=2, type=float, default=_S, metavar=("X", "Y"),
                    help="move there first")
+    ps.choices["click"].add_argument("--triple", action="store_true", default=_S)
+    for name in ("click", "drag", "scroll"):
+        ps.choices[name].add_argument(
+            "--mods", default=_S, metavar="MODS",
+            help="keys to hold through it: ctrl, shift, alt, super, joined with +")
+    # down and up exist so --help shows them, and so their refusal says what
+    # works instead (see normalize)
+    a = ps.add_parser("down", help="press and hold a button: in a sequence step only")
+    a.add_argument("coords", nargs="*", type=float, metavar="X Y")
+    a.add_argument("--button", choices=("left", "right", "middle"), default=_S)
+    a = ps.add_parser("up", help="release the held button: in a sequence step only")
+    a.add_argument("coords", nargs="*", type=float, metavar="X Y")
     for a in ps.choices.values():
         acting(a, auth=True)
         placement(a)
@@ -295,6 +307,14 @@ def normalize(verb: str, ns: argparse.Namespace) -> tuple[dict[str, Any], dict[s
         if "timeout" in d:
             d["timeout_s"] = d.pop("timeout")
     elif verb == "pointer":
+        if d["action"] in ("down", "up"):
+            # a verb's process ends with its call, and both hypruse's exit
+            # cleanup and Hyprland (when the process's virtual pointer goes
+            # away) release a held button then, so a hold cannot span verbs
+            raise Usage(
+                f"pointer {d['action']} holds a button across calls, which one shell verb "
+                "cannot do: put down, the moves and up in one `hypruse sequence`"
+            )
         if d["action"] == "click":
             coords = d.pop("coords")
             if len(coords) == 2:

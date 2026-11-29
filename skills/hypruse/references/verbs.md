@@ -313,9 +313,20 @@ wait subscribed is not caught: look at `desktop`. Use this instead of
 
 ```
 hypruse pointer move X Y
-hypruse pointer click [X Y] [--button left|right|middle] [--double] [--allow-auth]
-hypruse pointer drag X Y TO_X TO_Y [--button B] [--allow-auth]
-hypruse pointer scroll DY [DX] [--at X Y] [--allow-auth]
+hypruse pointer click [X Y] [--button left|right|middle] [--double|--triple] [--mods M] [--allow-auth]
+hypruse pointer drag X Y TO_X TO_Y [--button B] [--mods M] [--allow-auth]
+hypruse pointer scroll DY [DX] [--at X Y] [--mods M] [--allow-auth]
+```
+
+`--mods` holds keys through the click, drag or scroll: `ctrl`, `shift`,
+`alt` or `super`, joined with `+` (`--mods ctrl+shift`). A combination the
+Hyprland config binds to a compositor action is refused (exit 1), since the
+app would never see it. `down` and `up` hold a button across steps (a long
+press, a drag paced by hand) and work only inside `hypruse sequence`:
+
+```
+hypruse sequence '[{"op":"pointer","action":"down","x":400,"y":300},
+  {"op":"pointer","action":"move","x":600,"y":300},{"op":"pointer","action":"up"}]'
 ```
 
 Plus `--background` / `--foreground`, `--then`, `--dry-run`, `--json`. Coordinates are global logical pixels.

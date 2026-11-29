@@ -1,10 +1,11 @@
 """Synthetic input.
 
 Pointer: positioning goes through the compositor's cursor dispatcher (global
-logical coordinates, authoritative on any monitor layout); only button and
-axis events go through the virtual-pointer wire client. This split
-sidesteps the known multi-monitor mapping bugs of absolute virtual-pointer
-motion (hyprwm/Hyprland#6749).
+logical coordinates, authoritative on any monitor layout); button and axis
+events, and a one-pixel relative motion out and back after each warp, go
+through the virtual-pointer wire client. This split sidesteps the
+multi-monitor mapping bugs absolute virtual-pointer motion once had
+(hyprwm/Hyprland#6749).
 
 Keyboard: wtype, which uploads its own XKB keymap over
 zwp_virtual_keyboard_v1, text lands layout-correct including unicode,
@@ -20,7 +21,7 @@ import shutil
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from hypruse import hyprctl, journal
@@ -173,20 +174,40 @@ def key_combo(combo: str) -> None:
 _vp: VirtualPointer | None = None
 _vk: VirtualKeyboard | None = None
 _held_button: str | None = None
+# The button a `pointer down` pressed and left held for its `up`: the one
+# hold that outlives a call. _held_button tracks it too, for release_held.
+_down: str | None = None
+# Modifier keys held through a click, drag or scroll, and the pointer
+# connection whose keyboard holds them.
+_held_mods: tuple[VirtualPointer, list[str]] | None = None
 
 
 def release_held() -> None:
-    """Best-effort release of a button an in-flight drag is holding.
+    """Best-effort release of what hypruse holds: a button (an in-flight
+    drag's, or a `pointer down` waiting for its `up`), then any modifier
+    keys.
 
-    Registered on the SIGTERM path (safety.on_shutdown): a click's
-    press/release pair never spans interpreter checkpoints where a signal
-    could land with the button down, but a drag holds it for 300 ms or more
-    (see DRAG_HOLD_S), and the kill switch must not end the process mid-hold."""
-    global _held_button
+    Registered on the SIGTERM path (safety.on_shutdown), which also runs at
+    a normal exit: a click's press/release pair never spans interpreter
+    checkpoints where a signal could land with the button down, but a drag
+    holds it while the cursor moves and a `down` holds it across tool calls,
+    and the kill switch must not end the process mid-hold. Hyprland drops a
+    dead virtual keyboard without releasing its keys, so the modifiers are
+    released here rather than left to the process exit."""
+    global _held_button, _down, _held_mods
     if _held_button and _vp is not None:
         with contextlib.suppress(Exception):
             _vp.button(_held_button, RELEASED)
-    _held_button = None
+    _held_button = _down = None
+    held, _held_mods = _held_mods, None
+    if held is not None:
+        with contextlib.suppress(Exception):
+            held[0].mod_keys(held[1], RELEASED)
+
+
+def held_down() -> str | None:
+    """The button a `pointer down` left held for its `up`, if any."""
+    return _down
 
 
 def _with_keyboard(fn: Callable[[VirtualKeyboard], Any]) -> Any:
@@ -248,8 +269,117 @@ def check_scroll(dy: float, dx: float) -> None:
         raise InputError("scroll needs a non-zero dy or dx")
 
 
+def check_clicks(double: bool, triple: bool) -> int:
+    """How many presses a click makes: 1, 2 for double, 3 for triple."""
+    if double and triple:
+        raise InputError("double and triple cannot be combined; pass one")
+    return 3 if triple else 2 if double else 1
+
+
+def check_free() -> None:
+    """Refuse a press while a `pointer down` holds a button. Hyprland ends
+    every hold of a button on a device when that device releases it, so a
+    click's release would end the down's hold too, behind its back."""
+    if _down:
+        raise InputError(
+            f"the {_down} button is held by pointer down; end the hold with "
+            "action='up' first (a move while it is held drags)"
+        )
+
+
+# The bit Hyprland's `binds` reports in modmask for each modifier a pointer
+# action can hold (the wire's MOD_KEYS).
+_MOD_BIT = {"shift": 1, "ctrl": 4, "alt": 8, "logo": 64}
+
+
+def parse_mods(mods: str) -> list[str]:
+    """'ctrl+shift' -> ['ctrl', 'shift']: the modifier keys a click, drag or
+    scroll holds, in the order given, each once."""
+    out: list[str] = []
+    for part in (p.strip() for p in mods.split("+")):
+        if not part:
+            continue
+        name = MODS.get(part.lower())
+        if name not in _MOD_BIT:
+            raise InputError(
+                f"{part!r} in mods {mods!r} cannot be held through a pointer action; "
+                "use ctrl, shift, alt or super, joined with +"
+            )
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def mods_label(mods: list[str]) -> str:
+    return "+".join("super" if m == "logo" else m for m in mods)
+
+
+def check_mods(
+    mods: str, action: str, button: str = "left", dy: float = 0.0, dx: float = 0.0
+) -> list[str]:
+    """The modifier keys to hold through this pointer action, or a refusal.
+
+    Hyprland matches its mouse and wheel binds on the modifiers of every
+    keyboard, a virtual one's included, so a held modifier can turn the
+    click into a compositor bind (SUPER with the left button moves windows
+    on most configs) and the app never sees it. A bind that does not pass
+    the event on is therefore refused here, before anything moves. Binds in
+    every submap count, since hypruse cannot see which one is active."""
+    names = parse_mods(mods)
+    if not names:
+        return []
+    if action not in ("click", "drag", "scroll"):
+        raise InputError(
+            f"mods are held through one click, drag or scroll, not a {action}: a "
+            "modifier held across calls would change what the human types"
+        )
+    if action == "scroll":
+        keys = ([("mouse_down" if dy > 0 else "mouse_up")] if dy else []) + (
+            [("mouse_right" if dx > 0 else "mouse_left")] if dx else [])
+        what = "scroll"
+    else:
+        check_button(button)
+        keys = [f"mouse:{BUTTONS[button]}"]
+        what = f"{button} click" if action == "click" else f"{button} drag"
+    mask = sum(_MOD_BIT[m] for m in names)
+    for b in hyprctl.query("binds"):
+        if (b.get("key") in keys and int(b.get("modmask", 0)) == mask
+                and not b.get("non_consuming")):
+            does = b.get("description") or b.get("dispatcher") or "a bind"
+            raise InputError(
+                f"{mods_label(names)}+{what} is bound in the Hyprland config ({does}), so "
+                "Hyprland would take it and the app would not see it; nothing was done"
+            )
+    return names
+
+
 _check_button = check_button  # the private names predate the dry run
 _check_xy = check_xy
+
+
+_LAYOUT_TTL = 2.0  # seconds one monitor-layout read serves the nudge
+_layout: tuple[float, list[dict[str, Any]]] | None = None
+
+
+def _nudge_direction(x: int, y: int) -> int:
+    """+1, or -1 where the pixel right of (x, y) is on no monitor. Hyprland
+    keeps the cursor on the layout, so there the +1 would be clamped and the
+    -1 would leave the cursor a pixel short. The layout is read at most once
+    per _LAYOUT_TTL, since a drag moves a dozen times in a fraction of a
+    second; when it cannot be read the nudge goes right."""
+    global _layout
+    now = time.monotonic()
+    if _layout is None or now - _layout[0] > _LAYOUT_TTL:
+        try:
+            _layout = (now, hyprctl.query("monitors"))
+        except Exception:
+            return 1
+    monitors = _layout[1]
+    with contextlib.suppress(KeyError, TypeError, ValueError):
+        if (hyprctl.monitor_at(monitors, x + 1, y) is None
+                and hyprctl.monitor_at(monitors, x - 1, y) is not None):
+            return -1
+    return 1
 
 
 def move(x: float, y: float) -> None:
@@ -266,7 +396,42 @@ def move(x: float, y: float) -> None:
 
         if _with_pointer(run):
             return
-        hyprctl.dispatch("movecursor", str(int(round(x))), str(int(round(y))))
+        xi, yi = int(round(x)), int(round(y))
+        direction = _nudge_direction(xi, yi)  # before the warp, so the nudge follows it at once
+        hyprctl.dispatch("movecursor", str(xi), str(yi))
+        # A warp is not motion: Hyprland sends relative motion only for a
+        # device's own movement, so a client that reads it never sees the
+        # pointer arrive (games under XWayland and Wine, by Alelau18's fork,
+        # where hover did nothing). A pixel out and back is real motion at
+        # the point. The cursor is already there, so a wire failure costs
+        # the hover only.
+        with contextlib.suppress(WireError):
+            _with_pointer(lambda p: p.nudge(direction))
+
+
+@contextlib.contextmanager
+def _holding(mods: list[str] | tuple[str, ...]) -> Iterator[None]:
+    """Hold modifier keys through a pointer action: pressed after the cursor
+    is placed and before the button or wheel, released after it even when
+    the action failed, as a hand does."""
+    global _held_mods
+    if not mods:
+        yield
+        return
+    keys = list(mods)
+
+    def press(p: VirtualPointer) -> None:
+        global _held_mods
+        _held_mods = (p, keys)  # before the press: see drag
+        p.mod_keys(keys, PRESSED)
+
+    _with_pointer(press)
+    try:
+        yield
+    finally:
+        held, _held_mods = _held_mods, None
+        if held is not None:
+            held[0].mod_keys(held[1], RELEASED)
 
 
 def click(
@@ -274,15 +439,66 @@ def click(
     y: float | None = None,
     button: str = "left",
     double: bool = False,
+    triple: bool = False,
+    mods: list[str] | tuple[str, ...] = (),
 ) -> None:
     journal.refuse_if_dry("click")
     _check_button(button)
     has_xy = _check_xy(x, y)
+    count = check_clicks(double, triple)
     with _seat_lock:
+        check_free()
         if has_xy:
             move(x, y)  # type: ignore[arg-type]
             time.sleep(0.02)
-        _with_pointer(lambda p: p.click(button, double=double))
+        with _holding(mods):
+            _with_pointer(lambda p: p.click(button, count=count))
+
+
+def button_down(x: float | None = None, y: float | None = None, button: str = "left") -> None:
+    """Press a button and leave it held for a later button_up: a long press,
+    or a drag the caller paces with moves. The hold outlives this call, so
+    release_held knows about it before the press is sent."""
+    journal.refuse_if_dry("button_down")
+    _check_button(button)
+    has_xy = _check_xy(x, y)
+    with _seat_lock:
+        check_free()
+        if has_xy:
+            move(x, y)  # type: ignore[arg-type]
+            time.sleep(0.02)
+
+        def press(p: VirtualPointer) -> None:
+            global _held_button, _down
+            _held_button = _down = button  # before the press: see drag
+            p.button(button, PRESSED)
+
+        _with_pointer(press)
+
+
+def button_up(x: float | None = None, y: float | None = None) -> str | None:
+    """Release the button button_down holds, after moving to (x, y) when
+    given. Returns that button, or None when nothing is held, in which case
+    nothing moves and nothing is sent: Hyprland matches a release to the
+    device that pressed (InputManager.cpp:747-753 in 0.57.1), so a release
+    with no hold of this process's own has nothing to end."""
+    journal.refuse_if_dry("button_up")
+    has_xy = _check_xy(x, y)
+    with _seat_lock:
+        button = _down
+        if button is None:
+            return None
+        if has_xy:
+            move(x, y)  # type: ignore[arg-type]
+            time.sleep(0.02)
+
+        def release(p: VirtualPointer) -> None:
+            global _held_button, _down
+            p.button(button, RELEASED)
+            _held_button = _down = None
+
+        _with_pointer(release)
+        return button
 
 
 # A drag is paced like a hand, because the app has work to do between the
@@ -313,7 +529,10 @@ def drag_path(x1: float, y1: float, x2: float, y2: float) -> list[tuple[float, f
     return [*path, (x2, y2)]
 
 
-def drag(x1: float, y1: float, x2: float, y2: float, button: str = "left") -> None:
+def drag(
+    x1: float, y1: float, x2: float, y2: float, button: str = "left",
+    mods: list[str] | tuple[str, ...] = (),
+) -> None:
     journal.refuse_if_dry("drag")
     _check_button(button)
     path = drag_path(x1, y1, x2, y2)
@@ -342,13 +561,16 @@ def drag(x1: float, y1: float, x2: float, y2: float, button: str = "left") -> No
             _held_button = None
 
     with _seat_lock:
+        check_free()
         move(x1, y1)
         time.sleep(0.03)
-        _with_pointer(run)
+        with _holding(mods):
+            _with_pointer(run)
 
 
 def scroll(
-    dy: float = 0.0, dx: float = 0.0, x: float | None = None, y: float | None = None
+    dy: float = 0.0, dx: float = 0.0, x: float | None = None, y: float | None = None,
+    mods: list[str] | tuple[str, ...] = (),
 ) -> None:
     journal.refuse_if_dry("scroll")
     check_scroll(dy, dx)
@@ -357,4 +579,5 @@ def scroll(
         if has_xy:
             move(x, y)  # type: ignore[arg-type]
             time.sleep(0.02)
-        _with_pointer(lambda p: p.scroll(dy=dy, dx=dx))
+        with _holding(mods):
+            _with_pointer(lambda p: p.scroll(dy=dy, dx=dx))

@@ -71,9 +71,13 @@ class FakeVP:
 
     def __init__(self):
         self.events = []
+        self.nudges = []
 
     def button(self, button, state):
         self.events.append((button, state))
+
+    def nudge(self, direction=1):  # move() follows each warp with one
+        self.nudges.append(direction)
 
 
 def test_drag_tracks_and_clears_held_button(monkeypatch):

@@ -9,7 +9,8 @@ test that wants the interesting state opts in explicitly.
 
 import pytest
 
-from hypruse import a11y, dbuswire, hyprctl, journal, server, trust
+from hypruse import a11y, dbuswire, hyprctl, journal, server, trust, wire
+from hypruse import input as hinput
 
 
 @pytest.fixture(autouse=True)
@@ -127,3 +128,23 @@ def no_live_accessibility(monkeypatch):
 
     monkeypatch.setattr(a11y, "connect", no_bus)
     monkeypatch.setattr(dbuswire, "connection", no_socket)
+
+
+@pytest.fixture(autouse=True)
+def no_live_pointer(request, monkeypatch):
+    """No Wayland connection, so no virtual pointer or keyboard, unless the
+    test is a live one.
+
+    Same rule: input._with_pointer opens a virtual pointer on the
+    developer's own display when it has none, and from there a nudge after
+    a warp, a held modifier or a stray click reaches the real cursor and
+    keyboard. A test that needs a pointer sets input._vp to a fake.
+    """
+    if request.node.get_closest_marker("e2e") or request.node.get_closest_marker("background"):
+        return
+
+    def no_display(*_a, **_k):
+        raise wire.WireError("no Wayland display in unit tests")
+
+    monkeypatch.setattr(hinput, "VirtualPointer", no_display)
+    monkeypatch.setattr(hinput, "VirtualKeyboard", no_display)
