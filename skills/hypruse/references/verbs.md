@@ -257,7 +257,7 @@ SUPER+F  lua  "scratchpad"
 Exit codes: 0, 1.
 
 Notes: this is how the owner drives the desktop; run one with `use_bind`.
-An action of `lua` is a closure in a Lua Hyprland config that nothing can
+An action of `lua` is a bind in a Lua Hyprland config that nothing can
 run from outside: read its description and do the same thing with `hypr` or
 `launch`. `keyboard key super+...` never triggers these binds.
 

@@ -118,8 +118,8 @@ Callers upstack never see the difference, which is the point: a window op
 is described once.
 
 Two things the Lua manager takes away rather than renames. `use_bind`
-cannot run a bind, because a Lua config binds an anonymous closure that
-Hyprland exposes no IPC route to call; `binds` still reports the combo and
+cannot run a bind, because Hyprland exposes no IPC route that runs a Lua
+bind (a closure or a dispatcher object); `binds` still reports the combo and
 description, and `use_bind` refuses with that explanation instead of a
 parser error. And a runtime window rule becomes `hl.window_rule` rather
 than a keyword, which is what `border_rule()` exists to hide.

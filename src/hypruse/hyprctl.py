@@ -734,7 +734,7 @@ def parse_binds(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     Pointer-button and lid/switch binds are dropped (nothing here can
     reproduce them); keycode-only binds keep a code: marker so they are at
-    least visible; a Lua closure's action reads `lua` and carries no arg.
+    least visible; a Lua bind's action reads `lua` and carries no arg.
     """
     out: list[dict[str, Any]] = []
     for b in raw:

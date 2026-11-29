@@ -1916,11 +1916,11 @@ def binds() -> list[dict[str, Any]]:
     description when the config provides one. This is how the desktop's
     owner drives it: to perform one of these workflows, call `use_bind`
     with the combo (it runs the bound action). An action of `lua` means the
-    bind is a closure in a Lua Hyprland config, which nothing can run from
-    outside: read its description and do the same thing with `hypr` or
-    `launch`. NOTE: the `keyboard` tool canNOT trigger these compositor
-    binds (synthetic keys reach apps, not Hyprland's bind matcher), so do
-    not try to press them."""
+    bind is in a Lua Hyprland config, which nothing can run from outside:
+    read its description and do the same thing with `hypr` or `launch`.
+    NOTE: the `keyboard` tool canNOT trigger these compositor binds
+    (synthetic keys reach apps, not Hyprland's bind matcher), so do not try
+    to press them."""
     return hyprctl.binds()
 
 
@@ -1976,9 +1976,9 @@ def use_bind(combo: str, then: str = "none") -> list[Any] | str:
             "description"
         ) else ""
         raise ValueError(
-            f"{bind['combo']} is bound in a Lua Hyprland config, where a bind is an "
-            "anonymous closure the compositor exposes no way to call. No tool can run "
-            f"it and retrying will not help.{described} Do the action directly instead: "
+            f"{bind['combo']} is bound in a Lua Hyprland config, and Hyprland exposes "
+            "no way to run a Lua bind over IPC. No tool can run it and retrying will "
+            f"not help.{described} Do the action directly instead: "
             "`hypr` for window and workspace ops, `launch` for apps."
         )
     action, arg = bind["action"], bind.get("arg", "")
@@ -2478,9 +2478,9 @@ _READONLY_DOCS = {
     "binds": """The user's own Hyprland keybinds: combo, action, arg, and a
     description when the config provides one. This is how the desktop's
     owner drives it; read them to understand the owner's workflows. An
-    action of `lua` means the bind is a closure in a Lua Hyprland config,
-    so only its combo and description are readable. Running a bind is an
-    acting operation and is disabled in read-only mode.""",
+    action of `lua` means the bind is in a Lua Hyprland config, so only its
+    combo and description are readable. Running a bind is an acting
+    operation and is disabled in read-only mode.""",
 }
 
 # Observation tools register in BOTH modes (docstrings become the MCP tool

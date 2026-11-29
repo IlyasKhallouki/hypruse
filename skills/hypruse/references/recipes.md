@@ -158,8 +158,8 @@ hypruse wait_for window_open --match btop --timeout 10
 ```
 
 The `openwindow` line is the verification. `SUPER+F` above is a `lua` bind:
-`use_bind SUPER+F` exits 1 with an explanation, because a Lua closure cannot
-be called from outside; read its description and do the same thing with
+`use_bind SUPER+F` exits 1 with an explanation, because a Lua bind cannot
+be run from outside; read its description and do the same thing with
 `hypr` or `launch`. If the launcher is not what you need after all, leave it
 with `hypruse keyboard key esc` (no `--window`) and confirm with
 `hypruse wait_for layer_close --match wofi --timeout 5`.

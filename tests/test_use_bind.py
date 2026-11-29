@@ -153,6 +153,8 @@ def test_use_bind_refuses_a_hyprland_0_57_lua_bind_end_to_end(monkeypatch):
     monkeypatch.setattr(hyprctl, "query", lambda what: raw if what == "binds" else {})
     dispatched = []
     monkeypatch.setattr(hyprctl, "dispatch", lambda *a: dispatched.append(a))
-    with pytest.raises(ValueError, match="Lua Hyprland config"):
+    with pytest.raises(ValueError, match="Lua Hyprland config") as exc:
         server.use_bind("SUPER+Q")
+    # 0.57 reports a dispatcher object here, so the reason must not call it a closure
+    assert "closure" not in str(exc.value)
     assert dispatched == []
