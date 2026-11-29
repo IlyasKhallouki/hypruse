@@ -1312,14 +1312,18 @@ def _keyboard_in_background(
     if journal.dry_run():
         return _acted(f"{_DRY} send {what} to {addr} with sendshortcut", then, window=addr)
     seat = _seat_now()
-    for sent, (mods_, key_) in enumerate(chords):
-        try:
-            hyprctl.send_shortcut(mods_, key_, addr)
-        except hyprctl.HyprctlError:  # say how much landed, so a retry does not repeat it
-            # (not Hyprland's own message: it names the key, a typed character)
+    try:
+        hyprctl.send_shortcuts(chords, addr)
+    except hyprctl.KeysUnconfirmed as exc:  # say how much landed, so a retry does not repeat it
+        # (never Hyprland's own message: it names the key, a typed character)
+        if exc.unsure:
             raise hyprctl.HyprctlError(
-                f"sent {sent} of {len(chords)} keys to {addr}, then Hyprland refused a key "
-                "(the window may have closed)") from None
+                f"sent {exc.confirmed} of {len(chords)} keys to {addr}; Hyprland did not "
+                f"confirm the next {exc.unsure}, so some of them may have arrived too. Read "
+                "the window with ui before sending the rest") from None
+        raise hyprctl.HyprctlError(
+            f"sent {exc.confirmed} of {len(chords)} keys to {addr}, then Hyprland refused a "
+            "key (the window may have closed)") from None
     untouched, warning = _seat_report(seat)
     paren = " (the human's focus untouched)" if untouched else ""
     # keys land on whatever control the app has focused, which in a hidden

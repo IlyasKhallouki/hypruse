@@ -54,8 +54,6 @@ def wired_bg(monkeypatch):
 
     monkeypatch.setattr(srv.hyprctl, "query", query)
     monkeypatch.setattr(srv.hyprctl, "dispatch", lambda *a: s["dispatch"].append(a))
-    monkeypatch.setattr(srv.hyprctl, "send_shortcut",
-                        lambda mods, key, addr: s["shortcuts"].append((mods, key, addr)))
     monkeypatch.setattr(srv.hyprctl, "active_layout", lambda: ("us", "", ""))
     monkeypatch.setattr(srv.hyprctl, "layout_group", lambda: (0, 1))
     monkeypatch.setattr(srv.hinput, "click",
@@ -92,14 +90,20 @@ def wired_bg(monkeypatch):
         texts["field"] += text
         return True
 
-    s["fail_after"] = None
+    s["fail_after"], s["unsure"], s["shortcut_calls"] = None, 0, 0
 
-    def shortcut(mods, key, addr):
-        if s["fail_after"] is not None and len(s["shortcuts"]) >= s["fail_after"]:
-            raise srv.hyprctl.HyprctlError("window gone")
-        s["shortcuts"].append((mods, key, addr))
+    def one_key(mods, key, addr):
+        raise AssertionError("a key went out as a request of its own, not in a batch")
 
-    monkeypatch.setattr(srv.hyprctl, "send_shortcut", shortcut)
+    def shortcuts(chords, addr):
+        s["shortcut_calls"] += 1
+        for sent, (mods, key) in enumerate(chords):
+            if s["fail_after"] is not None and len(s["shortcuts"]) >= s["fail_after"]:
+                raise srv.hyprctl.KeysUnconfirmed(sent, s["unsure"])
+            s["shortcuts"].append((mods, key, addr))
+
+    monkeypatch.setattr(srv.hyprctl, "send_shortcut", one_key)
+    monkeypatch.setattr(srv.hyprctl, "send_shortcuts", shortcuts)
 
     monkeypatch.setattr(srv.a11y, "insert_text", insert)
     monkeypatch.setattr(srv.a11y, "text_of", lambda bus, svc, path: texts["field"])
@@ -693,6 +697,19 @@ def test_a_key_that_fails_partway_says_how_many_landed(wired_bg):
         srv.keyboard("type", text="abcd", window="0xa")
     # Hyprland's own error names the key, a character of the typed text
     assert "window gone" not in str(err.value)
+
+
+def test_typed_keys_go_out_in_one_call(wired_bg):
+    srv.keyboard("type", text="hello", window="0xa")
+    assert wired_bg["shortcut_calls"] == 1 and len(wired_bg["shortcuts"]) == 5
+
+
+def test_keys_hyprland_did_not_confirm_are_reported_as_maybe_sent(wired_bg):
+    wired_bg["fail_after"], wired_bg["unsure"] = 2, 2
+    with pytest.raises(srv.hyprctl.HyprctlError, match="sent 2 of 4 keys") as err:
+        srv.keyboard("type", text="abcd", window="0xa")
+    msg = str(err.value)
+    assert "may have arrived" in msg and "with ui" in msg and "refused" not in msg
 
 
 def test_launch_never_opens_on_an_agent_workspace_the_human_is_viewing(launch_fake):

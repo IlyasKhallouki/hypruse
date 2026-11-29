@@ -85,6 +85,17 @@ def foreground_by_default(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_live_hyprland_socket(monkeypatch):
+    """hyprctl finds no Hyprland request socket, unless a test says otherwise,
+    so hyprctl._run takes the binary route that tests already stub.
+
+    Same rule: the socket is the live compositor, and a test that reached it
+    would run its dispatches on the developer's desktop.
+    """
+    monkeypatch.setattr(hyprctl, "_socket_path", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def no_live_batch_query(monkeypatch):
     """hyprctl.batch_query and hyprctl.query fail unless a test stubs them.
 

@@ -13,6 +13,20 @@ All notable changes to this project are documented here. The format follows
   says what was pressed, moved and released, and asks the agent to check
   the result with `then='screenshot'` or `'ui'`. Other pointer replies are
   unchanged.
+- hypruse talks to Hyprland's request socket directly instead of starting
+  a `hyprctl` process for every query and command. On Hyprland 0.57.1 a
+  `clients` query took a median 0.63 ms this way, against 16.9 ms through
+  `hyprctl`. The `hyprctl` binary is still used when there is no socket to
+  find.
+- Keys sent to a window in the background (`keyboard` with `window=`, and
+  `sequence` keyboard steps) go to Hyprland as one request per 64 keys
+  instead of one `hyprctl` process per key. Over the socket, typed
+  characters no longer appear on a process command line, where any local
+  user could read them. If Hyprland stops confirming keys partway, the
+  error says how many arrived and how many more may have. Thanks to
+  @Alelau18, whose fork showed hypruse's requests written straight to the
+  socket, and to computer-use-linux, whose background typing sends 64 keys
+  per request and counts the confirmed ones.
 
 ### Fixed
 

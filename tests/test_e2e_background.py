@@ -25,6 +25,7 @@ from hypruse import server as srv
 # bound at import time, so conftest's autouse stubs do not hide them
 from hypruse.a11y import connect as real_a11y_connect  # noqa: E402
 from hypruse.dbuswire import connection as real_dbus_connection  # noqa: E402
+from hypruse.hyprctl import _socket_path as real_socket_path  # noqa: E402
 from hypruse.hyprctl import batch_query as real_batch_query  # noqa: E402
 from hypruse.hyprctl import query as real_query  # noqa: E402
 from hypruse.trust import _compositor_locked as real_compositor_locked  # noqa: E402
@@ -53,6 +54,7 @@ def live(monkeypatch):
     environment leaves it unless a test sets it, and every window this
     test opened closed afterwards."""
     monkeypatch.setattr(hyprctl, "_provider", None)
+    monkeypatch.setattr(hyprctl, "_socket_path", real_socket_path)
     monkeypatch.setattr(hyprctl, "batch_query", real_batch_query)
     monkeypatch.setattr(hyprctl, "query", real_query)
     monkeypatch.setattr(trust, "session_locked", real_session_locked)
@@ -129,6 +131,18 @@ def test_keys_reach_a_hidden_window_through_sendshortcut(live):
     assert "sendshortcut" in out, out
     srv.keyboard("key", keys="BackSpace", window=addr)
     assert _control(addr, "City").get("value") == ""
+    assert _seat() == live["before"], _MOVED
+
+
+def test_a_long_text_arrives_whole_and_in_order_across_batches(live):
+    # more keys than two full [[BATCH]] requests hold, so three requests
+    addr = live["open"]("Name", "City", title="hypruse-bg-long")
+    srv.click_ui(name="City", window=addr)
+    text = "Paris 1@ " * 17
+    assert len(text) > 2 * hyprctl.KEYS_PER_BATCH
+    out = str(srv.keyboard("type", text=text, window=addr))
+    assert "sendshortcut" in out and f"{len(text)} keys" in out, out
+    assert _control(addr, "City").get("value") == text, out
     assert _seat() == live["before"], _MOVED
 
 

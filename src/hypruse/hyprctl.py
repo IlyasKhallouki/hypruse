@@ -1,9 +1,10 @@
 """Thin layer over Hyprland's hyprctl IPC.
 
 Everything hypruse knows about the desktop comes through here, and every
-workspace/window action goes back out through dispatch(). It shells out to
-the hyprctl binary rather than opening the .socket directly so behaviour
-always matches what the user's own shell would do.
+workspace/window action goes back out through dispatch(). Requests go to
+Hyprland's request socket as the exact bytes the hyprctl binary would write,
+which takes about a millisecond where starting hyprctl took 15 to 30; the
+binary is the fallback when there is no socket to find (see _run).
 
 Hyprland 0.56 shipped a second config manager, and which one a session runs
 changes the IPC, not just how the config is written: under the Lua manager
@@ -21,8 +22,10 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
 import shutil
+import socket
 import subprocess
 from typing import Any
 
@@ -40,6 +43,9 @@ class HyprctlError(RuntimeError):
 # "/instances" only misroute a request that fails on released hyprctl
 # anyway, and they work on Hyprland main (59792259d, which routes on the
 # command word alone), where a launch like `nvim hyprpaper.conf` is fine.
+# On the socket the token is inert, but _run refuses it on both routes: the
+# route a call takes depends on whether the socket exists at that moment,
+# and a request must not be taken one way and refused the other.
 _BATCH_TOKEN = "/--batch"
 
 
@@ -52,15 +58,86 @@ def refuse_batch_token(text: str) -> None:
         )
 
 
-def _run(*args: str) -> str:
-    # batch_query's own leading "--batch" flag is the one legitimate use
-    checked = args[1:] if args and args[0] == "--batch" else args
-    refuse_batch_token(" ".join(checked))
+# Hyprland batches only a request that STARTS with [[BATCH]]: 0.57 checks
+# the raw request (S1.cpp dispatch), 0.56 and older the command after the
+# flags. hypruse's requests start with their flags, a "/" and one of its own
+# command words, so on the socket no argument can make a batch.
+_COMMAND = re.compile(r"[a-z]+")
+_TIMEOUT_S = 5.0  # hyprctl's own read timeout, and the old process timeout
+
+
+class _NotSent(Exception):
+    """The request never reached Hyprland, so the binary may still try it."""
+
+
+def _socket_path() -> str | None:
+    """Hyprland's request socket, where hyprctl looks for it, or None when
+    there is none to use: no instance signature, no socket file (Hyprland
+    before 0.40 kept it under /tmp/hypr, which the hyprctl of that era
+    knows), or a path longer than a unix socket address holds."""
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    if not sig:
+        return None
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    path = os.path.join(runtime, "hypr", sig, ".socket.sock")
+    if len(os.fsencode(path)) > 107 or not os.path.exists(path):
+        return None
+    return path
+
+
+def _wire_request(args: tuple[str, ...]) -> str:
+    """The request the hyprctl binary builds from these argv words: the
+    flags (hypruse passes only -j) and a "/" before the command and its
+    arguments joined by spaces, or "[[BATCH]]" and the spec for --batch."""
+    if args and args[0] == "--batch":
+        return "[[BATCH]]" + " ".join(args[1:])
+    flags, rest = "", list(args)
+    while rest and rest[0] == "-j":
+        flags, rest = "j", rest[1:]
+    # the first word: a query passes its arguments in the same argv word
+    if not rest or not _COMMAND.fullmatch(rest[0].split(" ", 1)[0]):
+        raise HyprctlError(f"hyprctl {' '.join(args)}: not a command hypruse sends")
+    return f"{flags}/{' '.join(rest)}"
+
+
+def _over_socket(path: str, request: str, what: str, batch: bool) -> str:
+    """Write one request and read the reply until Hyprland closes the
+    connection, as the binary does. The write side is shut after the
+    request: Hyprland 0.56 and older read in 1023-byte steps until a short
+    one, and without the end of input a request of exactly that many bytes
+    would hold the compositor until the timeout."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(_TIMEOUT_S)
+        try:
+            sock.connect(path)
+        except OSError as exc:  # nothing was written
+            raise _NotSent(str(exc)) from exc
+        chunks: list[bytes] = []
+        try:
+            sock.sendall(request.encode("utf-8", "surrogateescape"))
+            sock.shutdown(socket.SHUT_WR)
+            while chunk := sock.recv(65536):
+                chunks.append(chunk)
+        except TimeoutError as exc:
+            raise HyprctlError(f"hyprctl {what} timed out") from exc
+        except OSError as exc:
+            raise HyprctlError(f"hyprctl {what}: {exc.strerror or exc}") from exc
+    # a title or class is the app's own bytes: one invalid byte must not make
+    # the whole desktop unreadable
+    out = b"".join(chunks).decode("utf-8", errors="replace").strip()
+    # hyprctl exits 7 on a reply starting "error:", and through 0.57.2 exits
+    # 0 on any batch, whose caller reads each answer itself
+    if not batch and out.startswith("error:"):
+        raise HyprctlError(f"hyprctl {what}: {out}")
+    return out
+
+
+def _over_binary(args: tuple[str, ...]) -> str:
     if shutil.which("hyprctl") is None:
         raise HyprctlError("hyprctl not found, hypruse needs a running Hyprland session")
     try:
         proc = subprocess.run(
-            ["hyprctl", *args], capture_output=True, text=True, timeout=5
+            ["hyprctl", *args], capture_output=True, text=True, timeout=_TIMEOUT_S
         )
     except subprocess.TimeoutExpired as exc:
         raise HyprctlError(f"hyprctl {' '.join(args)} timed out") from exc
@@ -68,6 +145,25 @@ def _run(*args: str) -> str:
     if proc.returncode != 0:
         raise HyprctlError(f"hyprctl {' '.join(args)}: {proc.stderr.strip() or out}")
     return out
+
+
+def _run(*args: str) -> str:
+    """`hyprctl ARGS`: Hyprland's reply, stripped. Written to the request
+    socket, or run through the hyprctl binary when there is no socket or it
+    refused the connection; nothing was sent then, so nothing runs twice. A
+    request that was sent is never retried. Raises HyprctlError on a
+    timeout, an unreachable compositor, or a reply hyprctl exits non-zero on."""
+    # batch_query's own leading "--batch" flag is the one legitimate use
+    batch = bool(args) and args[0] == "--batch"
+    refuse_batch_token(" ".join(args[1:] if batch else args))
+    if any("\0" in a for a in args):
+        raise HyprctlError("a NUL byte cannot be sent to Hyprland")
+    request = _wire_request(args)
+    path = _socket_path()
+    if path is not None:
+        with contextlib.suppress(_NotSent):
+            return _over_socket(path, request, " ".join(args), batch)
+    return _over_binary(args)
 
 
 def query(command: str) -> Any:
@@ -79,12 +175,22 @@ def query(command: str) -> Any:
         raise HyprctlError(f"unparseable hyprctl -j {command} output: {out[:200]!r}") from exc
 
 
+def _batch_spec(commands: list[str]) -> str:
+    """Commands joined for one [[BATCH]] request. Hyprland 0.57 splits a
+    batch on ';' and reads a backslash as an escape, and 0.56 and older do
+    not split inside [brackets], so a command holding any of these would
+    split one way on one version and another way on the next: refused, not
+    escaped. The message never repeats a command: one may name typed keys."""
+    if any(ch in c for c in commands for ch in ";[]\\\0"):
+        raise HyprctlError("a batched hyprctl command may not contain ; [ ] \\ or a NUL byte")
+    return " ; ".join(commands)
+
+
 def batch_query(commands: list[str]) -> list[Any]:
-    """Run several JSON queries in ONE hyprctl invocation (one fork, one
-    socket round-trip) instead of one per command, ~4x faster for the
-    snapshot. hyprctl concatenates the JSON documents, so split them by
+    """Run several JSON queries in ONE request instead of one per command.
+    Hyprland joins the JSON documents with blank lines, so split them by
     decoding successive values."""
-    spec = " ; ".join(f"j/{c}" for c in commands)
+    spec = _batch_spec([f"j/{c}" for c in commands])
     out = _run("--batch", spec)
     decoder = json.JSONDecoder()
     vals: list[Any] = []
@@ -334,21 +440,24 @@ def dispatch(name: str, *args: str) -> None:
     try:
         _dispatch_as(was, name, args)
     except HyprctlError:
-        # The failure may be that the session changed manager under us.
-        # Retry only when a re-probe says so, and only when that re-probe
-        # actually reached the compositor: provider() answers hyprlang on an
-        # unreachable one, and a guess is not evidence the manager moved. It
-        # matters because the failure could equally have been the compositor
-        # going quiet mid-call, where a retry would repeat a dispatch that
-        # did land. When the answer really did move, the first attempt was
-        # in the wrong language and inert (a legacy string does not parse as
-        # Lua, and an escaped Lua expression is not a dispatcher name), so
-        # there is nothing to repeat.
-        forget_provider()
-        now = provider()
-        if now == was or _provider is None:
+        # the failure may be that the session changed manager under us
+        if not _provider_moved(was):
             raise
-        _dispatch_as(now, name, args)
+        _dispatch_as(provider(), name, args)
+
+
+def _provider_moved(was: str) -> bool:
+    """After a request in `was`'s language failed: re-probe the config
+    manager and say whether it really moved. Only a re-probe that reached
+    the compositor counts: provider() answers hyprlang on an unreachable
+    one, and a guess is not evidence the manager moved. It matters because
+    the failure could equally have been the compositor going quiet mid-call,
+    where a retry would repeat a dispatch that did land. When the answer
+    really did move, the first attempt was in the wrong language and inert
+    (a legacy string does not parse as Lua, and an escaped Lua expression is
+    not a dispatcher name), so there is nothing to repeat."""
+    forget_provider()
+    return provider() != was and _provider is not None
 
 
 def send_shortcut(mods: str, key: str, address: str) -> None:
@@ -358,6 +467,74 @@ def send_shortcut(mods: str, key: str, address: str) -> None:
     keys cannot interleave. Refuse an XWayland target before calling this:
     between two XWayland windows Hyprland delivers to the focused one."""
     dispatch("sendshortcut", f"{mods}, {key}, address:{address}")
+
+
+# Keys for a window in the background go out as sendshortcut dispatches in
+# one [[BATCH]] request per KEYS_PER_BATCH keys, not one request each (and,
+# before the socket, one hyprctl process each). Hyprland runs a batch in
+# order inside one event-loop step and answers every command, so each
+# answer is the receipt for one key. 64 keeps that step short, since the
+# human's own input waits behind it, and a request near 7 KB on the Lua
+# path; computer-use-linux settled on the same size.
+KEYS_PER_BATCH = 64
+_BATCH_REPLY_SEP = "\n\n\n"  # Hyprland joins a batch's answers with it
+
+
+class KeysUnconfirmed(HyprctlError):
+    """send_shortcuts stopped before Hyprland confirmed every key. The first
+    `confirmed` keys arrived, in order. With `unsure` 0, Hyprland refused
+    the next key and every key after it in its batch, so none of the rest
+    arrived; otherwise up to `unsure` keys after the confirmed ones may
+    have. The message never names a key: keys spell out typed text."""
+
+    def __init__(self, confirmed: int, unsure: int) -> None:
+        self.confirmed, self.unsure = confirmed, unsure
+        super().__init__(f"{confirmed} keys confirmed, {unsure} unconfirmed")
+
+
+def _shortcut_command(prov: str, mods: str, key: str, address: str) -> str:
+    arg = f"{mods}, {key}, address:{address}"
+    return "dispatch " + (
+        lua_dispatch("sendshortcut", (arg,)) if prov == LUA else f"sendshortcut {arg}"
+    )
+
+
+def _key_answers(prov: str, chunk: list[tuple[str, str]], address: str) -> list[str] | None:
+    """Hyprland's answer to each key of one batch, in order, or None when
+    there is no answer to read (a timeout, a broken connection)."""
+    spec = _batch_spec([_shortcut_command(prov, mods, key, address) for mods, key in chunk])
+    try:
+        out = _run("--batch", spec)
+    except HyprctlError:  # its message holds the request, which names typed keys
+        return None
+    return [a.strip() for a in out.split(_BATCH_REPLY_SEP)] if out else []
+
+
+def send_shortcuts(chords: list[tuple[str, str]], address: str) -> None:
+    """Send keys, each (mods, key), to a window without focusing it: the
+    batched send_shortcut, with its rules (refuse an XWayland target
+    first). Raises KeysUnconfirmed, saying how many keys arrived, as soon as
+    Hyprland's answers stop being "ok", and sends nothing after that."""
+    journal.refuse_if_dry("dispatch sendshortcut")
+    prov, retried, done = provider(), False, 0
+    while done < len(chords):
+        chunk = chords[done : done + KEYS_PER_BATCH]
+        answers = _key_answers(prov, chunk, address)
+        if answers is None:  # no receipt at all: any key of this batch may have landed
+            raise KeysUnconfirmed(done, len(chunk))
+        ok = next((i for i, a in enumerate(answers) if a != "ok"), len(answers))
+        if ok == len(answers) == len(chunk):
+            done += ok
+            continue
+        # one answer per key and no "ok" after the first refusal: the rest of
+        # the batch was refused too, so nothing past the refusal arrived
+        exact = len(answers) == len(chunk) and "ok" not in answers[ok:]
+        if exact and ok == 0 and not retried and _provider_moved(prov):
+            # every key was in the wrong language for a session that changed
+            # config manager, and a wrong-language dispatch does nothing
+            prov, retried = provider(), True
+            continue
+        raise KeysUnconfirmed(done + ok, 0 if exact else len(chunk) - ok)
 
 
 def active_layout() -> tuple[str, str, str]:
