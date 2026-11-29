@@ -56,11 +56,11 @@ in one call and stops if the desktop changes structurally; it misses a
 bare focus change, so give keyboard steps window=.
 
 Coordinates are Hyprland global logical pixels everywhere. Map a
-screenshot pixel back with global = geometry[:2] + pixel / scale. If a
-screenshot comes back as a file path, read that file. For small
-targets: screenshot, estimate the point, `zoom` there, re-estimate on
-the zoomed image (scale about 1.0), click, then screenshot to confirm
-(stable=true waits out animations).
+screenshot pixel back with its metadata: global = geometry[:2] + pixel /
+scale. If a screenshot comes back as a file path, read that file. For
+small targets: screenshot, estimate the point, `zoom` there, re-estimate
+by proportion on the zoomed image (scale about 1.0), click, then
+screenshot to confirm.
 
 A refusal says why and what to do instead: follow it rather than
 retrying unchanged. The human shares the cursor and keyboard: finish
@@ -68,18 +68,18 @@ what you start, and pass keyboard(window=<address>) so keys never land
 in the wrong window."""
 
 BACKGROUND_AUTO = """
-Background mode is automatic. An action on the human's own window runs
-on their screen. An action on any other window runs in the background
-and leaves their cursor, focus and workspace alone: `click_ui` presses
-the control through accessibility, keyboard(window=...) types into that
-window alone, and `launch` with no workspace opens the app on an agent
-workspace ({workspaces}). Each result says which method ran; a WARNING
-means the human's focus moved, so stop and tell them. A pressed button
-or sent keys carry no value to read back: check them with `ui`. The
-pointer cannot work in the background, so use `click_ui` there. A
-hidden window's screenshot can be stale: read its state with `ui`.
-background=false takes over the human's screen, so pass it only when
-they expect it."""
+Background mode is automatic. An action on the window the human is in
+runs on their screen. An action on any other window runs in the
+background and leaves their cursor, focus and workspace alone:
+`click_ui` presses the control through accessibility,
+keyboard(window=...) types into that window alone, and `launch` with no
+workspace opens the app on an agent workspace ({workspaces}). Each
+result says which method ran; a WARNING means the human's focus moved,
+so stop and tell them. A pressed button or sent keys carry no value to
+read back: check them with `ui`. The pointer cannot work in the
+background, so use `click_ui` there. A hidden window's screenshot can be
+stale: read its state with `ui`. background=false takes over the human's
+screen, so pass it only when they expect it."""
 
 BACKGROUND_GUARANTEE = """
 Background mode is GUARANTEED for this session (HYPRUSE_BACKGROUND=1).
@@ -110,7 +110,8 @@ def _background_instructions() -> str:
         return BACKGROUND_OFF
     raw = os.environ.get("HYPRUSE_AGENT_WORKSPACES", "").strip()
     if len(raw) > 40:  # the list is the owner's; the agent needs its shape, not all of it
-        raw = raw[:40].rsplit(",", 1)[0] + ",..."
+        cut = raw.rfind(",", 0, 41)
+        raw = raw[:cut] + ",..." if cut > 0 else raw[:37] + "..."
     workspaces = f"HYPRUSE_AGENT_WORKSPACES={raw}" if raw else "workspaces 99 down to 90"
     text = BACKGROUND_GUARANTEE if mode == bg.GUARANTEE else BACKGROUND_AUTO
     return text.format(workspaces=workspaces)

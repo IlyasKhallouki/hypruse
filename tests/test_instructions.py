@@ -48,12 +48,12 @@ def test_instructions_open_with_what_an_agent_searches_for(reload_with):
 
 
 def test_the_rules_that_used_to_fall_off_the_end_arrive(reload_with):
-    auto = reload_with({})._instructions
+    auto = " ".join(reload_with({})._instructions.split())  # a phrase may wrap
     assert "read its state with `ui`" in auto
     assert "background=false takes over the human's screen" in auto
     assert "A refusal says why" in auto
-    assert "check them with `ui`" in " ".join(auto.split())
-    guarantee = reload_with({"HYPRUSE_BACKGROUND": "1"})._instructions
+    assert "check them with `ui`" in auto
+    guarantee = " ".join(reload_with({"HYPRUSE_BACKGROUND": "1"})._instructions.split())
     assert "GUARANTEED" in guarantee
     assert "Read a hidden window's" in guarantee
 
@@ -62,3 +62,12 @@ def test_a_long_workspace_list_is_shortened(reload_with):
     text = reload_with({"HYPRUSE_AGENT_WORKSPACES": LONG_WORKSPACES})._instructions
     assert LONG_WORKSPACES not in text
     assert "HYPRUSE_AGENT_WORKSPACES=99,98," in text
+
+
+def test_one_long_workspace_name_is_marked_as_cut(reload_with):
+    # no comma to cut at: the name is truncated and says so, and it is not
+    # mistaken for a list that continues
+    text = reload_with({"HYPRUSE_AGENT_WORKSPACES": "name:" + "x" * 50})._instructions
+    assert "HYPRUSE_AGENT_WORKSPACES=name:" in text
+    assert "x" * 50 not in text
+    assert ",..." not in text
