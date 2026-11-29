@@ -23,13 +23,27 @@ import time
 import traceback
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_args
 
 from hypruse import __version__, a11y, events, hyprctl, journal, keymap, safety, session, trust
 from hypruse import background as bg
 from hypruse import clipboard as clip
 from hypruse import input as hinput
 from hypruse import screenshot as shot
+
+# The values each tool accepts, as types: the MCP SDK turns a Literal into a
+# JSON-schema enum, so a client rejects a typo before the tool runs.
+Then = Literal["none", "desktop", "screenshot", "ui"]
+PointerAction = Literal["move", "click", "drag", "scroll"]
+KeyboardAction = Literal["type", "key"]
+HyprAction = Literal[
+    "workspace", "focus_window", "move_window", "close_window", "fullscreen", "toggle_floating"
+]
+ClipboardAction = Literal["read", "write"]
+WaitEvent = Literal[
+    "window_open", "window_close", "workspace", "title_change",
+    "layer_open", "layer_close", "urgent", "screencast",
+]
 
 INSTRUCTIONS = """\
 hypruse: computer use on the live Hyprland desktop. See windows,
@@ -691,7 +705,16 @@ def marks(window: str = "", name: str = "") -> list[Any] | str:
     return [*_package(marked, meta), legend_text]
 
 
-_OBSERVE_MODES = ("none", "desktop", "screenshot", "ui")
+_OBSERVE_MODES: tuple[str, ...] = get_args(Then)
+
+
+def _check_then(then: str) -> None:
+    """Refuse an unknown `then` BEFORE the action. Checked only in _acted,
+    after delivery, a typo reported an error for a click that had happened."""
+    if then not in _OBSERVE_MODES:
+        raise ValueError(
+            f"unknown then {then!r}: {'|'.join(_OBSERVE_MODES)}; nothing was done"
+        )
 
 
 def _quiet_clients() -> list[dict[str, Any]]:
@@ -830,7 +853,7 @@ def _pointer_policy(
 
 @journal.journaled("act")
 def pointer(
-    action: str,
+    action: PointerAction,
     x: float | None = None,
     y: float | None = None,
     button: str = "left",
@@ -839,7 +862,7 @@ def pointer(
     scroll_dy: float = 0,
     scroll_dx: float = 0,
     double: bool = False,
-    then: str = "none",
+    then: Then = "none",
     allow_auth: bool = False,
     background: bool | None = None,
 ) -> list[Any] | str:
@@ -855,6 +878,7 @@ def pointer(
     refused where the input would land on a window other than the one the
     human is in (press controls there with click_ui), unless
     `background=false`."""
+    _check_then(then)
     safety.touch(f"pointer:{action}")
     trust.guard_seat()
     if action in ("move", "click", "drag", "scroll"):  # else the ValueError below
@@ -921,11 +945,11 @@ def pointer(
 
 @journal.journaled("act")
 def keyboard(
-    action: str,
+    action: KeyboardAction,
     text: str = "",
     keys: str = "",
     window: str = "",
-    then: str = "none",
+    then: Then = "none",
     allow_auth: bool = False,
     background: bool | None = None,
 ) -> list[Any] | str:
@@ -950,6 +974,7 @@ def keyboard(
     result to this call. `allow_auth=true` overrides the default refusal to
     type into a password field or a system authentication dialog (only when
     a human intends that credential entry)."""
+    _check_then(then)
     safety.touch(f"keyboard:{action}")
     trust.guard_seat()
     # validate EVERY argument before any side effect: focusing the target
@@ -1025,7 +1050,7 @@ def click_ui(
     index: int = -1,
     button: str = "left",
     double: bool = False,
-    then: str = "none",
+    then: Then = "none",
     allow_auth: bool = False,
     background: bool | None = None,
 ) -> list[Any] | str:
@@ -1053,6 +1078,7 @@ def click_ui(
     'ui' shows the click's effect on the controls in the same call.
     `allow_auth=true` overrides the refusal to click a system
     authentication dialog."""
+    _check_then(then)
     safety.touch("click_ui")
     trust.guard_seat()
     if bool(name) == bool(mark):
@@ -1524,7 +1550,9 @@ _HYPR_TAKES_VIEW = {
 
 
 @journal.journaled("act")
-def hypr(action: str, target: str = "", workspace: str = "", then: str = "none") -> list[Any] | str:
+def hypr(
+    action: HyprAction, target: str = "", workspace: str = "", then: Then = "none"
+) -> list[Any] | str:
     """Window/workspace ops over IPC (instant, no vision).
     action='workspace' (workspace: number/name/'special:name') |
     'focus_window' (target: address) | 'move_window' (target + workspace,
@@ -1534,6 +1562,7 @@ def hypr(action: str, target: str = "", workspace: str = "", then: str = "none")
     (HYPRUSE_BACKGROUND=1), workspace, focus_window and fullscreen are
     refused because they change the human's view, and move_window moves
     only to the agent's own workspaces."""
+    _check_then(then)
     safety.touch(f"hypr:{action}")
     workspace = workspace.strip()
     # every argument is checked before any guard runs and before anything
@@ -1906,7 +1935,7 @@ def binds() -> list[dict[str, Any]]:
 # looking at something the human owns (an observation a privacy audit
 # wants), a WRITE changes state (an action replay re-issues).
 @journal.journaled(lambda args: "act" if args.get("action") == "write" else "observe")
-def clipboard(action: str, text: str = "") -> str:
+def clipboard(action: ClipboardAction, text: str = "") -> str:
     """Clipboard access (opt-in surface: this tool exists only when the
     user set HYPRUSE_CLIPBOARD=1 in the server env). action='read'
     returns the clipboard's text content | 'write' (text) replaces it.
@@ -1931,7 +1960,7 @@ def clipboard(action: str, text: str = "") -> str:
 
 
 @journal.journaled("act")
-def use_bind(combo: str, then: str = "none") -> list[Any] | str:
+def use_bind(combo: str, then: Then = "none") -> list[Any] | str:
     """Run one of the user's own Hyprland keybinds by its combo (from the
     `binds` tool), e.g. 'SUPER+F'. This executes the bound action directly
     (the only reliable way: synthetic keypresses do not trigger compositor
@@ -1941,6 +1970,7 @@ def use_bind(combo: str, then: str = "none") -> list[Any] | str:
     while HYPRUSE_CONFINE is set or the background guarantee is on
     (HYPRUSE_BACKGROUND=1): a bind runs an arbitrary compositor action
     that cannot be scoped to a window."""
+    _check_then(then)
     safety.touch("use_bind")
     trust.guard_seat()
     trust.guard_use_bind()  # an arbitrary compositor action escapes confinement
@@ -2075,7 +2105,7 @@ def _already_satisfied(event: str, needle: str) -> dict[str, Any] | None:
 
 
 @journal.journaled("observe")
-def wait_for(event: str, match: str = "", timeout_s: float = 10) -> dict[str, Any] | str:
+def wait_for(event: WaitEvent, match: str = "", timeout_s: float = 10) -> dict[str, Any] | str:
     """Block until a desktop event happens (real compositor events, not
     polling). event: 'window_open' | 'window_close' | 'workspace' |
     'title_change' | 'layer_open' | 'layer_close' (layer-shell surfaces:
@@ -2266,7 +2296,7 @@ def _seq_wait_for(
 def sequence(
     steps: list[dict[str, Any]],
     stop_on_change: bool = True,
-    then: str = "desktop",
+    then: Then = "desktop",
     background: bool | None = None,
 ) -> list[Any] | str:
     """Run an ordered list of actions in ONE call, so a click/type/enter
@@ -2288,6 +2318,13 @@ def sequence(
     default, 'screenshot', 'ui', 'none'). `background` applies to every
     pointer, keyboard and click_ui step that does not set its own, and
     background=true refuses a hypr step that takes the human's view."""
+    _check_then(then)
+    for i, step in enumerate(steps or []):
+        if "then" in step:
+            try:
+                _check_then(step["then"])
+            except ValueError as exc:
+                raise ValueError(f"step {i}: {exc}") from None
     safety.touch("sequence")
     if not steps:
         raise ValueError("sequence needs at least one step")

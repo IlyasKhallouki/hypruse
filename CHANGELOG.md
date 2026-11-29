@@ -34,6 +34,16 @@ All notable changes to this project are documented here. The format follows
   at 4,096, so the background-mode rules never reached the agent. They are
   rewritten to under 3,000 characters in every mode, keep every rule, and
   open with what hypruse does, which is what tool search matches on.
+- A misspelled `then` (say `then="Desktop"`) was rejected only after the
+  click or keypress had been delivered, so the agent saw an error for an
+  action that happened. It is now refused first, and a `sequence` step's
+  `then` is checked before step 0 runs.
+
+### Changed
+
+- `then`, and each tool's `action` or `event`, are enums in the tool
+  schemas, so a client rejects a value hypruse does not accept before the
+  call is made.
 
 ## [0.15.2] - 2026-11-24
 
