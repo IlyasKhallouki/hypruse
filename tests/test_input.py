@@ -19,6 +19,23 @@ def test_parse_combo_passes_unknown_keysyms_through():
     assert hinput.parse_combo("XF86AudioPlay") == ([], "XF86AudioPlay")
 
 
+def test_parse_combo_accepts_keysym_names_and_single_characters():
+    for name in ("XF86AudioPlay", "Page_Up", "KP_Add", "F5"):
+        assert hinput.parse_combo(name) == ([], name)
+    assert hinput.parse_combo("f5") == ([], "F5")
+    assert hinput.parse_combo("ctrl+shift+t") == (["ctrl", "shift"], "t")
+    assert hinput.parse_combo("super") == (["logo"], None)
+    assert hinput.parse_combo(";") == ([], ";")
+    assert hinput.parse_combo("ctrl+/") == (["ctrl"], "/")
+
+
+@pytest.mark.parametrize("combo", ["ctrl+x/--batch;dispatch exec true", "x;y", "Return;", "a b",
+                                   "code:10", "x/hyprpaper"])
+def test_parse_combo_refuses_a_key_that_is_not_a_keysym_name(combo):
+    with pytest.raises(hinput.InputError, match="is not a key name"):
+        hinput.parse_combo(combo)
+
+
 def test_parse_combo_rejects_garbage():
     with pytest.raises(hinput.InputError):
         hinput.parse_combo("")

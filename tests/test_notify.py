@@ -23,6 +23,8 @@ def test_notify_strips_what_hyprctl_routes_or_splits_on(monkeypatch):
     for bad in (";", "/", "\n", "\r"):
         assert bad not in sent
     assert "--batch" in sent  # harmless without the slash; the text stays readable
+    routes = ("/--batch", "/hyprpaper", "/hyprsunset", "/instances")
+    assert not any(t in " ".join(calls[0]) for t in routes)
 
 
 def test_notify_keeps_ordinary_text_unchanged(monkeypatch):

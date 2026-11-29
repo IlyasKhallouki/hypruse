@@ -296,6 +296,15 @@ def test_a_key_combo_goes_through_sendshortcut(wired_bg):
     assert "sendshortcut" in out
 
 
+def test_a_key_name_cannot_carry_a_second_hyprctl_command(wired_bg):
+    # hyprctl up to 0.57.2 turns "/--batch" anywhere in the request into a
+    # batch of ';'-separated commands, so the key name is the way in
+    with pytest.raises(srv.hinput.InputError, match="is not a key name"):
+        srv.keyboard("key", keys="ctrl+x/--batch;dispatch exec true", window="0xa")
+    assert wired_bg["shortcuts"] == []
+    assert wired_bg["dispatch"] == []
+
+
 def test_keys_to_an_xwayland_window_are_refused(wired_bg):
     wired_bg["xwayland"] = True
     with pytest.raises(srv.trust.TrustError, match="XWayland"):

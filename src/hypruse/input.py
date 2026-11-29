@@ -14,6 +14,7 @@ with no uinput scancode guessing.
 from __future__ import annotations
 
 import contextlib
+import re
 import shutil
 import subprocess
 import threading
@@ -65,6 +66,9 @@ KEY_ALIASES = {
 }
 
 
+_KEYSYM_NAME = re.compile(r"[A-Za-z0-9_]+")
+
+
 def parse_combo(combo: str) -> tuple[list[str], str | None]:
     """'ctrl+shift+t' → (['ctrl','shift'], 't'); 'super' alone is a bare-mod tap."""
     parts = [p.strip() for p in combo.split("+") if p.strip()]
@@ -87,8 +91,15 @@ def parse_combo(combo: str) -> tuple[list[str], str | None]:
             key = part
         elif lower.startswith("f") and lower[1:].isdigit():
             key = part.upper()
+        elif _KEYSYM_NAME.fullmatch(part):
+            key = part  # a literal XKB keysym name (case-sensitive)
         else:
-            key = part  # assume a literal XKB keysym name (case-sensitive)
+            # the name goes to wtype, and in the background to hyprctl's
+            # command line, so it may not carry anything but a keysym's own characters
+            raise InputError(
+                f"{part!r} in {combo!r} is not a key name: use an XKB keysym such as "
+                "Return or F5, or a single character"
+            )
     return mods, key
 
 

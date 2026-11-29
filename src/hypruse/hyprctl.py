@@ -32,7 +32,25 @@ class HyprctlError(RuntimeError):
     """hyprctl failed, returned an error, or is unreachable."""
 
 
+# Released hyprctl (through 0.57.2) routes a request by searching the whole
+# joined command line for these tokens, and runs a "/--batch" request as
+# ';'-separated commands, so an argument carrying one can misroute the call
+# or smuggle in a second command. hypruse never needs them inside an
+# argument, so it refuses instead of sending (Hyprland main, 59792259d,
+# routes on the command word alone).
+_HYPRCTL_ROUTE_TOKENS = ("/--batch", "/hyprpaper", "/hyprsunset", "/instances")
+
+
 def _run(*args: str) -> str:
+    # batch_query's own leading "--batch" flag is the one legitimate use
+    checked = args[1:] if args and args[0] == "--batch" else args
+    joined = " ".join(checked)
+    hit = next((t for t in _HYPRCTL_ROUTE_TOKENS if t in joined), None)
+    if hit is not None:
+        raise HyprctlError(
+            f"refusing to send {hit!r} inside a hyprctl argument: released hyprctl "
+            "would route the request elsewhere or run part of it as a separate command"
+        )
     if shutil.which("hyprctl") is None:
         raise HyprctlError("hyprctl not found, hypruse needs a running Hyprland session")
     try:
