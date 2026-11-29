@@ -46,9 +46,13 @@ def test_default_exposes_everything(reloaded):
 def test_both_instruction_sets_separate_listed_layers_from_visible(reloaded):
     # `hyprctl layers` reports surfaces the compositor tracks, mapped or
     # not, so neither instruction set may let presence read as visibility
-    for value in ("1", None):
+    phrases = {
+        "1": "not one you can see",
+        None: "layer may be dormant, so `screenshot` when visibility matters",
+    }
+    for value, phrase in phrases.items():
         text = " ".join((reloaded(value).mcp.instructions or "").split())
-        assert "not one you can see" in text
+        assert phrase in text
 
 
 @pytest.mark.parametrize(
@@ -144,7 +148,7 @@ def test_the_acting_tools_explain_background_mode(reloaded, monkeypatch):
     tools = {t.name: t.description for t in asyncio.run(module.mcp.list_tools())}
     for name in ("click_ui", "keyboard", "pointer", "launch", "sequence", "hypr", "use_bind"):
         assert "background" in tools[name].lower(), name
-    assert "agent's own workspaces" in module.mcp.instructions
+    assert "on an agent workspace (" in " ".join(module.mcp.instructions.split())
 
 
 def test_the_instructions_follow_the_background_setting(reloaded, monkeypatch):

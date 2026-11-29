@@ -30,6 +30,10 @@ All notable changes to this project are documented here. The format follows
   Lua bind as `HL.Dispatcher(<name>)` or `function: 0x...` instead of 0.56's
   `__lua`; both now read as action `lua`, and `use_bind` refuses them with
   the reason, as it did on 0.56.
+- The server instructions were 4,471 characters, and Claude Code cuts them
+  at 4,096, so the background-mode rules never reached the agent. They are
+  rewritten to under 3,000 characters in every mode, keep every rule, and
+  open with what hypruse does, which is what tool search matches on.
 
 ## [0.15.2] - 2026-11-24
 

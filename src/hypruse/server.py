@@ -32,92 +32,67 @@ from hypruse import input as hinput
 from hypruse import screenshot as shot
 
 INSTRUCTIONS = """\
-hypruse controls a live Hyprland desktop. Workflow: call `desktop` first
-and prefer `hypr`/`launch` (IPC, instant and exact) for anything window-
-or workspace-shaped; use `screenshot` + `pointer`/`keyboard` only to see
-and operate inside application windows. Launchers, bars, notification
-popups, and on-screen keyboards are not windows: `desktop` reports them
-under `layers`. A listed layer is one the compositor tracks, not one you
-can see: it may be transparent or dormant, so `screenshot` when visibility
-matters. To CLICK a named control inside an app, call `click_ui` FIRST:
-for GTK/Qt apps it resolves the control in the accessibility tree and
-clicks it in ONE call, no image and no pixel estimation (`ui` lists the
-controls and their current values without clicking; `marks` returns a
-numbered screenshot plus legend when you want to SEE what is clickable,
-then `click_ui(mark=N)`). Use screenshot + zoom when the tree exposes
-nothing (terminals, canvas UIs, Electron/Chrome without a flag). To
-verify an effect without a second round-trip, pass `then='desktop'` (a
-fresh snapshot), `then='ui'` (controls with current values, cheapest
-after typing or toggling: the focused window, or for `click_ui` the
-window it just clicked), or `then='screenshot'` to
-the acting call itself instead of calling `desktop` again. `binds` lists
-the owner's own keybinds; to run one, call
-`use_bind` with its combo (synthetic keypresses do NOT trigger compositor
-binds, so `keyboard` is only for shortcuts the focused app handles). After
-actions with delayed effects, block on `wait_for` (window_open,
-title_change, layer_open) instead of sleeping. To run several actions at
-once (click, type, press enter, wait), pass them to `sequence` as one
-call: it stops if
-the desktop changes structurally between steps, so you spend one
-round-trip instead of one per step. It does not catch a bare focus change,
-so give a keyboard step a window= address when typing matters.
+hypruse: computer use on the live Hyprland desktop. See windows,
+workspaces and screenshots, click app controls by name, type, launch
+apps and run the owner's keybinds.
 
-Coordinates: one space everywhere, Hyprland global logical pixels (window
-`at`, cursor, clicks). Screenshots are pixel space: map back with
-global = geometry[:2] + image_pixel / scale, using the metadata's `scale`
-and `image` [w,h] (they already account for any downscaling). When
-screenshot returns a file path instead of an image, read that file.
+Start with `desktop` (windows, workspaces, layers) and do window or
+workspace work with `hypr` and `launch`: IPC, instant and exact.
+Launchers, bars, popups and on-screen keyboards are layers, not
+windows, and a listed layer may be dormant, so `screenshot` when
+visibility matters. To click a control in an app, call `click_ui`
+first: it finds the control in the accessibility tree and clicks it in
+one call. `ui` lists controls with their current values; `marks` shows
+a numbered screenshot, then `click_ui(mark=N)`. When an app exposes no
+tree (terminals, canvas UIs, Chrome or Electron without a flag), use
+`screenshot`, `zoom` and `pointer`.
 
-Clicking precisely is hard: estimating a target's pixel from a full-screen
-image is only accurate to within tens of pixels, which misses small
-controls. For anything small, work coarse-to-fine: screenshot the window,
-estimate the target's global point, then call `zoom` at that point and
-re-estimate on the zoomed image before clicking. Zoomed captures come back
-near 1:1 (scale ~1.0) with the target large and their origin in `geometry`,
-so global = geometry[:2] + image_pixel lands cleanly. Estimate by
-proportion (e.g. "60% across a 300px-wide crop → x≈180"), not absolute
-guessing, and after a click that should change something, screenshot again
-to confirm before continuing (stable=true waits out animations).
+Acting tools take then='desktop'|'ui'|'screenshot' to return the result
+in the same call. `use_bind` runs a keybind from `binds`, except one
+marked `lua` (every bind on Hyprland 0.57+); synthetic keys never
+trigger compositor binds, so `keyboard` is for app shortcuts.
+Block on `wait_for` instead of sleeping. `sequence` runs several steps
+in one call and stops if the desktop changes structurally; it misses a
+bare focus change, so give keyboard steps window=.
 
-The cursor and keyboard focus are SHARED with the human at the desk:
-finish what you start, and expect every action on their screen to be
-visible. Before typing, pass `keyboard(window=<address>)` so keystrokes
-never land in the wrong window."""
+Coordinates are Hyprland global logical pixels everywhere. Map a
+screenshot pixel back with global = geometry[:2] + pixel / scale. If a
+screenshot comes back as a file path, read that file. For small
+targets: screenshot, estimate the point, `zoom` there, re-estimate on
+the zoomed image (scale about 1.0), click, then screenshot to confirm
+(stable=true waits out animations).
+
+A refusal says why and what to do instead: follow it rather than
+retrying unchanged. The human shares the cursor and keyboard: finish
+what you start, and pass keyboard(window=<address>) so keys never land
+in the wrong window."""
 
 BACKGROUND_AUTO = """
-Background mode is automatic. An action on the window the human is in
-runs on their screen, as above. An action on any other window runs in the
-background, and the human's cursor, keyboard focus and workspace stay
-where they are: `click_ui` presses the control through its accessibility
-action, `keyboard(window=...)` types through the accessibility interface
-or sends the keys to that window alone, and `launch` with no workspace
-opens the app on one of the agent's own workspaces ({workspaces}), out of
-the human's sight. Each result says which method it used and whether the
-human's focus stayed put; a check box, slider or field is read back, and
-a WARNING means the human's focus moved during it, so stop and say so. Check
-a button press or keys with `ui`. The pointer cannot work in the background,
-so it is refused over any window but the human's: press controls there
-with `click_ui`. A hidden window's screenshot can be stale (many apps stop
-drawing while hidden), so read its state with `ui`. When something cannot
-be done in the background, the refusal says why. `background=false` does
-it on the human's screen instead and takes it over, so pass that only
-when the human expects it."""
+Background mode is automatic. An action on the human's own window runs
+on their screen. An action on any other window runs in the background
+and leaves their cursor, focus and workspace alone: `click_ui` presses
+the control through accessibility, keyboard(window=...) types into that
+window alone, and `launch` with no workspace opens the app on an agent
+workspace ({workspaces}). Each result says which method ran; a WARNING
+means the human's focus moved, so stop and tell them. The pointer
+cannot work in the background, so use `click_ui` there. A hidden
+window's screenshot can be stale: read its state with `ui`.
+background=false takes over the human's screen, so pass it only when
+they expect it."""
 
 BACKGROUND_GUARANTEE = """
 Background mode is GUARANTEED for this session (HYPRUSE_BACKGROUND=1).
-You work only on windows on the agent's own workspaces ({workspaces}),
-and nothing you do may move the human's cursor, take their keyboard focus
-or switch their workspace. `launch` opens apps there, `click_ui` presses
-controls through the accessibility tree, and `keyboard` needs window= and
-types into that window in the background. The pointer, workspace
-switches, focus_window, fullscreen and use_bind are refused, and
-background=false cannot override that. `launch` still runs its command as
-given, so never launch a command that drives the desktop itself, and an
-app that is already running (a browser) opens its window on the human's
-screen first: start a separate instance. A result with a WARNING means
-the human's focus moved: stop and tell them. A hidden window's screenshot
-can be stale (many apps stop drawing while hidden), so read its state
-with `ui`. When something cannot be done, ask the human."""
+Work only on windows on the agent workspaces ({workspaces}), and never
+move the human's cursor, focus or workspace. `launch` opens apps there,
+`click_ui` presses controls through accessibility, and `keyboard` needs
+window=. The pointer, workspace switches, focus_window, fullscreen and
+use_bind are refused, and background=false cannot override that.
+`launch` runs its command as given, so never launch a command that
+drives the desktop. An app that is already running (a browser) opens
+on the human's screen first: start a separate instance. A WARNING means
+the human's focus moved: stop and tell them. Read a hidden window's
+state with `ui`, not a screenshot. When something cannot be done, ask
+the human."""
 
 BACKGROUND_OFF = """
 Background mode is off for this session (HYPRUSE_BACKGROUND=0): every
@@ -133,6 +108,8 @@ def _background_instructions() -> str:
     if mode == bg.OFF:
         return BACKGROUND_OFF
     raw = os.environ.get("HYPRUSE_AGENT_WORKSPACES", "").strip()
+    if len(raw) > 40:  # the list is the owner's; the agent needs its shape, not all of it
+        raw = raw[:40].rsplit(",", 1)[0] + ",..."
     workspaces = f"HYPRUSE_AGENT_WORKSPACES={raw}" if raw else "workspaces 99 down to 90"
     text = BACKGROUND_GUARANTEE if mode == bg.GUARANTEE else BACKGROUND_AUTO
     return text.format(workspaces=workspaces)
@@ -172,12 +149,10 @@ file."""
 
 DRYRUN_NOTE = """\
 
-DRY RUN IS ON for this session (HYPRUSE_DRYRUN). Every acting tool still
-validates its arguments and runs every trust guard, then reports what it
-WOULD have done and delivers nothing: no click, no keystroke, no window
-op reaches the desktop. Results say so, and the screen will not change,
-so do NOT retry an action because "it did not work". Plan the work and
-report the plan; the human replays it when they are satisfied with it."""
+DRY RUN IS ON for this session (HYPRUSE_DRYRUN): acting tools run every
+check, report what they WOULD do and deliver nothing, so the screen will
+not change. Do not retry because "it did not work"; report the plan, and
+the human replays it when satisfied."""
 
 READONLY = os.environ.get("HYPRUSE_READONLY", "").lower() in ("1", "true", "yes", "on")
 CLIPBOARD = os.environ.get("HYPRUSE_CLIPBOARD", "").lower() in ("1", "true", "yes", "on")
