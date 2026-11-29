@@ -38,6 +38,14 @@ All notable changes to this project are documented here. The format follows
   click or keypress had been delivered, so the agent saw an error for an
   action that happened. It is now refused first, and a `sequence` step's
   `then` is checked before step 0 runs.
+- The layer guards knew Omarchy and the classic launchers only. On end-4's
+  dots, dux-shell (formerly DankMaterialShell), Caelestia and Noctalia,
+  keys aimed at a window landed in an open launcher and hypruse reported
+  success, and Noctalia's polkit prompt, drawn on its generic panel layer,
+  was invisible to the auth guard. Their launchers, menus, password modals
+  and panels are now recognised, each checked in the shell's source; a
+  Noctalia panel counts as a possible authentication prompt. Layers a shell
+  keeps mapped all the time, such as Caelestia's drawers, never block typing.
 
 ### Changed
 

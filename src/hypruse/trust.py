@@ -304,13 +304,16 @@ def guard_pointer(x: float | None, y: float | None, allow_auth: bool = False) ->
                 "only if a human intends a credential action."
             )
         layer = next(
-            (s for s in surfaces if s.get("kind") == "auth" and _surface_covers(s, px, py)),
+            (s for s in surfaces
+             if s.get("kind") in hyprctl.AUTH_LIKE_KINDS and _surface_covers(s, px, py)),
             None,
         )
         if layer is not None:
+            what = ("a system authentication prompt" if layer["kind"] == "auth"
+                    else "a shell panel that can hold an authentication prompt")
             raise TrustError(
-                f"({px:.0f}, {py:.0f}) is covered by {layer['namespace']!r}, a system "
-                "authentication prompt; refusing the click. Pass allow_auth=true only "
+                f"({px:.0f}, {py:.0f}) is covered by {layer['namespace']!r}, {what}; "
+                "refusing the click. Pass allow_auth=true only "
                 "if a human intends this credential action."
             )
 
@@ -783,7 +786,8 @@ def guard_keyboard_layer(window_given: bool, allow_auth: bool) -> str:
     # a lock screen outranks an authentication prompt, which outranks a
     # launcher, when several are somehow mapped
     grabber = next(
-        (s for kind in ("lock", "auth") for s in grabbers if s["kind"] == kind), grabbers[0]
+        (s for kind in ("lock", "auth", "panel") for s in grabbers if s["kind"] == kind),
+        grabbers[0],
     )
     kind, ns = grabber["kind"], grabber["namespace"]
     if window_given:
@@ -805,10 +809,15 @@ def guard_keyboard_layer(window_given: bool, allow_auth: bool) -> str:
             "would feed a credential prompt. Pass allow_auth=true only if a "
             "human intends that credential entry."
         )
-    if kind == "auth" and not allow_auth and _auth_guard_on():
+    if kind in hyprctl.AUTH_LIKE_KINDS and not allow_auth and _auth_guard_on():
+        subject, verb = (
+            (f"the authentication prompt {ns!r}", "would")
+            if kind == "auth"
+            else (f"the shell panel {ns!r}, which can hold an authentication prompt,", "could")
+        )
         raise TrustError(
-            f"the authentication prompt {ns!r} holds the keyboard: typing now "
-            f"would feed a credential prompt. {_dismiss_advice(kind)} Pass "
+            f"{subject} holds the keyboard: typing now {verb} feed a credential "
+            f"prompt. {_dismiss_advice(kind)} Pass "
             "allow_auth=true only if a human intends that credential entry."
         )
     return (
@@ -826,6 +835,9 @@ def _dismiss_advice(kind: str) -> str:
         return "Unlock the session first."
     if kind == "auth":
         return "A human has to answer or cancel the authentication prompt first."
+    if kind == "panel":
+        return ("Close the panel first (usually esc); if it is an authentication "
+                "prompt, a human has to answer or cancel it.")
     if kind == "lock-preview":
         return "Click anywhere to dismiss it first."
     if kind == "osk":
@@ -858,7 +870,7 @@ def guard_covering_layer(x: float, y: float, allow_auth: bool = False) -> None:
     if s is not None:
         kind = s["kind"]
         # a credential surface is not something to click deliberately
-        tail = "" if kind in ("auth", "lock") else (
+        tail = "" if kind in ("auth", "lock", "panel") else (
             " To click the layer deliberately, use `pointer`."
         )
         raise TrustError(

@@ -553,8 +553,9 @@ LAYER_LEVELS = ("background", "bottom", "top", "overlay")
 # `auth` is a polkit prompt drawn as a layer rather than a window, which a
 # shell-integrated agent does, so the window class interlock
 # (trust._AUTH_CLASSES) never sees it. Shells put their own name first
-# (omarchy-polkit, quickshell:polkit in end-4's dots, dms:polkit-auth-surface),
-# so "polkit" is matched anywhere in the namespace, before any other kind.
+# (omarchy-polkit, quickshell:polkit in end-4's dots, dms:polkit-auth-surface in
+# dux-shell, formerly DankMaterialShell), so "polkit" is matched anywhere in
+# the namespace, before any other kind.
 #
 # The omarchy-* names are Omarchy 4's Quickshell surfaces (omacom/omarchy
 # shell/plugins): its menu, pickers, bar popups, reminders and network
@@ -562,7 +563,26 @@ LAYER_LEVELS = ("background", "bottom", "top", "overlay")
 # shape. Its lock preview grabs the keyboard too but takes no password,
 # and a click dismisses it, so it is its own kind rather than a lock: the
 # real lock is a session lock, which trust.session_locked() detects.
+#
+# The Quickshell-era shells (end-4's quickshell:*, dux-shell's dms:*,
+# caelestia-*, noctalia-*) are listed by exact namespace, each checked in the
+# shell's source (tests/fixtures/shell-layers.json has file and line). The rule
+# for a grabbing kind: the shell creates the surface on open and destroys it
+# on close, and Hyprland 0.57+ lists mapped layers only. A surface that stays
+# mapped (caelestia-drawers holds Caelestia's bar AND its launcher; dms:bar)
+# is never a grabbing kind, or every keystroke on that shell would be refused.
 _AUTH_MARK = "polkit"
+
+# Namespaces whose name says nothing about what they hold. Noctalia draws
+# every floating panel, its polkit prompt included, on one of these two, so
+# an open one is treated as a possible credential prompt ("panel"); dux-shell's
+# Wi-Fi password modal is a credential prompt outright.
+_EXACT_KINDS = {
+    "noctalia-panel": "panel",
+    "noctalia-attached-panel": "panel",
+    "dms:wifi-password": "auth",
+}
+
 _LAYER_KINDS = (
     (
         "launcher",
@@ -571,13 +591,50 @@ _LAYER_KINDS = (
             "omarchy-menu", "omarchy-clipboard", "omarchy-emojis",
             "omarchy-image-selector", "omarchy-keyboard-panel", "omarchy-reminders",
             "omarchy-network-qr", "omarchy-network-speedtest", "omarchy-disk-speedtest",
+            "omarchy-speed-test", "omarchy-shutdown", "omarchy-dock-apps",
+            "omarchy-fingerprint",
+            # end-4 dots-hyprland (illogical-impulse and waffle)
+            "quickshell:overview", "quickshell:session", "quickshell:sidebarleft",
+            "quickshell:sidebarright", "quickshell:wallpaperselector",
+            "quickshell:regionselector", "quickshell:actioncenter",
+            "quickshell:wtaskview", "quickshell:wstartmenu",
+            "quickshell:wnotificationcenter",
+            # dux-shell (formerly DankMaterialShell): modals and the popout host
+            "dms:spotlight", "dms:popout", "dms:power-menu", "dms:clipboard",
+            "dms:workspace-overview", "dms:slideout", "dms:dock-folder-menu",
+            "dms:break-reminder", "dms:fade-to-lock", "dms:fade-to-dpms",
+            "dms:annotate", "dms:screenshot-markup", "dms:bar-editor",
+            "dms:desktop-widget-editor", "dms:lock-demo", "dms:profile-picker",
+            "dms:mux", "dms:qr-generator", "dms:switch-user-modal",
+            "dms:network-info", "dms:bluetooth-pairing", "dms:keybinds",
+            "dms:power-profiles", "dms:color-picker", "dms:filebrowser",
+            "dms:input-modal", "dms:confirm-modal", "dms:notification-center-modal",
+            "dms:wifi-qrcode", "dms:icc-profile-info", "dms:modal",
+            # Caelestia
+            "caelestia-area-picker",
+            # Noctalia v5
+            "noctalia-window-switcher", "noctalia-annotate", "noctalia-color-picker",
+            "noctalia-screenshot-region", "noctalia-desktop-widgets-editor",
+            "noctalia-lockscreen-widgets-editor",
         ),
     ),
-    ("bar", ("waybar", "hyprpanel", "ags-", "bar", "omarchy-bar")),
-    ("notifications", ("mako", "dunst", "swaync", "notification", "omarchy-notifications")),
+    (
+        "bar",
+        (
+            "waybar", "hyprpanel", "ags-", "bar", "omarchy-bar", "omarchy-dock",
+            "quickshell:bar", "dms:bar", "dms:dankisland", "dms:dock", "noctalia-bar-",
+        ),
+    ),
+    (
+        "notifications",
+        (
+            "mako", "dunst", "swaync", "notification", "omarchy-notifications",
+            "quickshell:notificationpopup", "dms:notification-popup", "noctalia-notification",
+        ),
+    ),
     ("lock-preview", ("omarchy-lock-preview",)),
     ("lock", ("hyprlock", "swaylock", "lockscreen")),
-    ("osk", ("wvkbd", "squeekboard", "osk")),
+    ("osk", ("wvkbd", "squeekboard", "osk", "quickshell:osk")),
 )
 
 
@@ -585,6 +642,9 @@ def layer_kind(namespace: str) -> str:
     ns = namespace.lower()
     if _AUTH_MARK in ns:
         return "auth"
+    exact = _EXACT_KINDS.get(ns)
+    if exact is not None:
+        return exact
     for kind, prefixes in _LAYER_KINDS:
         if any(ns.startswith(p) for p in prefixes):
             return kind
@@ -598,11 +658,14 @@ def layer_kind(namespace: str) -> str:
 # POINTER input aimed at whatever its surface covers, and each is a seat
 # takeover a running `sequence` must notice. Bars and notification popups
 # are surfaces too, but not a takeover.
-FOCUS_STEALING_KINDS = frozenset({"auth", "launcher", "lock", "lock-preview", "osk"})
+FOCUS_STEALING_KINDS = frozenset({"auth", "launcher", "lock", "lock-preview", "osk", "panel"})
 
 # the subset that actually holds a keyboard grab, so synthetic keys reach
 # the layer no matter which window was focused
-KEYBOARD_GRABBING_KINDS = frozenset({"auth", "launcher", "lock", "lock-preview"})
+KEYBOARD_GRABBING_KINDS = frozenset({"auth", "launcher", "lock", "lock-preview", "panel"})
+
+# kinds the auth guard treats as a credential prompt: "panel" may be one
+AUTH_LIKE_KINDS = frozenset({"auth", "panel"})
 
 
 def parse_layers(raw: dict[str, Any]) -> list[dict[str, Any]]:
