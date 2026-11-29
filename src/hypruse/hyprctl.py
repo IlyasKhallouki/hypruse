@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import shutil
 import subprocess
 from typing import Any
@@ -704,14 +705,21 @@ def modmask_to_names(mask: int) -> list[str]:
     return [name for bit, name in _MOD_BITS if mask & bit]
 
 
-# A Lua config binds a closure rather than a named dispatcher, and Hyprland
-# reports every one of them as the pseudo-dispatcher `__lua` with a Lua
-# registry index for an argument. That index means nothing outside the
-# compositor and there is no IPC route that calls the closure, so parse_binds
-# reports the fact instead of the number: the combo and the description still
-# say what the owner's workflow IS, which is most of what `binds` is for.
-_LUA_HANDLER = "__lua"
+# A Lua config binds a closure or a dispatcher object rather than a named
+# legacy dispatcher, and Hyprland reports the handler in one of three forms,
+# always with a Lua registry index as its arg: the pseudo-dispatcher `__lua`
+# (0.56), `HL.Dispatcher(<name>)` for a built-in dispatcher object (0.57),
+# and `function: 0x...` for a closure (0.57). The index means nothing outside
+# the compositor and no IPC route calls the handler, so parse_binds reports
+# the fact instead of the number: the combo and the description still say
+# what the owner's workflow IS, which is most of what `binds` is for.
+_LUA_HANDLER = re.compile(r"__lua|HL\.Dispatcher\(.*\)|function: 0x[0-9a-fA-F]+")
 LUA_BIND = "lua"
+
+
+def _is_lua_handler(dispatcher: str) -> bool:
+    return _LUA_HANDLER.fullmatch(dispatcher) is not None
+
 
 # A bind on a device that is not the keyboard. `mouse` is the hyprlang
 # manager's own flag and a Lua config never sets it, so the key name has to
@@ -740,7 +748,7 @@ def parse_binds(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
         combo = "+".join([*modmask_to_names(int(b.get("modmask", 0))), key])
         action = b.get("dispatcher", "")
         entry: dict[str, Any] = {"combo": combo}
-        if action == _LUA_HANDLER:
+        if _is_lua_handler(action):
             entry["action"] = LUA_BIND
         else:
             entry["action"] = action

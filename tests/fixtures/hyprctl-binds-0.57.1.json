@@ -1,0 +1,6 @@
+[
+  {"modmask": 64, "key": "Q", "keycode": 0, "dispatcher": "HL.Dispatcher(close)", "arg": "6", "description": "[Window Management] close focused window", "has_description": true, "submap": "", "locked": false, "mouse": false, "release": false},
+  {"modmask": 65, "key": "F", "keycode": 0, "dispatcher": "function: 0x55b8cdbc46e0", "arg": "25", "description": "[Window Management] toggle pin on focused window", "has_description": true, "submap": "", "locked": false, "mouse": false, "release": false},
+  {"modmask": 64, "key": "mouse:272", "keycode": 0, "dispatcher": "HL.Dispatcher(drag)", "arg": "69", "description": "[Window Management|Move & Resize with mouse] hold to move window", "has_description": true, "submap": "", "locked": false, "mouse": true, "release": false},
+  {"modmask": 65, "key": "1", "keycode": 0, "dispatcher": "HL.Dispatcher(move)", "arg": "193", "description": "[Workspaces|Move window to workspace] move to workspace 1", "has_description": true, "submap": "", "locked": false, "mouse": false, "release": false}
+]

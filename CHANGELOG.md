@@ -25,6 +25,11 @@ All notable changes to this project are documented here. The format follows
   the text after `/--batch;` as a separate command. Key names must now be
   XKB keysym names, and hypruse refuses to pass `/--batch` inside any
   `hyprctl` argument, in a dry run too.
+- On Hyprland 0.57 with a Lua config, `binds` listed every bind as runnable
+  and `use_bind` failed with a confusing message. Hyprland 0.57 reports a
+  Lua bind as `HL.Dispatcher(<name>)` or `function: 0x...` instead of 0.56's
+  `__lua`; both now read as action `lua`, and `use_bind` refuses them with
+  the reason, as it did on 0.56.
 
 ## [0.15.2] - 2026-11-24
 

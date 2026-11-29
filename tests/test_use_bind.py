@@ -140,3 +140,19 @@ def test_use_bind_refuses_a_lua_bind_before_the_dry_run_plan(fake_lua_binds, mon
     monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
     with pytest.raises(ValueError, match="Lua Hyprland config"):
         server.use_bind("super+g")
+
+
+def test_use_bind_refuses_a_hyprland_0_57_lua_bind_end_to_end(monkeypatch):
+    # through the real parser: binds() reads query("binds")
+    import json
+    from pathlib import Path
+
+    raw = json.loads(
+        (Path(__file__).parent / "fixtures" / "hyprctl-binds-0.57.1.json").read_text()
+    )
+    monkeypatch.setattr(hyprctl, "query", lambda what: raw if what == "binds" else {})
+    dispatched = []
+    monkeypatch.setattr(hyprctl, "dispatch", lambda *a: dispatched.append(a))
+    with pytest.raises(ValueError, match="Lua Hyprland config"):
+        server.use_bind("SUPER+Q")
+    assert dispatched == []

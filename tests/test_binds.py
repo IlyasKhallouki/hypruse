@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 import pytest
 
 from hypruse import hyprctl
@@ -145,3 +148,32 @@ def test_parse_binds_keeps_scroll_binds():
     assert hyprctl.parse_binds(scroll) == [
         {"combo": "SUPER+mouse_down", "action": "workspace", "arg": "e+1"}
     ]
+
+
+BINDS_0571 = json.loads(
+    (Path(__file__).parent / "fixtures" / "hyprctl-binds-0.57.1.json").read_text()
+)
+
+
+def test_parse_binds_marks_hyprland_0_57_lua_binds_unrunnable():
+    parsed = hyprctl.parse_binds(BINDS_0571)
+    assert parsed == [
+        {"combo": "SUPER+Q", "action": "lua",
+         "description": "[Window Management] close focused window"},
+        {"combo": "SUPER+SHIFT+F", "action": "lua",
+         "description": "[Window Management] toggle pin on focused window"},
+        {"combo": "SUPER+SHIFT+1", "action": "lua",
+         "description": "[Workspaces|Move window to workspace] move to workspace 1"},
+    ]
+    # the args are registry indexes into the compositor's Lua state
+    assert all("arg" not in b for b in parsed)
+
+
+@pytest.mark.parametrize(
+    "dispatcher",
+    ["exec", "workspace", "movetoworkspacesilent", "HL.Dispatcher", "function", "hl.dsp.focus"],
+)
+def test_parse_binds_keeps_legacy_dispatchers_runnable(dispatcher):
+    raw = [{"modmask": 64, "key": "T", "dispatcher": dispatcher, "arg": "kitty",
+            "submap": "", "mouse": False, "keycode": 0}]
+    assert hyprctl.parse_binds(raw) == [{"combo": "SUPER+T", "action": dispatcher, "arg": "kitty"}]
