@@ -1994,6 +1994,22 @@ def _launch_and_wait(
     return win
 
 
+# HYPRUSE_LAUNCH_A11Y=1: the apps `launch` starts get their toolkits'
+# accessibility switches. Chromium and Electron read ACCESSIBILITY_ENABLED,
+# Firefox GNOME_ACCESSIBILITY, Qt 6 QT_LINUX_ACCESSIBILITY_ALWAYS_ON.
+# Hyprland strips the `[workspace N silent]` rule and runs the rest through
+# /bin/sh -c, so an export in front reaches every process the command starts,
+# and touches nothing outside them. A process that is already running (a
+# single-instance app's) never sees it.
+_A11Y_ENV = "ACCESSIBILITY_ENABLED=1 GNOME_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1"
+
+
+def _with_a11y_env(command: str) -> str:
+    if os.environ.get("HYPRUSE_LAUNCH_A11Y", "").lower() not in ("1", "true", "yes", "on"):
+        return command
+    return f"export {_A11Y_ENV}; {command}"
+
+
 @journal.journaled("act")
 def launch(
     command: str, workspace: str = "", wait_s: float = 8.0, background: bool | None = None
@@ -2057,11 +2073,12 @@ def launch(
                    else "; pass background=false to open it on the human's workspace")
             )
     rule = f"[workspace {_workspace(workspace)} silent] " if workspace else ""
+    spawn = _with_a11y_env(command)
     if journal.dry_run():
-        return f"{_DRY} run {rule + command} and wait up to {wait_s:.0f}s for its window"
+        return f"{_DRY} run {rule + spawn} and wait up to {wait_s:.0f}s for its window"
     active_before = _active_address() if rule else None
     accept = _launched_window(workspace, command) if rule else None
-    win = _launch_and_wait(rule + command, wait_s, accept)
+    win = _launch_and_wait(rule + spawn, wait_s, accept)
     if win is None:
         return (
             f"launched, but no new window appeared within {wait_s:.0f}s, slow or "

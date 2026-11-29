@@ -127,7 +127,7 @@ The package wrapper appends grim, wtype, wl-clipboard, ImageMagick and systemd's
 ### On Omarchy
 
 - grim, wtype, ImageMagick and wl-clipboard ship with Omarchy, and mise installs `uv` the first time you run it, so `yay -S hypruse` and `hypruse init` are all it takes. `init` registers the installed `hypruse` rather than `uvx`, because an MCP client started outside your shell may not find mise's `uvx` shim.
-- Chromium, Omarchy's web apps and Obsidian build an accessibility tree only when asked. Without one, `click_ui`, `ui` and background mode fall back to screenshots in them. Add `--force-renderer-accessibility` on its own line to `~/.config/chrome-flags.conf` (Google Chrome, which new Omarchy 4 installs ship, and its web apps) or `~/.config/chromium-flags.conf` (Chromium and its web apps) and to `~/.config/obsidian/user-flags.conf` (Obsidian), then restart the app. `hypruse doctor` names any open window that still has no tree.
+- Chromium, Google Chrome (which new Omarchy 4 installs ship), Omarchy's web apps and Obsidian build an accessibility tree only when asked. Without one, `click_ui`, `ui` and background mode fall back to screenshots in them. Run `hypruse a11y on`, add `--force-renderer-accessibility` on its own line to `~/.config/chrome-flags.conf` (Google Chrome and its web apps) or `~/.config/chromium-flags.conf` (Chromium and its web apps) and to `~/.config/obsidian/user-flags.conf` (Obsidian), then restart the app. [Accessibility switches](#accessibility-switches) explains both. `hypruse doctor` names any open window that still has no tree.
 - Omarchy's agent launcher (`Super + Shift + Ctrl + A`, or `omarchy agent prompt`) starts agents in their no-approval modes, which removes the approval prompt the [Security model](#security-model) leans on. Start with `HYPRUSE_BACKGROUND=1`, which keeps hypruse's input on the agent's own workspaces, or `HYPRUSE_READONLY=1`, which lets it only look:
 
   ```sh
@@ -148,7 +148,7 @@ The package wrapper appends grim, wtype, wl-clipboard, ImageMagick and systemd's
 | `[FAIL] events` or `[FAIL] pointer` | The process found Hyprland but cannot reach its sockets or its Wayland display, which again means it is not running inside your session. |
 | `[FAIL] screenshot` | Run `grim /tmp/hypruse-test.png` by hand. What it prints is the cause. |
 | `[FAIL] accessibility bus unreachable` | Install `at-spi2-core` and log in again. Without it `ui`, `marks`, `click_ui` and background mode cannot work. |
-| `[ok] accessibility ... none from <app>` | That app has no accessibility tree yet. Add `--force-renderer-accessibility` to the flags file the line names and restart the app (see [On Omarchy](#on-omarchy)). |
+| `[ok] accessibility ... none from <app>` | That app has no accessibility tree yet. Do what the line says (the flags file it names, and `hypruse a11y on` when it says the switch is off), then restart the app. See [Accessibility switches](#accessibility-switches). |
 | `[ok] window shots grim has no -T` | Window screenshots crop the screen until you have grim 1.5+ on Hyprland 0.54+. Everything else works. |
 | `[ok] chromium ... has no --force-renderer-accessibility` | In that browser, `click_ui` and `ui` see no controls. Add the line to the file it names and restart the browser. |
 | `[ok] agent windows misc:focus_on_activate is on` | Nothing to do for windows hypruse opens: it turns `focus_on_activate` off on each one it puts on an agent workspace. A window you move there yourself keeps your setting. |
@@ -158,6 +158,19 @@ Problems `doctor` cannot see:
 - If the MCP server exits as soon as it starts on Arch, CachyOS or Omarchy, you are on hypruse 0.13.0 or older, which does not start with `python-mcp` 2. Arch has shipped mcp 2 since 2026-10-27. Upgrade to 0.13.1 or later.
 - If the client says `uvx: command not found`, it does not see your shell's `PATH`. Register the installed binary instead: `claude mcp add -s user hypruse -- "$(command -v hypruse)"`, or run `hypruse init` again.
 - If Claude Desktop shows no screenshots, set `HYPRUSE_SCREENSHOT_MODE=image` in its config, as below.
+
+### Accessibility switches
+
+Chromium, Chrome, Brave and Electron apps, Firefox and Qt 6 apps build an accessibility tree only when something asks for one, and without it `ui`, `click_ui` and background mode fall back to screenshots in them. hypruse can ask in two ways. Both are off until you turn them on.
+
+| | What it does | Reaches | Undo |
+|---|---|---|---|
+| `hypruse a11y on` | Turns on the session's accessibility switch (`org.a11y.Status.IsEnabled`), the one a screen reader turns on | Every app in your session: Qt 6 apps and Firefox at once, Chromium and Electron apps when they next start | `hypruse a11y off` |
+| `HYPRUSE_LAUNCH_A11Y=1` in the server's env | `launch` starts apps with `ACCESSIBILITY_ENABLED=1`, `GNOME_ACCESSIBILITY=1` and `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1` | Only the processes the agent's `launch` starts; an app that was already running, such as a browser that opens the new window from its running process, does not see them | Remove the variable |
+
+Chromium loads its accessibility bridge only when one of these is on, whatever its flags say, so `--force-renderer-accessibility` alone leaves Chrome without a tree. With the switch on, the flag still decides whether a page's content is in the tree, so keep it in your flags file.
+
+`hypruse a11y` with no argument prints the switch's state. With at-spi2-core 2.61 or later the switch stays on until you log out, and a screen reader that quits can turn it off sooner. Older versions store it in gsettings and keep it on across logins. `off` clears that stored copy as well, so do not run it while you rely on a screen reader. While the switch is on, any program in your session can read what those apps show, as a screen reader can, and Chromium spends memory and CPU keeping the tree, which is why neither is on by default. `hypruse a11y on` and `off` are commands for you, not tools the agent gets, and they change nothing under `HYPRUSE_READONLY` or `HYPRUSE_DRYRUN`.
 
 ### Claude Desktop (Linux beta)
 
@@ -223,7 +236,7 @@ A press on a check box or slider that the app ignored reads `no change seen`. A 
 
 ### Limits
 
-- Only controls the accessibility tree exposes can be pressed in the background, and only with their primary action: a right or double click is refused there. Clicking an arbitrary point in a hidden window would need a compositor plugin or an input seat of its own, which this design avoids. Apps without a tree (terminals, canvas apps, Electron and Chrome without `--force-renderer-accessibility`) can still take keys.
+- Only controls the accessibility tree exposes can be pressed in the background, and only with their primary action: a right or double click is refused there. Clicking an arbitrary point in a hidden window would need a compositor plugin or an input seat of its own, which this design avoids. Apps without a tree (terminals, canvas apps, Chrome and Electron apps until you [switch their accessibility on](#accessibility-switches)) can still take keys.
 - The accessibility tree tells an app's windows apart by title or size. When neither tells the target from the app's other windows (a second window of a single-instance app with the same title and size, say), or the app's accessibility connection belongs to another process than its window, hypruse cannot be sure which window a control belongs to: `click_ui` refuses, `keyboard` sends keys, which Hyprland aims at the window itself, and `ui` says its controls may be another window's.
 - A hidden window's `ui` points are where its controls sit inside it, not on your screen, and the screen there shows your own windows. `ui` ends with a note saying so, because a `pointer` click at those points would land on whatever you are looking at.
 - A GTK 3 app brings its window forward when a field takes focus over the accessibility interface. With Hyprland's `misc:focus_on_activate` on, that would switch you to it, so focusing a GTK 3 field is refused then, except in a window `launch` opened on an agent workspace, where hypruse turns `focus_on_activate` off. A window rule that turns `focus_on_activate` on for a window counts too. Hyprland reports a rule that turns it off the same way as no rule, so such a rule does not lift the refusal.
@@ -301,7 +314,7 @@ The tools group into five capabilities, ordered most-reliable-and-cheapest first
 
 When an app exposes an accessibility tree (most GTK and Qt apps), you can target controls by name instead of by pixel. `ui` lists every control with its exact global coordinate, and reports the current value of the controls that carry one: the text in a field, a slider's percentage, a checkbox's state. `click_ui` resolves a name and clicks it in one call, through the real cursor (so the beacon and every safety guarantee still apply), or, in a window you are not in, through the control's own accessibility action without touching your cursor. `marks` draws numbered marks over a screenshot with a legend, for when you want to see the options first and then `click_ui(mark=N)`.
 
-**Use it well:** reach for `click_ui name="Save"` before estimating any pixel, since it is exact and spends no image. Read a form's state with `ui` (did the box actually tick?) instead of screenshotting it. An ambiguous name returns the candidates rather than guessing. When an app exposes no tree (terminals, canvas apps, Electron/Chrome without `--force-renderer-accessibility`) the tool says so, and you fall back to vision.
+**Use it well:** reach for `click_ui name="Save"` before estimating any pixel, since it is exact and spends no image. Read a form's state with `ui` (did the box actually tick?) instead of screenshotting it. An ambiguous name returns the candidates rather than guessing. When an app exposes no tree (terminals, canvas apps, Chrome and Electron apps until you [switch their accessibility on](#accessibility-switches)) the tool says so, and you fall back to vision.
 
 ### 3. Vision when it matters: the zoom loop
 

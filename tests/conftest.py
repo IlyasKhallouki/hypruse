@@ -148,3 +148,21 @@ def no_live_pointer(request, monkeypatch):
 
     monkeypatch.setattr(hinput, "VirtualPointer", no_display)
     monkeypatch.setattr(hinput, "VirtualKeyboard", no_display)
+
+
+@pytest.fixture(autouse=True)
+def session_switch_untouched(monkeypatch):
+    """The session accessibility switch reads as unknown and cannot be
+    written, and HYPRUSE_LAUNCH_A11Y is off, unless a test says otherwise.
+
+    Same rule: the switch belongs to the developer's own session, and
+    at-spi2-core copies it into their gsettings, so a test that wrote it
+    would change how every browser they start afterwards behaves.
+    """
+    monkeypatch.delenv("HYPRUSE_LAUNCH_A11Y", raising=False)
+
+    def no_write(on):
+        raise AssertionError("a unit test tried to write the session accessibility switch")
+
+    monkeypatch.setattr(a11y, "session_switch", lambda: None)
+    monkeypatch.setattr(a11y, "set_session_switch", no_write)

@@ -35,7 +35,7 @@ from hypruse import __version__
 
 OBSERVE = ("desktop", "screenshot", "zoom", "ui", "marks", "binds", "wait_for")
 ACT = ("pointer", "keyboard", "click_ui", "hypr", "launch", "use_bind", "sequence")
-OWNER = ("doctor", "init", "stop", "journal", "replay", "skill")
+OWNER = ("doctor", "init", "stop", "journal", "replay", "skill", "a11y")
 ALIASES = {"click-ui": "click_ui", "use-bind": "use_bind", "wait-for": "wait_for"}
 THEN = ("none", "desktop", "ui", "screenshot")
 HYPR_ACTIONS = (
@@ -260,6 +260,8 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--yes", action="store_true")
     v.add_argument("--skill", action="store_true", help="also install the agent skill")
     sub.add_parser("stop", help="emergency stop of a running server")
+    v = sub.add_parser("a11y", help="the session-wide accessibility switch")
+    v.add_argument("state", nargs="?", choices=("status", "on", "off"), default="status")
     sub.add_parser("serve", help="run the MCP stdio server (same as no arguments)")
     return p
 
@@ -750,6 +752,8 @@ def main(argv: list[str]) -> int:
             return cli.doctor()
         if verb == "init":
             return cli.init(assume_yes=ns.yes, install_skill=ns.skill)
+        if verb == "a11y":
+            return cli.a11y_cmd(ns.state)
         return cli.stop()
     try:
         kwargs, opts = normalize(verb, ns)

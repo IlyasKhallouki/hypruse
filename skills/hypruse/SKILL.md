@@ -191,15 +191,18 @@ one compact `{"ok":true,"tool":...,"result":...}` line.
 ## When the tree exposes nothing
 
 `ui` answers "exposes no accessibility tree" (exit 4) for terminals, canvas
-apps and Electron/Chrome started without `--force-renderer-accessibility`.
-Fall back to screenshot, zoom, pointer. For web pages prefer a browser tool
-if one is installed; hypruse is for the desktop around the browser.
+apps, and Chrome and Electron apps started before the user switched their
+accessibility on. Fall back to screenshot, zoom, pointer. For web pages
+prefer a browser tool if one is installed; hypruse is for the desktop around
+the browser.
 
 For Chromium, Chrome, their web apps and Obsidian, tell the user the fix
-rather than editing it yourself: add `--force-renderer-accessibility` on its
-own line to `~/.config/chromium-flags.conf` (or `chrome-flags.conf`,
-`brave-flags.conf`, `~/.config/obsidian/user-flags.conf`) and restart the
-app. `hypruse doctor` names the open windows that still have no tree.
+rather than applying it yourself. `hypruse a11y on` changes every app in
+their session, so it is their call to run. They also add
+`--force-renderer-accessibility` on its own line to
+`~/.config/chromium-flags.conf` (or `chrome-flags.conf`, `brave-flags.conf`,
+`~/.config/obsidian/user-flags.conf`), then restart the app. `hypruse doctor`
+names the open windows that still have no tree.
 
 ## References
 

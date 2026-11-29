@@ -53,6 +53,24 @@ All notable changes to this project are documented here. The format follows
 - `doctor` reports `misc:focus_on_activate` and how many windows on the
   agent's workspaces hypruse has set, and whether each installed
   Chromium-family browser's flags file turns its accessibility tree on.
+- `hypruse a11y on` and `hypruse a11y off` turn the session's accessibility
+  switch (`org.a11y.Status.IsEnabled`, the one a screen reader turns on) on
+  and off, and `hypruse a11y` prints it. Qt 6 apps and Firefox build an
+  accessibility tree as soon as it is on, and Chrome, Chromium, Brave and
+  Electron apps do when they next start. Chromium loads its accessibility
+  bridge only while this switch is on or `ACCESSIBILITY_ENABLED=1` is set,
+  whatever its flags say, which is why `--force-renderer-accessibility`
+  alone gave Chromium and Brave no tree in #13. The switch stays off unless
+  you turn it on, `off` undoes it, read-only mode refuses it, and `doctor`
+  names it when an open browser window has no tree and the switch is off.
+- `HYPRUSE_LAUNCH_A11Y=1` starts the apps `launch` opens with
+  `ACCESSIBILITY_ENABLED=1`, `GNOME_ACCESSIBILITY=1` and
+  `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`, which gives those apps a tree
+  without touching the session switch. Off by default. Thanks to @connorhet,
+  whose fork showed `launch` starting Chromium apps with
+  `ACCESSIBILITY_ENABLED=1`, and to @Ahmad-A0, whose
+  codex-computer-use-hyprland turns the session switch on the way a screen
+  reader does.
 
 ### Changed
 

@@ -11,6 +11,7 @@ the record an agent leaves behind:
     hypruse journal  read back what an agent did (HYPRUSE_JOURNAL)
     hypruse replay   re-issue a journal's actions, dry by default
     hypruse skill    install the Agent Skill that teaches the verbs
+    hypruse a11y     read or flip the session-wide accessibility switch
 
 The tools themselves are verbs too (`hypruse desktop`, `hypruse click_ui
 Save`), for agents that run shell commands instead of MCP: see verbs.py.
@@ -225,9 +226,14 @@ def _check_accessibility() -> tuple[bool, str]:
     if webapps and not any(f in files for f in (_FLAG_FILES["chromium"],
                                                 _FLAG_FILES["google-chrome"])):
         where += " (a web app reads its browser's flags file)"
+    advice = f"Add --force-renderer-accessibility to {where}"
+    if a11y.session_switch() is False:
+        # Chromium loads its AT-SPI bridge only with the switch (or
+        # ACCESSIBILITY_ENABLED=1) on, whatever its flags say: issue #13
+        advice += ", and run `hypruse a11y on` (the session accessibility switch is off)"
     return True, (
         f"{detail}; none from {', '.join(named)}, so click by name falls back to vision "
-        f"there. Add --force-renderer-accessibility to {where}, then restart the app"
+        f"there. {advice}, then restart the app"
     )
 
 
@@ -354,6 +360,61 @@ def doctor() -> int:
         print(f"\n{failures} check(s) failed. Fixes: {README_TROUBLESHOOTING}")
         return 1
     print("\nAll checks passed. hypruse is ready.")
+    return 0
+
+
+# --- a11y -------------------------------------------------------------------
+
+_A11Y_ON = (
+    "Qt 6 apps and Firefox build their trees now; restart Chromium, Chrome, Brave and "
+    "Electron apps, which read the switch once at startup. It stays on until you log out "
+    "(at-spi2-core 2.61 and later; older versions keep it until you turn it off), and a "
+    "screen reader that quits can turn it off sooner. Undo: hypruse a11y off"
+)
+_A11Y_OFF = "Apps that read it at startup keep their trees until they restart."
+
+
+def _onoff(value: bool | None) -> str:
+    return "unknown" if value is None else ("on" if value else "off")
+
+
+def a11y_cmd(state: str) -> int:
+    """`hypruse a11y [status|on|off]`: the session-wide accessibility switch
+    (org.a11y.Status.IsEnabled). It changes every app in the session, so it
+    is the owner's verb and never an MCP tool, and it is refused in read-only
+    mode and rehearsed in a dry run. The report is what the bus reads back
+    after the write, not what was asked for."""
+    from hypruse import a11y, journal
+
+    before = a11y.session_switch()
+    if state == "status":
+        if before is None:
+            print("session accessibility switch: unreadable (no org.a11y.Bus on the session "
+                  "bus; install at-spi2-core and log in again)")
+            return 1
+        print(f"session accessibility switch: {_onoff(before)}")
+        print(f"HYPRUSE_LAUNCH_A11Y: {'on' if _flag_on('HYPRUSE_LAUNCH_A11Y') else 'off'} "
+              "in this environment")
+        return 0
+    if _flag_on("HYPRUSE_READONLY"):
+        print("HYPRUSE_READONLY is set: refusing to change the session accessibility switch")
+        return 3  # the verbs' exit code for a refusal
+    if journal.dry_run():
+        print(f"DRY RUN, nothing was changed: would turn the session accessibility switch "
+              f"{state} (it is {_onoff(before)})")
+        return 0
+    want = state == "on"
+    try:
+        a11y.set_session_switch(want)
+    except a11y.A11yError as exc:
+        print(f"could not turn the session accessibility switch {state}: {exc}")
+        return 1
+    after = a11y.session_switch()
+    if after is not want:
+        print(f"asked for {state}, but the session accessibility switch reads {_onoff(after)}")
+        return 1
+    print(f"session accessibility switch: {state} (was {_onoff(before)})")
+    print(_A11Y_ON if want else _A11Y_OFF)
     return 0
 
 
@@ -987,6 +1048,8 @@ For the owner:
   replay         re-issue a journal's actions through the same guards;
                  prints the plan and stops unless --execute is given
   skill          path | install [--agent NAME] [--copy] | uninstall
+  a11y [on|off]  the session-wide accessibility switch Chromium, Electron,
+                 Firefox and Qt 6 read; bare, it prints its state
   serve          the MCP stdio server, explicitly
   --version
 """

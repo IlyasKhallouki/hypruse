@@ -155,6 +155,48 @@ def bus_address() -> str:
     return str(data[0])
 
 
+# The session-wide accessibility switch: org.a11y.Status.IsEnabled, which
+# at-spi2-core's bus launcher serves on the session bus. Chromium and
+# Electron read it once at startup and load their AT-SPI bridge only when it
+# (or ACCESSIBILITY_ENABLED=1) is on; Qt 6 and Firefox follow it live.
+# hypruse never writes it by itself: `hypruse a11y on|off` is the owner's.
+_SWITCH = ("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Status", "IsEnabled")
+# where at-spi2-core copies the switch on every write
+_SWITCH_COPY = ("org.gnome.desktop.interface", "toolkit-accessibility")
+
+
+def session_switch() -> bool | None:
+    """The switch's value, or None when the session bus cannot say."""
+    try:
+        out = _busctl("", "get-property", *_SWITCH)
+    except A11yError:
+        return None
+    value = out.get("data") if isinstance(out, dict) else None
+    return value if isinstance(value, bool) else None
+
+
+def set_session_switch(on: bool) -> None:
+    """Write the switch. Turning it off also clears the gsettings copy:
+    since at-spi2-core 2.61 the launcher turns the switch off by itself when
+    the last screen reader leaves but leaves the copy on, and a write of the
+    value the switch already holds does not reach the copy."""
+    if shutil.which("busctl") is None:
+        raise A11yError("busctl not found, install systemd for accessibility support")
+    value = "true" if on else "false"
+    _write("busctl set-property", ["busctl", "--user", "set-property", *_SWITCH, "b", value])
+    if not on and shutil.which("gsettings") is not None:
+        _write("gsettings set", ["gsettings", "set", *_SWITCH_COPY, "false"])
+
+
+def _write(what: str, argv: list[str]) -> None:
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired as exc:
+        raise A11yError(f"{what} timed out") from exc
+    if proc.returncode != 0:
+        raise A11yError(f"{what} failed: {proc.stderr.strip() or proc.stdout.strip()}")
+
+
 # busctl-style string arguments, typed for the wire
 _INT_TYPES = frozenset("ynqiuxth")
 

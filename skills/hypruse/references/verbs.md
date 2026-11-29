@@ -11,7 +11,7 @@ Bare `hypruse` (or `hypruse serve`) runs the MCP stdio server instead.
 - [Conventions](#conventions): output, `--json`, errors, exit codes, captures, stdin, shared flags, bounds
 - Observation (work in read-only mode): [desktop](#desktop), [screenshot](#screenshot), [zoom](#zoom), [ui](#ui), [marks](#marks), [binds](#binds), [wait_for](#wait_for)
 - Acting (exit 3 under HYPRUSE_READONLY): [pointer](#pointer), [keyboard](#keyboard), [click_ui](#click_ui), [hypr](#hypr), [launch](#launch), [use_bind](#use_bind), [sequence](#sequence), [clipboard](#clipboard)
-- Owner (the human's tools, not the agent's): [doctor](#doctor), [init](#init), [stop](#stop), [journal](#journal), [replay](#replay), [skill](#skill), [serve and --version](#serve-and---version)
+- Owner (the human's tools, not the agent's): [doctor](#doctor), [init](#init), [stop](#stop), [journal](#journal), [replay](#replay), [skill](#skill), [a11y](#a11y), [serve and --version](#serve-and---version)
 
 ## Conventions
 
@@ -767,6 +767,20 @@ hypruse stop
 Signals a running server to shut down gracefully, releasing any held pointer
 button and clearing the activity beacon. Prints `stopped hypruse (pid N)`.
 The owner's panic bind; the agent does not run it.
+
+## a11y
+
+```
+hypruse a11y [on|off]
+```
+
+The session-wide accessibility switch (`org.a11y.Status.IsEnabled`). Bare, it
+prints `session accessibility switch: on` or `off` and whether
+`HYPRUSE_LAUNCH_A11Y` is set; exit 1 when the switch cannot be read. `on` and
+`off` write it, read it back and print `session accessibility switch: on (was
+off)`; exit 1 when the bus refused or did not keep the value, 3 under
+HYPRUSE_READONLY. It changes every app in the user's session, so it is the
+owner's verb: tell the user to run it, and do not run `on` or `off` yourself.
 
 ## journal
 
