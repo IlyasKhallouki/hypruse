@@ -45,6 +45,12 @@ All notable changes to this project are documented here. The format follows
   and panels are now recognised, each checked in the shell's source; a
   Noctalia panel counts as a possible authentication prompt. Layers a shell
   keeps mapped all the time, such as Caelestia's drawers, never block typing.
+- Docs: the `claude mcp add` example with `-e` put the flag where Claude
+  Code reads the server name as a second variable; Omarchy's Chrome reads
+  `chrome-flags.conf`; a per-window `focus_on_activate` rule is detected;
+  Hyprland #6749 was fixed in 2024; Cua supports Hyprland 0.57 since
+  2026-11-18; Hyprland 0.57 accepts only a Lua config. The Nix flake now
+  ships `uv.lock`, which a test reads.
 
 ### Changed
 
