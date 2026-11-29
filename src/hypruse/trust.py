@@ -783,8 +783,8 @@ def guard_keyboard_layer(window_given: bool, allow_auth: bool) -> str:
     grabbers = [s for s in surfaces if s.get("kind") in hyprctl.KEYBOARD_GRABBING_KINDS]
     if not grabbers:
         return ""
-    # a lock screen outranks an authentication prompt, which outranks a
-    # launcher, when several are somehow mapped
+    # a lock screen outranks an authentication prompt, then a shell panel
+    # that may hold one, then a launcher, when several are somehow mapped
     grabber = next(
         (s for kind in ("lock", "auth", "panel") for s in grabbers if s["kind"] == kind),
         grabbers[0],

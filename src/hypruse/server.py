@@ -709,8 +709,8 @@ _OBSERVE_MODES: tuple[str, ...] = get_args(Then)
 
 
 def _check_then(then: str) -> None:
-    """Refuse an unknown `then` BEFORE the action. Checked only in _acted,
-    after delivery, a typo reported an error for a click that had happened."""
+    """Refuse an unknown `then` before the action runs; _acted checks it too,
+    but only after the input was delivered."""
     if then not in _OBSERVE_MODES:
         raise ValueError(
             f"unknown then {then!r}: {'|'.join(_OBSERVE_MODES)}; nothing was done"

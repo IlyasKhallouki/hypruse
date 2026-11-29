@@ -918,6 +918,19 @@ def test_polkit_layer_outranks_a_launcher_for_the_keyboard(monkeypatch, order):
         trust.guard_keyboard_layer(False, False)
 
 
+def test_pointer_refuses_to_click_under_a_noctalia_panel(monkeypatch):
+    # Noctalia draws its polkit prompt on its generic panel layer
+    raw = {"DP-1": {"levels": {"3": [
+        {"namespace": "noctalia-panel", "x": 0, "y": 0, "w": 1920, "h": 1080}
+    ]}}}
+    monkeypatch.delenv("HYPRUSE_CONFINE", raising=False)
+    monkeypatch.setattr(trust.hyprctl, "query", lambda cmd: raw)
+    _batch(monkeypatch, MON, [])
+    with pytest.raises(trust.TrustError, match="authentication prompt"):
+        trust.guard_pointer(500, 500)
+    trust.guard_pointer(500, 500, allow_auth=True)  # a human-intended entry passes
+
+
 def test_pointer_refuses_to_click_a_polkit_layer(monkeypatch):
     monkeypatch.delenv("HYPRUSE_CONFINE", raising=False)
     monkeypatch.setattr(trust.hyprctl, "query", lambda cmd: POLKIT_RAW)

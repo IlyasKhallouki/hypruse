@@ -93,4 +93,5 @@ def test_the_cli_offers_exactly_the_schema_values():
     assert set(verbs.THEN) == set(get_args(server.Then))
     assert set(verbs.WAIT_EVENTS) == set(get_args(server.WaitEvent))
     assert set(server._HYPR_PLANS) == set(get_args(server.HyprAction))
+    assert set(verbs.HYPR_ACTIONS) == set(get_args(server.HyprAction))
     assert set(server._WAIT_EVENTS) == set(get_args(server.WaitEvent))
