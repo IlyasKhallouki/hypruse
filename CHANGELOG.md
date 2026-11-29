@@ -27,6 +27,17 @@ All notable changes to this project are documented here. The format follows
   @Alelau18, whose fork showed hypruse's requests written straight to the
   socket, and to computer-use-linux, whose background typing sends 64 keys
   per request and counts the confirmed ones.
+- Each tool result now reaches the client once, as compact text. The MCP
+  SDK (mcp 1 and 2 alike) sent a dict as JSON indented by two spaces plus a
+  `structuredContent` copy, a list as one text block per item plus a copy,
+  and an image-mode screenshot's base64 twice. On the owner's desktop,
+  `desktop` went from 5,194 characters to 1,843, and `binds` from 126
+  blocks and a copy (26,034 characters) to one block of 12,290. The JSON is
+  the same apart from spacing, but `ui` and `binds` now arrive as one JSON
+  array instead of one object per block, and no tool declares an output
+  schema any more. Den's desktop filter and Thursday's parser both read the
+  new form. Thanks to @Alelau18, whose fork showed results sent once and
+  compact.
 
 ### Fixed
 

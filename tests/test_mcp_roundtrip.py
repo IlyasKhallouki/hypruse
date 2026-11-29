@@ -66,8 +66,10 @@ def call(tool: str, args: dict, mode: str, env: dict | None = None):
 def test_desktop_roundtrip():
     result = call("desktop", {}, "file")
     assert not wire(result, "isError")
-    text = next(c.text for c in result.content if isinstance(c, TextContent))
-    state = json.loads(text)
+    texts = [c.text for c in result.content if isinstance(c, TextContent)]
+    # one copy: one compact text block and no structuredContent beside it
+    assert len(texts) == 1 and wire(result, "structuredContent") is None
+    state = json.loads(texts[0])
     assert state["monitors"]
 
 
@@ -173,15 +175,16 @@ def test_ui_roundtrip_reads_a11y_tree():
                 break
         assert win, "yad did not launch"
         # the window maps before the app registers in the AT-SPI tree, so
-        # retry until ui returns elements (a list serializes to JSON objects;
-        # the not-yet-registered fallback is a single non-JSON string)
+        # retry until ui returns elements (one JSON array in one block; the
+        # not-yet-registered fallback is a single non-JSON string)
         elements = []
         for _ in range(20):
             result = call("ui", {"window": win["address"]}, "file")
             assert not wire(result, "isError"), result.content
             texts = [c.text for c in result.content if isinstance(c, TextContent)]
+            assert len(texts) == 1, texts
             try:
-                elements = [json.loads(t) for t in texts]
+                elements = [e for e in json.loads(texts[0]) if "role" in e]  # notes aside
             except json.JSONDecodeError:
                 elements = []  # fallback string, app not registered yet
             if elements:

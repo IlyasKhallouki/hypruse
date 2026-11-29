@@ -205,6 +205,14 @@ def use_plain_blocks() -> None:
     _plain_blocks = True
 
 
+def _dump(obj: Any) -> str:
+    """JSON as a tool result carries it: compact, with a title's or a label's
+    non-ASCII characters kept as they are (the SDK's own rendering of a dict
+    kept them too). One format for a tool's object result and for an
+    observation appended to an action."""
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False, default=str)
+
+
 def _text(text: str) -> Any:
     if _plain_blocks:
         return Block("text", text=text)
@@ -285,7 +293,7 @@ def _package(data: bytes, meta: dict[str, Any]) -> list[Any]:
         image_block = _image(data=base64.b64encode(data).decode(),
             mimeType=f"image/{meta['format']}",
         )
-        return [image_block, _text(json.dumps(meta))]
+        return [image_block, _text(_dump(meta))]
     d = _runtime_dir()
     path = d / f"shot-{int(time.time() * 1000)}.{meta['format']}"
     path.write_bytes(data)
@@ -294,7 +302,7 @@ def _package(data: bytes, meta: dict[str, Any]) -> list[Any]:
     return [
         _text(f"screenshot saved, read this file to view the screen: {path}"
         ),
-        _text(json.dumps(meta)),
+        _text(_dump(meta)),
     ]
 
 
@@ -691,7 +699,7 @@ def marks(window: str = "", name: str = "") -> list[Any] | str:
         if READONLY  # click_ui does not exist in read-only mode
         else "click_ui(mark=N) clicks a numbered mark"
     )
-    legend_text = _text(json.dumps({"legend": legend, "hint": hint}),
+    legend_text = _text(_dump({"legend": legend, "hint": hint}),
     )
     marked = _draw_marks(data, meta["format"], points)
     if marked is None:
@@ -740,7 +748,7 @@ def _acted(msg: str, then: str, window: str = "", fallback: bool = True) -> list
         return msg
     head = _text(msg)
     if then == "desktop":
-        return [head, _text(json.dumps(hyprctl.snapshot()))]
+        return [head, _text(_dump(hyprctl.snapshot()))]
     if then == "screenshot":
         try:
             return [head, *_deliver_capture(stable=True)]
@@ -767,7 +775,7 @@ def _acted(msg: str, then: str, window: str = "", fallback: bool = True) -> list
                 # the parent), which is what the agent actually wants to see.
                 with contextlib.suppress(Exception):
                     view = _ui_read()
-        payload = view if isinstance(view, str) else json.dumps(view)
+        payload = view if isinstance(view, str) else _dump(view)
         return [head, _text(payload)]
     raise ValueError(f"unknown then {then!r}: {'|'.join(_OBSERVE_MODES)}")
 
@@ -1144,7 +1152,7 @@ def click_ui(
                 _text(f"{name!r} is ambiguous ({len(pool)} candidates); call again "
                     "with index=N (0-based) or a more specific name:",
                 ),
-                _text(json.dumps(public)),
+                _text(_dump(public)),
             ]
         e = pool[0]
         x, y = e["x"], e["y"]
@@ -2565,14 +2573,32 @@ def _tool_error_class() -> type[Exception]:
     return ToolError
 
 
+def _compact(result: Any) -> Any:
+    """A tool's result as the client receives it. Left to the SDK (mcp 1 and
+    2 alike), a dict went out as JSON indented by 2, a list of dicts as one
+    indented text block per item (`binds` as 126 blocks), and an empty list
+    as no content at all. An object, or a list of objects, goes out as one
+    compact JSON text instead, `[]` included; a dict among content blocks as
+    compact text in its place. Text and blocks pass unchanged."""
+    if isinstance(result, dict):
+        return _dump(result)
+    if isinstance(result, list):
+        if all(isinstance(item, dict) for item in result):
+            return _dump(result)
+        return [_dump(item) if isinstance(item, dict) else item for item in result]
+    return result
+
+
 def _one_at_a_time(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Every registered tool goes through this: one call at a time, a
+    refusal as the SDK's ToolError, and the result as one compact copy."""
     tool_error = _tool_error_class()
 
     @functools.wraps(fn)  # the SDK reads the signature and docstring through this
     def call(*args: Any, **kwargs: Any) -> Any:
         with _TOOL_LOCK:
             try:
-                return fn(*args, **kwargs)
+                return _compact(fn(*args, **kwargs))
             except tool_error:
                 raise
             except Exception as exc:
@@ -2608,7 +2634,14 @@ def build_app() -> Any:
     Observation tools are annotated read-only and closed-world (they read
     the local desktop and change nothing); acting tools are annotated
     destructive, since a click or a keypress can do anything the user
-    could."""
+    could.
+
+    structured_output=False: the SDK otherwise derives an output schema
+    from each return annotation and sends every result a second time as
+    structuredContent, an image-mode screenshot's base64 included. The
+    annotations (`list[Any] | str`) describe nothing a client can use, and
+    the integrators that read results (Den, Thursday) fall back to the text
+    when the copy is absent."""
     from mcp.types import ToolAnnotations
 
     app_ = _server(instructions=_instructions)
@@ -2616,7 +2649,7 @@ def build_app() -> Any:
         name = observe_tool.__name__
         app_.tool(annotations=ToolAnnotations(
             title=_TITLES[name], readOnlyHint=True, openWorldHint=False
-        ))(_one_at_a_time(observe_tool))
+        ), structured_output=False)(_one_at_a_time(observe_tool))
     if not READONLY:
         acting = [pointer, keyboard, click_ui, hypr, launch, use_bind, sequence]
         if CLIPBOARD:
@@ -2625,7 +2658,7 @@ def build_app() -> Any:
             name = acting_tool.__name__
             app_.tool(annotations=ToolAnnotations(
                 title=_TITLES[name], readOnlyHint=False, destructiveHint=True
-            ))(_one_at_a_time(acting_tool))
+            ), structured_output=False)(_one_at_a_time(acting_tool))
     return app_
 
 
