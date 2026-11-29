@@ -528,8 +528,9 @@ def send_shortcut(mods: str, key: str, address: str) -> None:
     """Send one key, with modifiers, to a window without focusing it.
     Hyprland moves keyboard focus to the window, sends the key and restores
     focus inside one event-loop step (Actions::pass), so the human's own
-    keys cannot interleave. Refuse an XWayland target before calling this:
-    between two XWayland windows Hyprland delivers to the focused one."""
+    keys cannot interleave. Only send to an XWayland window that is itself
+    focused: between two XWayland windows Hyprland delivers to the focused
+    one."""
     dispatch("sendshortcut", f"{mods}, {key}, address:{address}")
 
 
@@ -587,8 +588,8 @@ def _key_answers(prov: str, chunk: list[tuple[str, str]], address: str) -> list[
 
 def send_shortcuts(chords: list[tuple[str, str]], address: str) -> None:
     """Send keys, each (mods, key), to a window without focusing it: the
-    batched send_shortcut, with its rules (refuse an XWayland target
-    first). Raises KeysUnconfirmed, saying how many keys arrived, as soon as
+    batched send_shortcut, with its rules (an XWayland target only while it
+    is focused). Raises KeysUnconfirmed, saying how many keys arrived, as soon as
     Hyprland's answers stop being "ok", and sends nothing after that."""
     journal.refuse_if_dry("dispatch sendshortcut")
     prov, retried, done = provider(), False, 0

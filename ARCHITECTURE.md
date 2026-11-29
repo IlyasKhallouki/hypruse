@@ -144,7 +144,11 @@ running inside the compositor.
 - **Keyboard** via `wtype`: it uploads its own XKB keymap through
   `zwp_virtual_keyboard_v1`, which is why unicode and non-US layouts work.
   We shell out instead of reimplementing keymap upload; that wheel is
-  round already.
+  round already. XWayland apps ignore that keymap and read keycodes on the
+  seat's real layout, so a focused XWayland window instead gets keys mapped
+  with `keymap.py` and sent with `sendshortcut`, with the background path's
+  layout limits. A lock screen or launcher holding the keyboard still gets
+  wtype's keys.
 
 A click's press and release always happen inside one tool call. A drag
 holds a button across ~200 ms of cursor moves, so the SIGTERM path (what

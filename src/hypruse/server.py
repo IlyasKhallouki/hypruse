@@ -24,7 +24,7 @@ import time
 import traceback
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Any, Literal, NoReturn, get_args
 
 from hypruse import __version__, a11y, events, hyprctl, journal, keymap, safety, session, trust
 from hypruse import background as bg
@@ -1081,8 +1081,9 @@ def keyboard(
     has no key for is refused on that path). Keys sent that way, and key
     combos, go to the control the app itself has focused, which is not the
     field text went into through accessibility: focus a field first with
-    click_ui. Without `window`, keys go to
-    the focused window. `background` true or false forces one way. This
+    click_ui. On the human's screen an XWayland window gets its keys
+    through sendshortcut too, with the same layout limits. Without
+    `window`, keys go to the focused window. `background` true or false forces one way. This
     drives shortcuts the focused application handles
     (ctrl+t, ctrl+l). It does NOT trigger Hyprland's own keybinds
     (super+...): those go through `use_bind`, and workspace/window actions
@@ -1108,6 +1109,7 @@ def keyboard(
         # must not have made; it is also what a dry run has to raise
         hinput.parse_combo(keys)
     addr_str = _addr(window) if window else ""  # validate the address format first
+    target_client = None
     if window:
         target_client = _resolve_window(window)
         if bg.decide(target_client["address"] == _active_address(), background):
@@ -1142,21 +1144,55 @@ def keyboard(
                 # dispatch: a refused call must not move the human's focus
                 trust.guard_password_field(target, allow_auth)
     into = f" into {window}" if window else ""
+    # wtype types through a keymap of its own, where each new character
+    # takes the next keycode, and an XWayland app reads those keycodes on
+    # the seat's real layout instead: "Hello" arrived as "1223". An
+    # XWayland window gets every key mapped on the real layout and sent
+    # with sendshortcut, all mapped before the first is sent, so a
+    # character the layout lacks refuses without half-typing. Not while a
+    # lock screen or launcher holds the keyboard (`note`): it reads wtype's
+    # keymap, and sendshortcut would aim past it at the window.
+    keyed = target if trust.guards_window_input() else (target_client or _active_client())
+    chords = None  # a bare modifier tap stays with wtype
+    if (not note and keyed is not None and keyed.get("xwayland")
+            and (action == "type" or hinput.parse_combo(keys)[1] is not None)):
+        layout = hyprctl.active_layout()
+        name = keyed.get("class") or keyed["address"]
+        why = f"{name} is an XWayland window, which reads keys on that layout"
+        chords = _layout_chords(action, text, keys, keymap.for_layout(*layout), layout,
+                                _cannot, why)
+        _refuse_other_layout(_cannot)
+    how = " with sendshortcut (an XWayland window)" if chords is not None else ""
     # focusing the target is itself a visible change to the seat, so the
     # dry run stops short of it, not just short of the keystrokes
     if journal.dry_run():
         plan = f"type {len(text)} characters" if action == "type" else f"press {keys}"
-        return _acted(f"{_DRY} {plan}{into}{note}", then)
+        return _acted(f"{_DRY} {plan}{into}{how}{note}", then)
     if window:
         hyprctl.dispatch("focuswindow", addr_str)
         time.sleep(0.05)  # let keyboard focus settle before typing into it
-    if action == "type":
+    if chords is not None:
+        # sendshortcut finds its window by address, so make sure that is
+        # still the focused one: between two XWayland windows Hyprland
+        # delivers to the focused one, which no guard above looked at
+        if _active_address() != keyed["address"]:
+            after = " after focusing it" if window else ""
+            raise trust.TrustError(f"{keyed['address']} does not have keyboard focus{after}, "
+                                   "so no key was sent")
+        _send_chords(chords, keyed["address"])
+    elif action == "type":
         hinput.type_text(text)
-        trust.remember_seat()
-        return _acted(f"typed {len(text)} characters{into}{note}", then)
-    hinput.key_combo(keys)
+    else:
+        hinput.key_combo(keys)
     trust.remember_seat()
-    return _acted(f"pressed {keys}{into}{note}", then)
+    if action == "type":
+        return _acted(f"typed {len(text)} characters{into}{how}{note}", then)
+    return _acted(f"pressed {keys}{into}{how}{note}", then)
+
+
+def _cannot(what: str) -> NoReturn:
+    """A foreground refusal of keys that cannot arrive as themselves."""
+    raise ValueError(what)
 
 
 @journal.journaled("act")
@@ -1337,6 +1373,68 @@ def click_ui(
 _HYPR_MODS = {"ctrl": "CTRL", "shift": "SHIFT", "alt": "ALT", "logo": "SUPER", "altgr": "MOD5"}
 
 
+def _layout_chords(
+    action: str, text: str, keys: str, kmap: keymap.Keymap, layout: tuple[str, str, str],
+    refuse: Callable[[str], NoReturn], why: str = "",
+) -> list[tuple[str, str]]:
+    """Every sendshortcut chord for `text` or the `keys` combo, mapped on
+    `layout`, all of them before any is sent: a character the layout has no
+    key for refuses (`why` says why keys are the way in) without half-typing."""
+    if action == "type":
+        chords = []
+        for i, ch in enumerate(text, start=1):
+            chord = kmap.chord(ch)
+            if chord is None:  # by position: typed text never goes into a result
+                because = f", and {why}" if why else ""
+                refuse(f"character {i} of the text has no key on the {layout[0]} "
+                       f"keyboard layout{because}")
+            chords.append(chord)
+        return chords
+    mods, key = hinput.parse_combo(keys)
+    if key is None:
+        refuse("a bare modifier tap cannot be sent to one window")
+    names = [_HYPR_MODS.get(m, m.upper()) for m in mods]
+    if len(key) == 1:  # a character key: its base key on this layout
+        chord = kmap.chord(key)
+        if chord is None:
+            refuse(f"{key!r} has no key on the {layout[0]} keyboard layout")
+    else:  # a keysym name: a shifted one ("plus") goes through its character
+        chord = kmap.chord_for_key(key)
+    if chord is not None:
+        names += chord[0].split()
+        key = chord[1]
+    return [(" ".join(dict.fromkeys(names)), key)]
+
+
+def _refuse_other_layout(refuse: Callable[[str], NoReturn]) -> None:
+    """sendshortcut finds a key on the layout in use but the app reads it on
+    the first one, so on any other layout other characters would arrive."""
+    group, groups = hyprctl.layout_group()
+    if group != 0:
+        refuse(
+            f"the keyboard is on layout {group + 1} of {groups}, and Hyprland's sendshortcut "
+            "finds a key on the layout in use but the app reads it on the first one, so "
+            "other characters would arrive; switch to the first layout"
+        )
+
+
+def _send_chords(chords: list[tuple[str, str]], addr: str) -> None:
+    """Send the chords to `addr` with sendshortcut, saying how many landed
+    when Hyprland stops confirming them."""
+    try:
+        hyprctl.send_shortcuts(chords, addr)
+    except hyprctl.KeysUnconfirmed as exc:  # say how much landed, so a retry does not repeat it
+        # (never Hyprland's own message: it names the key, a typed character)
+        if exc.unsure:
+            raise hyprctl.HyprctlError(
+                f"sent {exc.confirmed} of {len(chords)} keys to {addr}; Hyprland did not "
+                f"confirm the next {exc.unsure}, so some of them may have arrived too. Read "
+                "the window with ui before sending the rest") from None
+        raise hyprctl.HyprctlError(
+            f"sent {exc.confirmed} of {len(chords)} keys to {addr}, then Hyprland refused a "
+            "key (the window may have closed)") from None
+
+
 def _keyboard_in_background(
     client: dict[str, Any], action: str, text: str, keys: str, then: str, allow_auth: bool
 ) -> list[Any] | str:
@@ -1410,35 +1508,10 @@ def _keyboard_in_background(
             why = f"{cls} does not say which of its {len(fields)} text fields has its focus"
         else:
             why = f"{cls} has no accessibility text field to put it in"
-        chords = []
-        for i, ch in enumerate(text, start=1):
-            chord = kmap.chord(ch)
-            if chord is None:  # by position: typed text never goes into a result
-                bg.refuse(f"character {i} of the text has no key on the {layout[0]} "
-                          f"keyboard layout, and {why}")
-            chords.append(chord)
     else:
-        mods, key = hinput.parse_combo(keys)
-        if key is None:
-            bg.refuse("a bare modifier tap cannot be sent to one window")
-        names = [_HYPR_MODS.get(m, m.upper()) for m in mods]
-        if len(key) == 1:  # a character key: its base key on this layout
-            chord = kmap.chord(key)
-            if chord is None:
-                bg.refuse(f"{key!r} has no key on the {layout[0]} keyboard layout")
-        else:  # a keysym name: a shifted one ("plus") goes through its character
-            chord = kmap.chord_for_key(key)
-        if chord is not None:
-            names += chord[0].split()
-            key = chord[1]
-        chords = [(" ".join(dict.fromkeys(names)), key)]
-    group, groups = hyprctl.layout_group()
-    if group != 0:
-        bg.refuse(
-            f"the keyboard is on layout {group + 1} of {groups}, and Hyprland's sendshortcut "
-            "finds a key on the layout in use but the app reads it on the first one, so "
-            "other characters would arrive; switch to the first layout"
-        )
+        why = ""
+    chords = _layout_chords(action, text, keys, kmap, layout, bg.refuse, why)
+    _refuse_other_layout(bg.refuse)
     if client.get("xwayland"):
         bg.refuse(f"{cls} is an XWayland window, and Hyprland sends background keys between "
                   "two XWayland windows to the focused one instead")
@@ -1446,18 +1519,7 @@ def _keyboard_in_background(
     if journal.dry_run():
         return _acted(f"{_DRY} send {what} to {addr} with sendshortcut", then, window=addr)
     seat = _seat_now()
-    try:
-        hyprctl.send_shortcuts(chords, addr)
-    except hyprctl.KeysUnconfirmed as exc:  # say how much landed, so a retry does not repeat it
-        # (never Hyprland's own message: it names the key, a typed character)
-        if exc.unsure:
-            raise hyprctl.HyprctlError(
-                f"sent {exc.confirmed} of {len(chords)} keys to {addr}; Hyprland did not "
-                f"confirm the next {exc.unsure}, so some of them may have arrived too. Read "
-                "the window with ui before sending the rest") from None
-        raise hyprctl.HyprctlError(
-            f"sent {exc.confirmed} of {len(chords)} keys to {addr}, then Hyprland refused a "
-            "key (the window may have closed)") from None
+    _send_chords(chords, addr)
     untouched, warning = _seat_report(seat)
     paren = " (the human's focus untouched)" if untouched else ""
     # keys land on whatever control the app has focused, which in a hidden
