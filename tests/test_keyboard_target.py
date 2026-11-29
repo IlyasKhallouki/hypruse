@@ -233,3 +233,96 @@ def test_keyboard_confinement_wiring_refuses_out_of_scope_active_window(monkeypa
     with pytest.raises(srv.trust.TrustError, match="confinement scope"):
         srv.keyboard("type", text="secret")  # active firefox is out of scope
     assert typed == []
+
+
+@pytest.fixture
+def xwayland(stub, monkeypatch):
+    """The target is an XWayland window, focused: wtype's own keymap would
+    reach it as other characters, so keys go through sendshortcut."""
+    stub["shortcuts"] = []
+    monkeypatch.setattr(srv, "_resolve_window",
+                        lambda w="": {"address": "0xabc", "class": "Bambu", "xwayland": True})
+    monkeypatch.setattr(srv, "_active_client",
+                        lambda: {"address": "0xabc", "class": "Bambu", "xwayland": True})
+    monkeypatch.setattr(srv.hyprctl, "active_layout", lambda: ("us", "", ""))
+    monkeypatch.setattr(srv.hyprctl, "layout_group", lambda: (0, 1))
+    monkeypatch.setattr(srv.hyprctl, "send_shortcut",
+                        lambda mods, key, addr: stub["shortcuts"].append((mods, key, addr)))
+    return stub
+
+
+def test_text_for_an_xwayland_window_is_mapped_on_the_layout(xwayland):
+    out = srv.keyboard("type", text="Hi 1!", window="0xabc")
+    assert xwayland["dispatch"] == [("focuswindow", "address:0xabc")]
+    assert xwayland["typed"] == []  # never wtype
+    assert xwayland["shortcuts"] == [
+        ("SHIFT", "h", "0xabc"), ("", "i", "0xabc"), ("", "space", "0xabc"),
+        ("", "1", "0xabc"), ("SHIFT", "1", "0xabc")]
+    assert out == "typed 5 characters into 0xabc with sendshortcut (an XWayland window)"
+
+
+def test_a_combo_for_an_xwayland_window_goes_through_sendshortcut(xwayland):
+    out = srv.keyboard("key", keys="ctrl+a", window="0xabc")
+    assert xwayland["keys"] == []
+    assert xwayland["shortcuts"] == [("CTRL", "a", "0xabc")]
+    assert out == "pressed ctrl+a into 0xabc with sendshortcut (an XWayland window)"
+
+
+def test_the_focused_xwayland_window_without_window_arg(xwayland):
+    srv.keyboard("key", keys="enter")
+    assert xwayland["dispatch"] == []  # nothing to focus
+    assert xwayland["shortcuts"] == [("", "Return", "0xabc")]
+
+
+def test_the_focused_xwayland_window_with_the_guards_off(xwayland, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_AUTH_GUARD", "0")
+    srv.keyboard("type", text="hi")
+    assert xwayland["typed"] == [] and xwayland["shortcuts"] == [
+        ("", "h", "0xabc"), ("", "i", "0xabc")]
+
+
+def test_a_bare_modifier_for_an_xwayland_window_still_uses_wtype(xwayland):
+    srv.keyboard("key", keys="shift", window="0xabc")
+    assert xwayland["keys"] == ["shift"] and xwayland["shortcuts"] == []
+
+
+def test_xwayland_text_the_layout_lacks_refuses_before_focusing(xwayland):
+    with pytest.raises(ValueError, match="character 3 .* XWayland"):
+        srv.keyboard("type", text="ok\u4e0a", window="0xabc")
+    assert xwayland["dispatch"] == [] and xwayland["shortcuts"] == []
+
+
+def test_xwayland_on_a_second_layout_refuses_before_focusing(xwayland, monkeypatch):
+    monkeypatch.setattr(srv.hyprctl, "layout_group", lambda: (1, 2))
+    with pytest.raises(ValueError, match="layout 2 of 2"):
+        srv.keyboard("type", text="hi", window="0xabc")
+    assert xwayland["dispatch"] == [] and xwayland["shortcuts"] == []
+
+
+def test_xwayland_dry_run_names_sendshortcut(xwayland, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    out = srv.keyboard("type", text="hi", window="0xabc")
+    assert "with sendshortcut" in str(out)
+    assert xwayland["dispatch"] == [] and xwayland["shortcuts"] == []
+
+
+def test_a_launcher_over_an_xwayland_window_still_gets_wtype(xwayland, monkeypatch):
+    # the launcher holds the keyboard and reads wtype's keymap; sendshortcut
+    # would aim the text past it at the XWayland window behind
+    _with_layers(monkeypatch, LAUNCHER_LAYERS)
+    out = srv.keyboard("type", text="firefox")
+    assert xwayland["typed"] == ["firefox"] and xwayland["shortcuts"] == []
+    assert "sendshortcut" not in out and "rofi" in out
+
+
+def test_a_lock_screen_over_an_xwayland_window_still_gets_wtype(xwayland, monkeypatch):
+    _with_layers(monkeypatch, LOCK_LAYERS)
+    srv.keyboard("type", text="hunter2", allow_auth=True)
+    assert xwayland["typed"] == ["hunter2"] and xwayland["shortcuts"] == []
+
+
+def test_xwayland_keys_are_not_sent_when_focus_did_not_arrive(xwayland, monkeypatch):
+    monkeypatch.setattr(srv, "_active_address", lambda: "0xother")
+    with pytest.raises(srv.trust.TrustError, match="no key was sent"):
+        srv.keyboard("type", text="hi", window="0xabc")
+    assert xwayland["shortcuts"] == [] and xwayland["typed"] == []

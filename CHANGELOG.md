@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `keyboard` types the right characters into XWayland apps (Bambu Studio,
+  or a GTK app run with `GDK_BACKEND=x11`). wtype uploads a keymap
+  where each new character takes the next keycode, and an XWayland app
+  reads those keycodes on the real layout, so "Hello World, 123!" arrived
+  as "12234536278490-=" and ctrl+a as ctrl+Escape, while the result
+  reported success. Keys for a focused XWayland window are now mapped on
+  the first keyboard layout and sent with sendshortcut, like the background
+  path. Text the layout cannot type, and any key while the keyboard is on
+  another layout, is refused before the window is focused.
+
 ## [0.15.3] - 2026-11-29
 
 ### Fixed
