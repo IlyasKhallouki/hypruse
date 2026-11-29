@@ -10,7 +10,7 @@ import asyncio
 
 import pytest
 
-from hypruse import a11y, hyprctl, server, trust
+from hypruse import a11y, hyprctl, journal, server, trust
 
 
 def _tool_error():
@@ -66,6 +66,7 @@ def test_a_crash_keeps_its_message_and_logs_the_traceback(capsys):
     with pytest.raises(_tool_error()) as caught:
         server._one_at_a_time(tool)()
     assert "missing" in str(caught.value)
+    assert "KeyError" in str(caught.value)
     assert "Traceback" in capsys.readouterr().err
 
 
@@ -76,6 +77,37 @@ def test_an_anticipated_refusal_logs_no_traceback(capsys):
     with pytest.raises(_tool_error()):
         server._one_at_a_time(tool)()
     assert "Traceback" not in capsys.readouterr().err
+
+
+def test_a_dry_run_barrier_is_a_bug_and_logs_its_traceback(capsys):
+    # DryRunError is a RuntimeError, but its own message calls it a hypruse
+    # bug: the model reads the message as is, and the server log gets the trace
+    def tool():
+        raise journal.DryRunError("x")
+
+    with pytest.raises(_tool_error()) as caught:
+        server._one_at_a_time(tool)()
+    assert str(caught.value) == "x"
+    assert "Traceback" in capsys.readouterr().err
+
+
+def test_a_broken_stderr_does_not_cost_the_reason(monkeypatch):
+    class BrokenStderr:
+        def write(self, text):
+            raise OSError("stderr is gone")
+
+        def flush(self):
+            raise OSError("stderr is gone")
+
+    monkeypatch.setattr(server.sys, "stderr", BrokenStderr())
+
+    def tool():
+        return {}["missing"]
+
+    with pytest.raises(_tool_error()) as caught:
+        server._one_at_a_time(tool)()
+    assert "KeyError" in str(caught.value)
+    assert "missing" in str(caught.value)
 
 
 def test_a_successful_call_is_untouched():

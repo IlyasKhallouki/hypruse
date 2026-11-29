@@ -2545,9 +2545,18 @@ def _one_at_a_time(fn: Callable[..., Any]) -> Callable[..., Any]:
             except tool_error:
                 raise
             except Exception as exc:
-                if not isinstance(exc, _ANTICIPATED):
-                    traceback.print_exc(file=sys.stderr)
-                raise tool_error(str(exc) or type(exc).__name__) from exc
+                # DryRunError is a RuntimeError, but its own message calls it
+                # a hypruse bug, so it is logged like one; the model still
+                # reads its message as is.
+                bug = not isinstance(exc, _ANTICIPATED)
+                if bug or isinstance(exc, journal.DryRunError):
+                    # a broken stderr must not cost the model the reason
+                    with contextlib.suppress(Exception):
+                        traceback.print_exc(file=sys.stderr)
+                reason = str(exc)
+                if bug:
+                    reason = f"{type(exc).__name__}: {reason}" if reason else type(exc).__name__
+                raise tool_error(reason or type(exc).__name__) from exc
 
     return call
 

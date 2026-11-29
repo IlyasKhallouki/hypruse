@@ -75,9 +75,11 @@ def test_desktop_roundtrip():
 def test_a_refusal_arrives_with_its_reason():
     # A combo nobody binds: use_bind refuses after reading the bind list,
     # before any dispatch. Dry run too, so nothing could be delivered even
-    # if the refusal regressed.
+    # if the refusal regressed. Confinement and the background guarantee are
+    # cleared (empty means unset) because use_bind refuses on either one
+    # before it looks at the bind, whatever the owner's shell exports.
     result = call("use_bind", {"combo": "SUPER+CTRL+ALT+SHIFT+F24"}, "file",
-                  env={"HYPRUSE_DRYRUN": "1"})
+                  env={"HYPRUSE_DRYRUN": "1", "HYPRUSE_CONFINE": "", "HYPRUSE_BACKGROUND": ""})
     assert wire(result, "isError")
     text = " ".join(c.text for c in result.content if isinstance(c, TextContent))
     assert "no keybind" in text, text
