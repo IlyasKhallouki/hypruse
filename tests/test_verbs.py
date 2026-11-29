@@ -733,3 +733,15 @@ def test_the_launch_warning_is_printed():
     out = verbs.render("launch", {"address": "0x1", "class": "foot", "title": "~",
                                   "workspace": 99, "note": "n", "warning": "careful"})
     assert out.splitlines()[-1] == "warning careful"
+
+
+def test_desktop_renders_the_window_facts_it_gained(stub, capsys):
+    win = {"address": "0x3", "workspace": 7, "class": "mpv", "title": "a",
+           "at": [0, 0], "size": [10, 10], "floating": False, "pid": 3,
+           "monitor": "eDP-1", "stable_id": "18000002", "maximized": True,
+           "pinned": True, "xwayland": True, "visible": False,
+           "grouped": ["0x3", "0x4"], "tags": ["work"]}
+    stub("desktop", {**SNAP, "windows": [win], "layers": []})
+    assert verbs.main(["desktop"]) == 0
+    assert ('win 0x3 ws 7 mpv "a" at 0,0 10x10 maximized pinned xwayland not-drawn '
+            "group 0x3,0x4 tags work on eDP-1 id 18000002\n") in capsys.readouterr().out

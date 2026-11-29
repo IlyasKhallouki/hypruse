@@ -566,3 +566,63 @@ def test_layout_group_is_the_first_of_one_when_unknown(monkeypatch):
 
     monkeypatch.setattr(hyprctl, "query", boom)
     assert hyprctl.layout_group() == (0, 1)
+
+
+# One client as Hyprland 0.57.1 reports it (`hyprctl -j clients` on the
+# owner's desktop), trimmed to the fields _window reads and their neighbours,
+# and two monitors carrying the `id` a client's `monitor` refers to.
+CLIENT_0571 = {
+    "address": "0x55d0c2a1b2c0", "mapped": True, "hidden": False, "visible": True,
+    "acceptsInput": True, "at": [10, 45], "size": [940, 1025],
+    "workspace": {"id": 2, "name": "2"}, "floating": False, "monitor": 1,
+    "class": "kitty", "title": "~", "pid": 4242, "xwayland": False, "pinned": False,
+    "fullscreen": 0, "fullscreenClient": 0, "grouped": [], "tags": [],
+    "stableId": "18000002",
+}
+MONITORS_0571 = [
+    {"id": 0, "name": "eDP-1", "x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0,
+     "activeWorkspace": {"id": 1, "name": "1"}},
+    {"id": 1, "name": "DP-3", "x": 1920, "y": 0, "width": 2560, "height": 1440,
+     "scale": 1.25, "activeWorkspace": {"id": 2, "name": "2"}},
+]
+
+
+def _win(**changes):
+    client = {**CLIENT_0571, **changes}
+    return hyprctl.snapshot_from(MONITORS_0571, [], [client], None, None)["windows"][0]
+
+
+def test_an_ordinary_window_gains_only_its_monitor_and_stable_id():
+    assert _win() == {
+        "address": "0x55d0c2a1b2c0", "workspace": 2, "class": "kitty", "title": "~",
+        "at": [10, 45], "size": [940, 1025], "floating": False, "pid": 4242,
+        "monitor": "DP-3", "stable_id": "18000002",
+    }
+
+
+@pytest.mark.parametrize(
+    "mode,state",
+    [
+        (0, {}),
+        (1, {"maximized": True}),
+        (2, {"fullscreen": True}),
+        (False, {}),  # before Hyprland 0.42 the field was a bool
+        (True, {"fullscreen": True}),
+    ],
+)
+def test_maximized_is_reported_apart_from_fullscreen(mode, state):
+    win = _win(fullscreen=mode)
+    assert {k: win[k] for k in ("fullscreen", "maximized") if k in win} == state
+
+
+def test_group_tabs_pins_xwayland_tags_and_an_undrawn_window_are_reported():
+    tab = _win(grouped=["0x55d0c2a1b2c0", "0x55d0c2a1c000"], visible=False,
+               pinned=True, xwayland=True, tags=["work"])
+    assert tab["grouped"] == ["0x55d0c2a1b2c0", "0x55d0c2a1c000"]
+    assert tab["visible"] is False
+    assert tab["pinned"] is True and tab["xwayland"] is True
+    assert tab["tags"] == ["work"]
+
+
+def test_a_monitor_id_no_monitor_carries_is_left_out():
+    assert "monitor" not in _win(monitor=7)

@@ -246,7 +246,9 @@ def _prune_shots(d: Path, keep: int = 20) -> None:
 @journal.journaled("observe")
 def desktop() -> dict[str, Any]:
     """Semantic desktop snapshot: monitors, workspaces, windows (address,
-    class, title, `at` + `size` in global coords), active window, cursor,
+    class, title, `at` + `size` in global coords, monitor, `stable_id`, and
+    where they apply `fullscreen`, `maximized`, `pinned`, `grouped` tabs,
+    `visible: false` when not drawn, `xwayland`, `tags`), active window, cursor,
     and `layers`: launchers (wofi/rofi), bars, notification popups, and
     on-screen keyboards are NOT windows and appear only there, with a
     best-effort `kind` and global geometry you can screenshot by region or
@@ -1581,12 +1583,14 @@ def hypr(
     """Window/workspace ops over IPC (instant, no vision).
     action='workspace' (workspace: number/name/'special:name') |
     'focus_window' (target: address) | 'move_window' (target + workspace,
-    silent) | 'close_window' (target) | 'fullscreen' (target?) |
-    'toggle_floating' (target?). `then` ('desktop'|'screenshot'|'ui'|'none')
-    appends the result to this call. While the background guarantee is on
-    (HYPRUSE_BACKGROUND=1), workspace, focus_window and fullscreen are
-    refused because they change the human's view, and move_window moves
-    only to the agent's own workspaces."""
+    silent) | 'close_window' (target) | 'fullscreen' (target?; real
+    fullscreen, so a window desktop shows as `maximized` goes fullscreen
+    rather than back) | 'toggle_floating' (target?). `then`
+    ('desktop'|'screenshot'|'ui'|'none') appends the result to this call.
+    While the background guarantee is on (HYPRUSE_BACKGROUND=1),
+    workspace, focus_window and fullscreen are refused because they change
+    the human's view, and move_window moves only to the agent's own
+    workspaces."""
     _check_then(then)
     safety.touch(f"hypr:{action}")
     workspace = workspace.strip()
@@ -2451,7 +2455,9 @@ def sequence(
 # here (wait_for) reference no acting tool and keep their docstring.
 _READONLY_DOCS = {
     "desktop": """Semantic desktop snapshot: monitors, workspaces, windows (address,
-    class, title, `at` + `size` in global coords), active window, cursor,
+    class, title, `at` + `size` in global coords, monitor, `stable_id`, and
+    where they apply `fullscreen`, `maximized`, `pinned`, `grouped` tabs,
+    `visible: false` when not drawn, `xwayland`, `tags`), active window, cursor,
     and `layers`: launchers (wofi/rofi), bars, notification popups, and
     on-screen keyboards are NOT windows and appear only there, with a
     best-effort `kind` and global geometry you can screenshot by region. A

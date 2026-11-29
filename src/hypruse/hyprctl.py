@@ -674,8 +674,25 @@ def monitor_at(monitors: list[dict[str, Any]], x: float, y: float) -> dict[str, 
     return next((m for m in monitors if contains(logical_rect(m), x, y)), None)
 
 
-def _window(c: dict[str, Any]) -> dict[str, Any]:
-    """Trim a hyprctl client to what a model needs to reason and act."""
+def _fullscreen_state(mode: Any) -> str | None:
+    """What a client's `fullscreen` field says: "fullscreen", "maximized",
+    or None. Hyprland reports an int since 0.42 (0 none, 1 maximized,
+    2 fullscreen) and a bool before. The two states are reported apart
+    because `hypr fullscreen` toggles real fullscreen: a maximized window
+    read as fullscreen and "undone" that way went fullscreen instead."""
+    if isinstance(mode, bool):
+        return "fullscreen" if mode else None
+    if not isinstance(mode, int):
+        return None
+    if mode >= 2:
+        return "fullscreen"
+    return "maximized" if mode == 1 else None
+
+
+def _window(c: dict[str, Any], monitor_names: dict[Any, str] | None = None) -> dict[str, Any]:
+    """Trim a hyprctl client to what a model needs to reason and act. The
+    flags appear only where they apply, so an ordinary window costs its
+    monitor and stable id and nothing more."""
     win: dict[str, Any] = {
         "address": c["address"],
         "workspace": workspace_ref(c.get("workspace")),
@@ -686,11 +703,31 @@ def _window(c: dict[str, Any]) -> dict[str, Any]:
         "floating": c.get("floating", False),
         "pid": c.get("pid"),
     }
-    # int enum since Hyprland 0.42 (0 none / 1 maximized / 2 fullscreen), bool before
-    if c.get("fullscreen"):
-        win["fullscreen"] = True
+    monitor = (monitor_names or {}).get(c.get("monitor"))
+    if monitor is not None:
+        win["monitor"] = monitor
+    if c.get("stableId"):
+        # Hyprland's id for this window for the whole session; an address is
+        # a heap pointer that a later window can reuse (#11)
+        win["stable_id"] = str(c["stableId"])
+    state = _fullscreen_state(c.get("fullscreen"))
+    if state is not None:
+        win[state] = True
     if c.get("hidden"):
         win["hidden"] = True
+    # not drawn where it sits: an inactive tab of a group (Hyprland 0.56+;
+    # older releases set `hidden`), or a window behind a fullscreen one. A
+    # window on a workspace no monitor shows still reads visible, so this
+    # never means "off screen"; the workspace's `visible` says that.
+    if c.get("visible") is False:
+        win["visible"] = False
+    for flag in ("pinned", "xwayland"):
+        if c.get(flag):
+            win[flag] = True
+    if c.get("grouped"):
+        win["grouped"] = list(c["grouped"])  # every tab of its group, itself included
+    if c.get("tags"):
+        win["tags"] = list(c["tags"])
     return win
 
 
@@ -896,6 +933,7 @@ def snapshot_from(
 ) -> dict[str, Any]:
     """Pure assembly of the desktop state, separated from IPC for testability."""
     visible = visible_workspaces(monitors)
+    monitor_names = {m["id"]: m["name"] for m in monitors if "id" in m}
     snap = {
         "monitors": [_monitor(m) for m in monitors],
         "workspaces": [
@@ -908,7 +946,7 @@ def snapshot_from(
             }
             for w in sorted(workspaces, key=_workspace_order)
         ],
-        "windows": [_window(c) for c in clients if c.get("mapped", True)],
+        "windows": [_window(c, monitor_names) for c in clients if c.get("mapped", True)],
         "active_window": (active_window or {}).get("address"),
         "cursor": list(cursor) if cursor else None,
     }

@@ -100,9 +100,9 @@ Output, one line per fact:
 monitor eDP-1 at 0,0 1920x1080 scale 1.0 ws 7 focused
 ws 3 "3" on eDP-1 windows 1
 ws 7 "7" on eDP-1 windows 3 visible
-win 0x55a447938f40 ws 7 kitty "~" at 964,7 949x1066
-win 0x55a4479a1200 ws 7 firefox "Inbox" at 7,7 950x1066 floating
-win 0x55a44c0a9100 ws 3 btop "btop" at 7,7 1906x1066
+win 0x55a447938f40 ws 7 kitty "~" at 964,7 949x1066 on eDP-1 id 18000002
+win 0x55a4479a1200 ws 7 firefox "Inbox" at 7,7 950x1066 floating on eDP-1 id 18000005
+win 0x55a44c0a9100 ws 3 btop "btop" at 7,7 1906x1066 maximized on eDP-1 id 18000007
 active 0x55a447938f40
 cursor 642,516
 layer top wofi at 660,300 600x400 kind launcher
@@ -112,7 +112,13 @@ Exit codes: 0, 1.
 
 Notes: `at` and the size are global logical pixels, the same space every
 click uses. Window addresses are heap pointers: they die with the window and
-can be reused, so re-read `desktop` rather than trusting an old one. A
+can be reused, so re-read `desktop` rather than trusting an old one; `id` is
+Hyprland's stable id for the window, which no later window reuses. After the
+size come only the facts that apply: `floating`, `fullscreen`, `maximized`
+(not fullscreen: `hypr fullscreen` on it goes fullscreen), `hidden`,
+`pinned`, `xwayland`, `not-drawn` (an inactive tab, a window behind a
+fullscreen one), `group` with every tab's address, `tags`, then the monitor
+after `on`. A
 `layer` line means the compositor tracks the surface, not that it is visible.
 Under HYPRUSE_STRICT this read re-arms the seat guard, so it is the first
 step after a "seat moved" refusal.

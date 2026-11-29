@@ -665,9 +665,19 @@ def _render_desktop(snap: dict[str, Any]) -> str:
         at, size = c.get("at") or [None, None], c.get("size") or [None, None]
         line = (f"win {c.get('address')} ws {_ws(c.get('workspace'))} {_safe(c.get('class', ''))} "
                 f"{_q(c.get('title', ''))} at {at[0]},{at[1]} {size[0]}x{size[1]}")
-        for flag in ("floating", "fullscreen", "hidden"):
+        for flag in ("floating", "fullscreen", "maximized", "hidden", "pinned", "xwayland"):
             if c.get(flag):
                 line += f" {flag}"
+        if c.get("visible") is False:
+            line += " not-drawn"
+        if c.get("grouped"):
+            line += f" group {','.join(_safe(a) for a in c['grouped'])}"
+        if c.get("tags"):
+            line += f" tags {','.join(_safe(t) for t in c['tags'])}"
+        if c.get("monitor"):
+            line += f" on {_safe(c['monitor'])}"
+        if c.get("stable_id"):
+            line += f" id {_safe(c['stable_id'])}"
         lines.append(line)
     lines.append(f"active {snap.get('active_window')}")
     cur = snap.get("cursor")

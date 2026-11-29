@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `desktop` reports more of what Hyprland knows about each window: its
+  `monitor` by name and its `stable_id`, which no later window reuses the
+  way one can reuse an address, and, only where they apply, `pinned`,
+  `xwayland`, `tags`, `grouped` (every tab in its group) and
+  `visible: false` for a window Hyprland does not draw where it sits.
+  Every other field is unchanged, and `hypruse desktop` prints the new
+  ones too. Thanks to @Alelau18, whose fork showed `stableId` as the
+  identity that survives a reused address.
+
 ### Changed
 
 - A drag's reply no longer says "drag ok", because hypruse cannot see
@@ -52,6 +63,10 @@ All notable changes to this project are documented here. The format follows
   and holds 50 ms at the drop point before it releases. Thanks to @nyrda,
   whose hyprmasq benchmark found the failure and whose input tool showed
   the pacing.
+- `desktop` showed a maximized window as `fullscreen: true`, and `hypr
+  fullscreen` toggles real fullscreen, so an agent undoing what it read
+  made the window fullscreen. A maximized window now reads
+  `maximized: true`.
 
 ## [0.15.3] - 2026-11-29
 
