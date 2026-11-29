@@ -326,6 +326,14 @@ delivered to that layer and the line says so:
 click ok; cursor now at (700, 400); NOTE: the launcher layer 'wofi' covers this point, so the input went to it, not to any window beneath
 ```
 
+A drag reports what it sent, not what the app did with it, because hypruse
+cannot see a drop land. Check the result with `--then screenshot` or
+`--then ui`:
+
+```
+drag sent, not verified: left pressed at (600, 350), moved to (900, 350) and released; cursor now at (900, 350); hypruse cannot see whether the app took the drop, so check it with then='screenshot' or 'ui'
+```
+
 Exit codes: 0, 1, 2, 3.
 
 Notes: the last resort, after `click_ui` has nothing to offer and `zoom` has

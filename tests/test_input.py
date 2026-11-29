@@ -1,3 +1,6 @@
+import math
+from itertools import pairwise
+
 import pytest
 
 from hypruse import input as hinput
@@ -86,8 +89,8 @@ def test_drag_tracks_and_clears_held_button(monkeypatch):
 
     assert vp.events == [("left", PRESSED), ("left", RELEASED)]
     assert hinput._held_button is None
-    assert len(seen) == 13  # the initial placement move + 12 path moves
-    assert seen[1:] == ["left"] * 12  # tracked through the whole hold
+    assert len(seen) == 1 + hinput.DRAG_MIN_STEPS  # the placement move + the path
+    assert seen[1:] == ["left"] * hinput.DRAG_MIN_STEPS  # tracked through the whole hold
 
 
 def test_concurrent_drags_never_interleave(monkeypatch):
@@ -122,3 +125,138 @@ def test_release_held_releases_mid_drag_state(monkeypatch):
     assert hinput._held_button is None
     hinput.release_held()  # idempotent: nothing held, nothing sent
     assert vp.events == [("left", RELEASED)]
+
+
+# --- drag pacing ---------------------------------------------------------------
+
+EPS = 1e-9  # float sums of the step interval are not exact
+
+
+class Clock:
+    """time.monotonic and time.sleep for a drag, without real waiting: the
+    clock advances only when the drag sleeps or a move costs time. Every
+    sleep records the held button, which is what a SIGTERM landing in that
+    wait would see."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []  # (started at, held button)
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        assert seconds >= 0
+        self.sleeps.append((self.now, hinput._held_button))
+        self.now += seconds
+
+
+def _timed_drag(monkeypatch, x1, y1, x2, y2, move_cost=0.0):
+    """Run a real drag on fakes; return its events as (kind, time, point)."""
+    from hypruse.wire import PRESSED
+
+    clock = Clock()
+    events = []
+
+    class TimedVP(FakeVP):
+        def button(self, button, state):
+            super().button(button, state)
+            events.append(("press" if state == PRESSED else "release", clock.now, None))
+
+    def move(x, y):
+        events.append(("move", clock.now, (x, y)))
+        clock.now += move_cost
+
+    monkeypatch.setattr(hinput, "_vp", TimedVP())
+    monkeypatch.setattr(hinput, "move", move)
+    monkeypatch.setattr(hinput.time, "sleep", clock.sleep)
+    monkeypatch.setattr(hinput.time, "monotonic", clock.monotonic)
+    hinput.drag(x1, y1, x2, y2)
+    return events, clock
+
+
+def _between_press_and_release(events):
+    kinds = [kind for kind, _, _ in events]
+    return events[kinds.index("press") + 1 : kinds.index("release")]
+
+
+def test_drag_holds_after_the_press_and_before_the_release(monkeypatch):
+    # Firefox's HTML5 drag and drop needs time after the press to start its
+    # drag, and time after the last move for the drop target to accept it:
+    # Hyprland cancels a drop that no offer has accepted at the release
+    events, _ = _timed_drag(monkeypatch, 100, 100, 400, 100)
+    assert events[0] == ("move", 0.0, (100, 100))  # placed before the press
+    press = next(e for e in events if e[0] == "press")
+    release = next(e for e in events if e[0] == "release")
+    path = _between_press_and_release(events)
+    assert {kind for kind, _, _ in path} == {"move"}
+    assert path[0][1] - press[1] >= hinput.DRAG_HOLD_S - EPS
+    assert release[1] - path[-1][1] >= hinput.DRAG_HOLD_S - EPS
+    assert path[-1][2] == (400, 100)
+
+
+def test_drag_steps_are_spaced_and_last_at_least_200_ms(monkeypatch):
+    events, _ = _timed_drag(monkeypatch, 0, 0, 30, 0)  # short: the minimum step count
+    times = [t for _, t, _ in _between_press_and_release(events)]
+    assert len(times) == hinput.DRAG_MIN_STEPS
+    assert min(b - a for a, b in pairwise(times)) >= hinput.DRAG_STEP_S - EPS
+    assert times[-1] - times[0] >= 0.2 - EPS
+
+
+def test_a_slow_compositor_call_is_not_padded_with_a_step_wait(monkeypatch):
+    # every step is a compositor call: when the call alone outlasts the step
+    # interval the drag adds no wait on top, so a long drag stays short
+    events, _ = _timed_drag(monkeypatch, 0, 0, 30, 0, move_cost=0.03)
+    times = [t for _, t, _ in _between_press_and_release(events)]
+    assert max(b - a for a, b in pairwise(times)) == pytest.approx(0.03)
+
+
+def test_every_wait_inside_a_drag_sees_the_held_button(monkeypatch):
+    # the kill switch can land in the hold before the release too, and
+    # release_held only releases a button it can see
+    events, clock = _timed_drag(monkeypatch, 0, 0, 100, 0)
+    press = next(t for kind, t, _ in events if kind == "press")
+    release = next(t for kind, t, _ in events if kind == "release")
+    held = [button for t, button in clock.sleeps if press <= t < release]
+    assert len(held) >= hinput.DRAG_MIN_STEPS  # both holds and the step waits
+    assert set(held) == {"left"}
+    assert hinput._held_button is None
+
+
+@pytest.mark.parametrize(
+    "to,steps",
+    [
+        ((0, 0), 21),  # pressed and held in place still takes the minimum
+        ((30, 0), 21),  # short: 21 steps of under 10 px
+        ((300, 400), 50),  # 500 px: 10 px steps
+        ((3000, 0), 100),  # long: capped, so the steps grow instead of the time
+    ],
+)
+def test_drag_path(to, steps):
+    path = hinput.drag_path(0, 0, *to)
+    assert len(path) == steps
+    assert path[-1] == to  # exactly the target, not a float near it
+    points = [(0, 0), *path]
+    longest = max(math.dist(a, b) for a, b in pairwise(points))
+    allowed = max(hinput.DRAG_STEP_PX, math.dist((0, 0), to) / hinput.DRAG_MAX_STEPS)
+    assert longest <= allowed + EPS
+
+
+def test_a_failed_move_mid_drag_still_releases_the_button(monkeypatch):
+    from hypruse.wire import PRESSED, RELEASED
+
+    vp = FakeVP()
+    calls = []
+
+    def move(x, y):
+        calls.append((x, y))
+        if len(calls) == 5:  # the placement, then the fourth path step
+            raise hinput.hyprctl.HyprctlError("the compositor went away")
+
+    monkeypatch.setattr(hinput, "_vp", vp)
+    monkeypatch.setattr(hinput, "move", move)
+    monkeypatch.setattr(hinput.time, "sleep", lambda s: None)
+    with pytest.raises(hinput.hyprctl.HyprctlError, match="went away"):
+        hinput.drag(0, 0, 300, 0)
+    assert vp.events == [("left", PRESSED), ("left", RELEASED)]
+    assert hinput._held_button is None

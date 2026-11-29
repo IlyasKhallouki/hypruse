@@ -868,7 +868,8 @@ def pointer(
 ) -> list[Any] | str:
     """Mouse in global coordinates. action='move' (x,y) | 'click' (optional
     x,y first; button left/right/middle; double=true) | 'drag' (x,y →
-    to_x,to_y holding button) | 'scroll' (scroll_dy notches, positive =
+    to_x,to_y holding button; the reply cannot tell whether the app took
+    the drop, so check it) | 'scroll' (scroll_dy notches, positive =
     content down; optional x,y first). `then` appends the result to this
     call so you skip a round-trip: 'desktop' a fresh snapshot, 'screenshot'
     a stable capture, 'ui' the focused window's elements with current
@@ -940,7 +941,19 @@ def pointer(
     if dry:
         return _acted(f"{_DRY} {plan}{note}", then)
     trust.remember_seat()
-    return _acted(f"{action} ok; cursor now at {hyprctl.cursor_pos()}{note}", then)
+    pos = hyprctl.cursor_pos()
+    if action == "drag":
+        # the press, the path and the release were sent, but only the app
+        # knows whether it took the drop: "drag ok" is what hyprmasq's
+        # benchmark recorded for 8 Firefox drags that moved nothing
+        return _acted(
+            f"drag sent, not verified: {button} pressed at {_at(x, y)}, moved to "
+            f"{_at(to_x, to_y)} and released; cursor now at {pos}; hypruse cannot see "
+            f"whether the app took the drop, so check it with then='screenshot' or "
+            f"'ui'{note}",
+            then,
+        )
+    return _acted(f"{action} ok; cursor now at {pos}{note}", then)
 
 
 @journal.journaled("act")

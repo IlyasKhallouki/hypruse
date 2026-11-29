@@ -185,6 +185,21 @@ def test_pointer_warns_under_a_focus_stealing_layer(monkeypatch, action, extra):
     assert "rofi" in out and "not to any window beneath" in out
 
 
+def test_pointer_drag_does_not_claim_the_drop(monkeypatch):
+    # hypruse sends the press, the path and the release, but only the app
+    # knows whether it took the drop: hyprmasq's benchmark saw "drag ok"
+    # from Firefox's drag board while no label had moved
+    _pointer_wired(monkeypatch, lambda x, y: None)
+    monkeypatch.setattr(srv.hyprctl, "cursor_pos", lambda: (700, 400))
+    out = srv.pointer("drag", x=600, y=350, to_x=700, to_y=400)
+    assert "drag ok" not in out
+    assert out.startswith(
+        "drag sent, not verified: left pressed at (600, 350), moved to (700, 400) "
+        "and released; cursor now at (700, 400); "
+    )
+    assert "check it with then='screenshot' or 'ui'" in out
+
+
 def test_pointer_click_is_silent_without_a_covering_layer(monkeypatch):
     _pointer_wired(monkeypatch, lambda x, y: None)
     assert srv.pointer("click", x=600, y=350) == "click ok; cursor now at (600, 350)"

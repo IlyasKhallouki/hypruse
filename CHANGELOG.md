@@ -6,6 +6,28 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- A drag's reply no longer says "drag ok", because hypruse cannot see
+  whether the app took the drop. It starts with `drag sent, not verified:`,
+  says what was pressed, moved and released, and asks the agent to check
+  the result with `then='screenshot'` or `'ui'`. Other pointer replies are
+  unchanged.
+
+### Fixed
+
+- `pointer` drags did not drop in Firefox's HTML5 drag and drop, and the
+  reply still said "drag ok". All 8 of hypruse's tool failures in
+  hyprmasq's benchmark came from this. A drag pressed, moved 12 times 15 ms
+  apart and released straight after its last move, which left Firefox
+  almost no time to start the drag or the drop target to accept it, and
+  Hyprland cancels a drop no target has accepted. A drag now holds 50 ms
+  after the press, moves in steps of at most 10 px at least 10 ms apart for
+  at least 200 ms (a longer drag takes longer steps, up to 100 of them),
+  and holds 50 ms at the drop point before it releases. Thanks to @nyrda,
+  whose hyprmasq benchmark found the failure and whose input tool showed
+  the pacing.
+
 ## [0.15.3] - 2026-11-29
 
 ### Fixed

@@ -14,6 +14,7 @@ with no uinput scancode guessing.
 from __future__ import annotations
 
 import contextlib
+import math
 import re
 import shutil
 import subprocess
@@ -179,8 +180,8 @@ def release_held() -> None:
 
     Registered on the SIGTERM path (safety.on_shutdown): a click's
     press/release pair never spans interpreter checkpoints where a signal
-    could land with the button down, but a drag holds it across ~200 ms of
-    cursor moves, and the kill switch must not end the process mid-hold."""
+    could land with the button down, but a drag holds it for 300 ms or more
+    (see DRAG_HOLD_S), and the kill switch must not end the process mid-hold."""
     global _held_button
     if _held_button and _vp is not None:
         with contextlib.suppress(Exception):
@@ -284,9 +285,38 @@ def click(
         _with_pointer(lambda p: p.click(button, double=double))
 
 
+# A drag is paced like a hand, because the app has work to do between the
+# events. After the press it has to start its drag (Firefox's HTML5 drag and
+# drop goes from the page to the browser to the compositor first), and after
+# the last move the drop target has to accept the offer, or Hyprland cancels
+# the drop at the release. Pressing, moving 12 times 15 ms apart and
+# releasing at once left time for neither: every drag on Firefox's HTML5
+# board in hyprmasq's benchmark failed. These numbers are hyprmasq's
+# (tools/hyprmasq-input.c), whose drags passed that board 6 of 6.
+DRAG_HOLD_S = 0.05  # after the press, and again after the last move
+DRAG_STEP_S = 0.01  # at least this long between the starts of two moves
+DRAG_STEP_PX = 10.0  # the longest step, up to DRAG_MAX_STEPS
+DRAG_MIN_STEPS = 21  # 20 intervals of DRAG_STEP_S: at least 200 ms of motion
+# Each step is a compositor call while the human's cursor is held, so a long
+# drag takes longer steps rather than more of them: 100 steps is about 1 s
+# when a call takes under DRAG_STEP_S.
+DRAG_MAX_STEPS = 100
+
+
+def drag_path(x1: float, y1: float, x2: float, y2: float) -> list[tuple[float, float]]:
+    """The points a drag moves through after its press, ending exactly at
+    (x2, y2): steps of at most DRAG_STEP_PX, at least DRAG_MIN_STEPS of them
+    and at most DRAG_MAX_STEPS."""
+    length = math.hypot(x2 - x1, y2 - y1)
+    steps = min(DRAG_MAX_STEPS, max(DRAG_MIN_STEPS, math.ceil(length / DRAG_STEP_PX)))
+    path = [(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps) for i in range(1, steps)]
+    return [*path, (x2, y2)]
+
+
 def drag(x1: float, y1: float, x2: float, y2: float, button: str = "left") -> None:
     journal.refuse_if_dry("drag")
     _check_button(button)
+    path = drag_path(x1, y1, x2, y2)
 
     def run(p: VirtualPointer) -> None:
         global _held_button
@@ -297,10 +327,16 @@ def drag(x1: float, y1: float, x2: float, y2: float, button: str = "left") -> No
         _held_button = button
         p.button(button, PRESSED)
         try:
-            steps = 12
-            for i in range(1, steps + 1):
-                move(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps)
-                time.sleep(0.015)
+            time.sleep(DRAG_HOLD_S)
+            last: float | None = None
+            for x, y in path:
+                if last is not None:
+                    # the interval counts from the previous move's start, so
+                    # a compositor call slower than a step gets no wait on top
+                    time.sleep(max(0.0, last + DRAG_STEP_S - time.monotonic()))
+                last = time.monotonic()
+                move(x, y)
+            time.sleep(DRAG_HOLD_S)
         finally:
             p.button(button, RELEASED)
             _held_button = None
