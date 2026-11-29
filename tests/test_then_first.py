@@ -75,8 +75,19 @@ def test_actions_are_enums_of_exactly_the_accepted_values(tool, prop, values):
 def test_the_sdk_rejects_a_bad_then_before_the_tool_body(nothing_may_run):
     app = server.build_app()
     args = {"action": "workspace", "workspace": "2", "then": "Desktop"}
-    with pytest.raises(server._tool_error_class()):
+    with pytest.raises(server._tool_error_class()) as caught:
         asyncio.run(app.call_tool("hypr", args))
+    assert "started acting" not in str(caught.value)
+    assert "Input should be" in str(caught.value)
+
+
+def test_the_sdk_rejects_a_bad_action_before_the_tool_body(nothing_may_run):
+    app = server.build_app()
+    args = {"action": "Workspace", "workspace": "2"}
+    with pytest.raises(server._tool_error_class()) as caught:
+        asyncio.run(app.call_tool("hypr", args))
+    assert "started acting" not in str(caught.value)
+    assert "Input should be" in str(caught.value)
 
 
 def test_the_cli_offers_exactly_the_schema_values():
