@@ -180,12 +180,15 @@ from `geometry`, never assume.
 ## ui
 
 ```
-hypruse ui [--window ADDR] [--name TEXT] [--all]
+hypruse ui [--window ADDR] [--name TEXT] [--all] [--offset N]
 ```
 
 Flags: `--window` (default: the focused window); `--name` keeps elements
 whose accessible name contains TEXT, case-insensitive; `--all` includes
-non-interactive roles (labels, panels) instead of only actionable ones.
+non-interactive roles (labels, panels) instead of only actionable ones;
+`--offset N` starts at element N. One call lists at most 60 elements, and a
+window with more ends the list with
+`note showing elements 0 to 59; more follow, call ui again with offset=60`.
 
 Output, one element per line, indices from 0:
 

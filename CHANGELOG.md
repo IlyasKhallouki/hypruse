@@ -67,6 +67,10 @@ All notable changes to this project are documented here. The format follows
   fullscreen` toggles real fullscreen, so an agent undoing what it read
   made the window fullscreen. A maximized window now reads
   `maximized: true`.
+- `ui` stopped at 60 elements without saying so, and a control further
+  down a large window looked absent. A full page now ends with a note that
+  gives the `offset` for the next 60, and `ui(offset=N)` (`hypruse ui
+  --offset N`) reads them.
 
 ## [0.15.3] - 2026-11-29
 

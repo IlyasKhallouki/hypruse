@@ -146,3 +146,70 @@ def test_resolve_window_errors(monkeypatch):
     )
     with pytest.raises(ValueError, match="not found"):
         srv._resolve_window("0xz")
+
+
+def _buttons(n):
+    # inside the 400x200 window at (100, 200), so none is dropped
+    return [{"role": "button", "name": f"B{i}", "extent": (10, 20, 8, 8), "clickable": True}
+            for i in range(n)]
+
+
+@pytest.fixture
+def tree(wired):
+    """A tree of `size` buttons; records the cap each read asked for."""
+    wired.setattr(srv.a11y, "app_for_pid", lambda *a: ("a", "/root"))
+    state = {"size": 200, "asked": []}
+
+    def find(*a, max_results, **k):
+        state["asked"].append(max_results)
+        return _buttons(min(state["size"], max_results)), False
+
+    wired.setattr(srv.a11y, "find_elements", find)
+    return state
+
+
+def test_ui_says_when_more_elements_follow_and_how_to_read_them(tree):
+    out = srv.ui(window="0xw")
+    # one element past the page is how it knows more follow
+    assert tree["asked"] == [srv.UI_PAGE + 1]
+    assert [e["name"] for e in out if "name" in e] == [f"B{i}" for i in range(srv.UI_PAGE)]
+    assert out[-1] == {"note": f"showing elements 0 to {srv.UI_PAGE - 1}; more follow, "
+                               f"call ui again with offset={srv.UI_PAGE}"}
+
+
+def test_ui_offset_reads_the_next_page(tree):
+    tree["size"] = 75
+    out = srv.ui(window="0xw", offset=srv.UI_PAGE)
+    assert tree["asked"] == [2 * srv.UI_PAGE + 1]
+    # the last page: every element after the first page, and no note
+    assert [e["name"] for e in out] == [f"B{i}" for i in range(srv.UI_PAGE, 75)]
+
+
+def test_ui_adds_no_note_when_the_tree_ends_on_the_page(tree):
+    tree["size"] = srv.UI_PAGE
+    out = srv.ui(window="0xw")
+    assert len(out) == srv.UI_PAGE and all("note" not in e for e in out)
+
+
+def test_ui_past_the_last_element_says_so(tree):
+    tree["size"] = 10
+    out = srv.ui(window="0xw", offset=srv.UI_PAGE)
+    assert out == f"no actionable elements in yad from offset {srv.UI_PAGE}"
+
+
+def test_ui_refuses_a_negative_offset(tree):
+    with pytest.raises(ValueError, match="offset"):
+        srv.ui(window="0xw", offset=-1)
+    assert tree["asked"] == []
+
+
+def test_the_ui_schema_and_the_cli_offer_offset():
+    import asyncio
+
+    from hypruse import verbs
+
+    tools = {t.name: t for t in asyncio.run(srv.build_app().list_tools())}
+    schema = tools["ui"].model_dump(by_alias=True)["inputSchema"]
+    assert schema["properties"]["offset"]["default"] == 0
+    ns = verbs.build_parser().parse_args(["ui", "--offset", "60"])
+    assert verbs.normalize("ui", ns)[0] == {"offset": 60}

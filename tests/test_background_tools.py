@@ -31,7 +31,7 @@ def wired_bg(monkeypatch):
         return dict(CLIENT, xwayland=s["xwayland"])
 
     monkeypatch.setattr(srv, "_resolve_window", resolve)
-    def ui_read(w="", name="", actionable=True, handles=False):
+    def ui_read(w="", name="", actionable=True, handles=False, offset=0):
         item = {"role": s["role"], "name": "Save" if s["role"] != "text" else "Name",
                 "x": 150, "y": 80, "clickable": True}
         if handles and s["frame_sure"]:  # like the real one: handles only when asked
@@ -639,9 +639,11 @@ def test_a_press_in_a_window_its_tree_cannot_tell_apart_is_refused(wired_bg):
 
 
 def test_ui_read_hands_out_controls_only_from_a_proven_frame(wired_bg, monkeypatch):
-    monkeypatch.setattr(srv.a11y, "find_elements", lambda bus, s_, p, name="", actionable=True: (
-        [{"role": "push button", "name": "Save", "extent": (10, 10, 20, 20),
-          "clickable": True, "svc": s_, "path": p + "/save"}], False))
+    def find(bus, s_, p, name="", actionable=True, max_results=60):
+        return ([{"role": "push button", "name": "Save", "extent": (10, 10, 20, 20),
+                  "clickable": True, "svc": s_, "path": p + "/save"}], False)
+
+    monkeypatch.setattr(srv.a11y, "find_elements", find)
     sure = REAL_UI_READ("0xa", handles=True)
     assert sure[0]["_svc"] == "app" and "_unsure" not in sure[0]
     wired_bg["frame_sure"] = False
@@ -948,9 +950,11 @@ def test_an_unproven_window_with_a_password_field_anywhere_refuses_typing(wired_
 
 
 def test_ui_of_an_unproven_window_says_its_controls_may_be_anothers(wired_bg, monkeypatch):
-    monkeypatch.setattr(srv.a11y, "find_elements", lambda bus, s_, p, name="", actionable=True: (
-        [{"role": "push button", "name": "Save", "extent": (10, 10, 20, 20),
-          "clickable": True, "svc": s_, "path": p + "/save"}], False))
+    def find(bus, s_, p, name="", actionable=True, max_results=60):
+        return ([{"role": "push button", "name": "Save", "extent": (10, 10, 20, 20),
+                  "clickable": True, "svc": s_, "path": p + "/save"}], False)
+
+    monkeypatch.setattr(srv.a11y, "find_elements", find)
     wired_bg["frame_sure"] = False
     assert "another window" in REAL_UI_READ("0xa")[-1]["note"]
     wired_bg["frame_sure"] = True

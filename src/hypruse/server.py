@@ -453,12 +453,21 @@ _UNSURE = ("its accessibility tree cannot tell which window is {addr} (another w
            "{cls} could match it, or its accessibility connection is another process's)")
 
 
+# How many elements one `ui` read returns. A window with more ends its page
+# with a note naming the `offset` of the next; before, the 60th element was
+# the last one shown, with nothing to say so.
+UI_PAGE = 60
+
+
 def _ui_read(
-    window: str = "", name: str = "", actionable: bool = True, handles: bool = False
+    window: str = "", name: str = "", actionable: bool = True, handles: bool = False,
+    offset: int = 0,
 ) -> list[Any] | str:
     """Shared body of the `ui` tool: a window's accessible elements with
     global click points and current values, or a fall-back-to-vision
-    message. Reused by `then='ui'` fusion and click-by-name resolution."""
+    message. Reused by `then='ui'` fusion and click-by-name resolution.
+    `offset` counts elements in walk order, before the window-rect filter
+    below, so the pages of one tree neither overlap nor skip."""
     client = _resolve_window(window)
     title = client.get("title", "")
     cls = client.get("class", "the window")
@@ -472,15 +481,19 @@ def _ui_read(
         # one must be of this window, not a same-titled one: prove the frame
         exact = _proven_frame(bus, client, app)
         frame = exact or frame
+        # one element past the page says whether another page follows
         elements, truncated = a11y.find_elements(
-            bus, frame[0], frame[1], name=name, actionable=actionable
+            bus, frame[0], frame[1], name=name, actionable=actionable,
+            max_results=offset + UI_PAGE + 1,
         )
     except a11y.A11yError as exc:
         return f"accessibility read failed: {exc}; use screenshot + zoom instead"
+    more = len(elements) > offset + UI_PAGE
+    page = elements[offset:offset + UI_PAGE]
     ax, ay = client["at"]
     aw, ah = client["size"]
     out = []
-    for e in elements:
+    for e in page:
         ex, ey, ew, eh = e["extent"]
         x, y = ax + ex + ew // 2, ay + ey + eh // 2
         # the window rect is authoritative: a point outside it belongs to a
@@ -507,20 +520,29 @@ def _ui_read(
     # a name filter reads the same elements, so it is no way past the cut
     cut = (f"it stopped after reading {a11y.WALK_BUDGET} elements of a large tree, so "
            f"{'a match' if name else 'more controls'} may lie beyond them")
+    nxt = f"call ui again with offset={offset + UI_PAGE}"
     if not out:
         what = f"matching {name!r}" if name else "actionable"
+        where = f" from offset {offset}" if offset else ""
         tail = f" ({cut})" if truncated else ""
-        return f"no {what} elements in {cls}{tail}"
+        if more:
+            tail += f"; more follow, {nxt}"
+        return f"no {what} elements in {cls}{where}{tail}"
     if exact is None and not handles:
         out.append({"note": "these controls may be another window's: "
                             + _UNSURE.format(addr=client["address"], cls=cls)})
     if truncated and not handles:
         out.append({"note": cut})
+    if more and not handles:
+        out.append({"note": f"showing elements {offset} to {offset + len(page) - 1}; "
+                            f"more follow, {nxt}"})
     return out
 
 
 @journal.journaled("observe")
-def ui(window: str = "", name: str = "", actionable: bool = True) -> list[Any] | str:
+def ui(
+    window: str = "", name: str = "", actionable: bool = True, offset: int = 0
+) -> list[Any] | str:
     """Read a window's accessibility tree (AT-SPI) and return its elements
     with GLOBAL click points, so you can target a control by NAME with no
     screenshot and no pixel guessing. `window` is an address from desktop
@@ -533,7 +555,9 @@ def ui(window: str = "", name: str = "", actionable: bool = True) -> list[Any] |
     Returns [{role, name, x, y, clickable}] where x,y is the click point:
     focus the window, then click it with `pointer` (the window must be
     visible to receive the click, and focusing can move it, so read again
-    after focusing), or do both in one call with `click_ui`.
+    after focusing), or do both in one call with `click_ui`. At most 60
+    elements per call: when more follow, a last note gives the `offset`
+    that reads the next 60.
     Controls that carry a CURRENT VALUE also
     report it: `value` (text typed into an entry, or a slider/spinner
     number), `percent` for a slider's position, `checked` for a box or
@@ -542,8 +566,10 @@ def ui(window: str = "", name: str = "", actionable: bool = True) -> list[Any] |
     rendered value matters. Not every app exposes a tree (terminals, and
     Electron/Chrome without --force-renderer-accessibility, expose little
     or nothing); when it does not, fall back to screenshot + zoom."""
+    if offset < 0:
+        raise ValueError(f"offset {offset}: it counts elements from 0")
     safety.touch("ui")
-    view = _with_hidden_note(window, _ui_read(window, name, actionable))
+    view = _with_hidden_note(window, _ui_read(window, name, actionable, offset=offset))
     trust.remember_seat()  # a fresh read re-arms the strict seat guard
     return view
 
@@ -2497,7 +2523,8 @@ _READONLY_DOCS = {
     menu items, ...); with a `name` that matches none of those, it keeps
     named elements in other roles that have an accessibility action (a web
     app's list row), with the action's name as `action`. Returns
-    [{role, name, x, y, clickable}]. Controls
+    [{role, name, x, y, clickable}], at most 60 per call: when more follow,
+    a last note gives the `offset` that reads the next 60. Controls
     that carry a CURRENT VALUE also report it: `value` (text typed into an
     entry, or a slider/spinner number), `percent` for a slider's position,
     `checked` for a box or toggle. Password fields never report contents,

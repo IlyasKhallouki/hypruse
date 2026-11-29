@@ -124,6 +124,8 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--name", default=_S, metavar="TEXT", help="filter by accessible name")
     v.add_argument("--all", action="store_true", default=_S,
                    help="include controls that are not actionable (labels, panels)")
+    v.add_argument("--offset", type=int, default=_S, metavar="N",
+                   help="start at element N: a 'more follow' note names the next one")
 
     v = verb("marks", "the window with its controls numbered, plus the legend")
     v.add_argument("--window", default=_S, metavar="ADDR")
