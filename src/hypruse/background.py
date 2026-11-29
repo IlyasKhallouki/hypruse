@@ -12,6 +12,7 @@ HYPRUSE_BACKGROUND=0: off, 0.12's behaviour unless a call passes background=true
 
 from __future__ import annotations
 
+import contextlib
 import os
 from collections.abc import Callable, Iterable
 from typing import Any, NoReturn
@@ -196,3 +197,53 @@ def next_workspace(
         if n < limit:
             return sel
     return min(usable, key=lambda u: u[1])[0]
+
+
+# --- agent-window hygiene ------------------------------------------------------
+
+# What a window on an agent workspace needs from Hyprland, set on that window
+# alone. focus_on_activate off: an app that asks for focus (Chromium focusing
+# a field, GTK 3 presenting its window) is marked urgent instead of pulling
+# the human to the agent's workspace, whatever misc:focus_on_activate says.
+# render_unfocused on: Hyprland keeps giving the hidden window frame timing.
+# Whether that keeps a hidden capture fresh depends on the toolkit, since
+# Hyprland still marks the window suspended; it is not measured.
+_CALM = (("focus_on_activate", "0"), ("render_unfocused", "1"))
+CALM_TAG = "hypruse-agent"
+_CALM_COST = {
+    "focus_on_activate": "an app there that asks for focus can still pull the human to it",
+    "render_unfocused": "it may stop drawing while hidden",
+}
+
+
+def calm(address: str) -> str:
+    """Set _CALM on a window hypruse opened on an agent workspace, then tag it
+    CALM_TAG. "" when every property took; otherwise a note for the launch
+    result naming what did not and what that costs.
+
+    The tag does two jobs. getprop answers a window's own focus_on_activate,
+    whose default is false, so a window nothing set reads the same as one
+    set off; the tag, added only after focus_on_activate took, is the record
+    that this one really is off. And Hyprland enrolls a window for frames
+    while hidden only when it re-reads the window's rules, which setting a
+    property does not make it do and changing a tag does."""
+    failed = []
+    for prop, value in _CALM:
+        try:
+            hyprctl.set_prop(address, prop, value)
+        except hyprctl.HyprctlError:
+            failed.append(prop)
+    if "focus_on_activate" not in failed:
+        with contextlib.suppress(hyprctl.HyprctlError):
+            hyprctl.dispatch("tagwindow", f"+{CALM_TAG}", f"address:{address}")
+    if not failed:
+        return ""
+    return (
+        f"Hyprland did not take {' or '.join(failed)} for this window (it needs Hyprland "
+        "0.53 or later), so " + " and ".join(_CALM_COST[p] for p in failed)
+    )
+
+
+def calmed(client: dict[str, Any]) -> bool:
+    """Whether hypruse turned focus_on_activate off on this window (see calm)."""
+    return any(str(t).rstrip("*") == CALM_TAG for t in client.get("tags") or ())

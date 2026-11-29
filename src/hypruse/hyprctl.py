@@ -374,6 +374,15 @@ def _lua_sendshortcut(arg: str) -> str:
     )
 
 
+def _lua_setprop(window: str, prop: str, value: str) -> str:
+    # Hyprland takes the value only as a string and parses it per property:
+    # "0" and "1" for the booleans
+    return (
+        f"hl.dsp.window.set_prop({{ prop = {lua_str(prop)}, value = {lua_str(value)}, "
+        f"window = {lua_str(window)} }})"
+    )
+
+
 _LUA_DISPATCH = {
     "exec": _lua_exec,
     "movecursor": _lua_movecursor,
@@ -385,6 +394,7 @@ _LUA_DISPATCH = {
     "togglefloating": _lua_togglefloating,
     "tagwindow": _lua_tagwindow,
     "sendshortcut": _lua_sendshortcut,
+    "setprop": _lua_setprop,
 }
 
 
@@ -467,6 +477,15 @@ def send_shortcut(mods: str, key: str, address: str) -> None:
     keys cannot interleave. Refuse an XWayland target before calling this:
     between two XWayland windows Hyprland delivers to the focused one."""
     dispatch("sendshortcut", f"{mods}, {key}, address:{address}")
+
+
+def set_prop(address: str, prop: str, value: str) -> None:
+    """Set one of a window's properties at runtime: the `setprop`
+    dispatcher, `hl.dsp.window.set_prop` under Lua (Hyprland 0.53 and later
+    for the snake_case names). A value set this way outranks every window
+    rule, and a config reload leaves it in place: a reload re-applies rule
+    values and unsets nothing set here."""
+    dispatch("setprop", f"address:{address}", prop, value)
 
 
 # Keys for a window in the background go out as sendshortcut dispatches in

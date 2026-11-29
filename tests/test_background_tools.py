@@ -7,6 +7,7 @@ from hypruse import server as srv
 
 REAL_UI_READ = srv._ui_read  # bound before the fixture stubs it
 REAL_PROVEN_FRAME = srv._proven_frame
+REAL_FOCUS_ON_ACTIVATE = srv._focus_on_activate
 
 CLIENT = {"address": "0xa", "class": "gedit", "title": "doc", "at": [100, 50],
           "size": [800, 600], "pid": 42, "workspace": {"id": 99}, "monitor": 0,
@@ -473,6 +474,11 @@ def launch_fake(monkeypatch):
     monkeypatch.setattr(srv.hyprctl, "query",
                         lambda what: s["monitors"] if what == "monitors" else s["clients"])
     monkeypatch.setattr(srv.hyprctl, "dispatch", lambda *a: s["dispatch"].append(a))
+    # background.calm has tests of its own (test_agent_windows.py); here it
+    # is recorded apart, so `dispatch` still holds only what launch moved
+    s["calmed"], s["calm_note"] = [], ""
+    monkeypatch.setattr(srv.bg, "calm",
+                        lambda address: s["calmed"].append(address) or s["calm_note"])
     monkeypatch.setattr(srv, "_active_address",
                         lambda: s["active"].pop(0) if len(s["active"]) > 1 else s["active"][0])
     monkeypatch.setattr(srv.trust, "note_launched", lambda *a: None)
@@ -1118,3 +1124,78 @@ def test_a_landing_is_recognised_by_the_workspace_id_too(monkeypatch):
                         lambda a: {"address": a, "workspace": {"id": 99, "name": "agent"}})
     accept = srv._launched_window("99", "foot")
     assert accept({"address": "0xf", "workspace": "agent", "class": "zz"})
+
+
+# --- agent-window hygiene -------------------------------------------------------
+
+
+def test_a_window_launched_onto_an_agent_workspace_is_calmed(launch_fake):
+    out = srv.launch("foot")
+    assert launch_fake["calmed"] == ["0xnew"]
+    assert "did not take" not in out["note"]
+
+
+def test_a_window_moved_onto_an_agent_workspace_is_calmed_too(launch_fake):
+    launch_fake["lands"] = "1"  # a single-instance app opened on the human's workspace
+    srv.launch("foot")
+    assert ("movetoworkspacesilent", "99,address:0xnew") in launch_fake["dispatch"]
+    assert launch_fake["calmed"] == ["0xnew"]
+
+
+@pytest.mark.parametrize("kwargs", [{"background": False}, {"workspace": "3"}])
+def test_a_window_launched_for_the_human_is_left_alone(launch_fake, kwargs):
+    srv.launch("foot", **kwargs)
+    assert launch_fake["calmed"] == []
+
+
+def test_with_background_off_a_launch_is_left_alone(launch_fake, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_BACKGROUND", "0")
+    srv.launch("foot", workspace="98")
+    assert launch_fake["calmed"] == []
+
+
+def test_what_hyprland_did_not_take_reaches_the_launch_result(launch_fake):
+    launch_fake["calm_note"] = "Hyprland did not take focus_on_activate for this window"
+    out = srv.launch("foot")
+    assert out["note"].endswith("; Hyprland did not take focus_on_activate for this window")
+
+
+def test_a_dry_run_launch_calms_nothing(launch_fake, monkeypatch):
+    monkeypatch.setattr(srv.journal, "dry_run", lambda: True)
+    srv.launch("foot")
+    assert launch_fake["calmed"] == []
+
+
+def _focus_on_activate_desktop(monkeypatch, tags):
+    # Omarchy turns misc:focus_on_activate on; getprop answers false for a
+    # window whether or not anything set it
+    client = dict(CLIENT, tags=tags)
+
+    def query(what):
+        if what == "clients":
+            return [client]
+        if what == "getprop address:0xa focus_on_activate":
+            return {"focus_on_activate": False}
+        if what == "getoption misc:focus_on_activate":
+            return {"option": "misc:focus_on_activate", "int": 1}
+        return {}
+
+    monkeypatch.setattr(srv, "_focus_on_activate", REAL_FOCUS_ON_ACTIVATE)
+    monkeypatch.setattr(srv.hyprctl, "query", query)
+
+
+def test_a_gtk3_field_in_a_window_hypruse_calmed_takes_focus(wired_bg, monkeypatch):
+    wired_bg["role"] = "text"
+    _focus_on_activate_desktop(monkeypatch, ["hypruse-agent"])
+    srv.click_ui(name="Name", window="0xa")
+    assert wired_bg["grabbed"] == [("svc", "/name")]
+
+
+def test_a_gtk3_field_in_a_window_nothing_set_is_refused_under_the_option(wired_bg, monkeypatch):
+    # before this fix the false from getprop read as "off" and the field
+    # was focused, which switched the human to the window
+    wired_bg["role"] = "text"
+    _focus_on_activate_desktop(monkeypatch, [])
+    with pytest.raises(srv.trust.TrustError, match="focus_on_activate"):
+        srv.click_ui(name="Name", window="0xa")
+    assert wired_bg["grabbed"] == []

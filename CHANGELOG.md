@@ -40,6 +40,19 @@ All notable changes to this project are documented here. The format follows
   text. The shell verb takes `--value N` and `--text TEXT|-`. Thanks to
   @connorhet, whose fork showed `set_ui` writing values through AT-SPI and
   reading them back.
+- A window `launch` opens on an agent workspace gets Hyprland's
+  `focus_on_activate` off and `render_unfocused` on, set on that window
+  alone, and the tag `hypruse-agent`. An app there that asks for focus,
+  such as Chromium focusing a field, no longer pulls you to the agent's
+  workspace, and focusing a GTK 3 field there is no longer refused. These
+  are the two settings the first public guide had to add by hand. Whether
+  `render_unfocused` keeps a hidden window's screenshot fresh depends on the
+  app and is not measured yet. Thanks to @connorhet, whose fork showed that
+  `getprop` answers false for a property nothing set, and that a property
+  set at runtime outlives a config reload.
+- `doctor` reports `misc:focus_on_activate` and how many windows on the
+  agent's workspaces hypruse has set, and whether each installed
+  Chromium-family browser's flags file turns its accessibility tree on.
 
 ### Changed
 
@@ -99,6 +112,11 @@ All notable changes to this project are documented here. The format follows
   Hyprland sends relative motion only when a pointer device moves, never
   for a warp, and Alelau18's fork reports that without it hover did
   nothing in XWayland, Wine and GameMaker games.
+- With Hyprland's `misc:focus_on_activate` on (Omarchy turns it on),
+  focusing a GTK 3 field in the background was not refused, so the app
+  could pull you to the agent's workspace. Hyprland reports a window's
+  `focus_on_activate` as false whenever nothing set it on that window, and
+  hypruse read that false as off.
 
 ## [0.15.3] - 2026-11-29
 

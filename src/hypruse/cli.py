@@ -231,6 +231,81 @@ def _check_accessibility() -> tuple[bool, str]:
     )
 
 
+_A11Y_FLAG = "--force-renderer-accessibility"
+# the command each browser in _FLAG_FILES runs as on Arch and Omarchy
+_BROWSERS = (("chromium", "chromium"), ("google-chrome-stable", "google-chrome"),
+             ("brave", "brave-browser"))
+
+
+def _chromium_note() -> tuple[bool, str]:
+    """Informational: whether each installed Chromium-family browser is set
+    to build an accessibility tree, read from its flags file. The
+    accessibility line can only judge a browser window that is open."""
+    found = [(cmd, key) for cmd, key in _BROWSERS if shutil.which(cmd)]
+    if not found:
+        return True, "no Chromium-family browser found"
+    parts = []
+    for cmd, key in found:
+        where = _FLAG_FILES[key]
+        try:
+            lines = Path(where).expanduser().read_text().splitlines()
+        except OSError:
+            lines = []
+        words = [w for line in lines if not line.lstrip().startswith("#") for w in line.split()]
+        if any(w == _A11Y_FLAG or w.startswith(_A11Y_FLAG + "=") for w in words):
+            parts.append(f"{cmd}: {_A11Y_FLAG} is in {where}")
+        else:
+            parts.append(f"{cmd}: {where} has no {_A11Y_FLAG}, so click by name falls back "
+                         "to vision in it; add that line and restart it")
+    return True, "; ".join(parts)
+
+
+def _window_prop(address: str, name: str) -> bool | None:
+    """One window property as getprop answers it; None when unreadable."""
+    from hypruse import hyprctl
+
+    with contextlib.suppress(Exception):
+        value = hyprctl.query(f"getprop address:{address} {name}").get(name)
+        if isinstance(value, int | bool):
+            return bool(value)
+    return None
+
+
+def _agent_window_note() -> tuple[bool, str]:
+    """Informational: the two Hyprland settings that decide whether a window
+    on the agent's workspaces can pull you to it or stop drawing while
+    hidden, read without changing anything. hypruse sets both on each
+    window it opens there (background.calm)."""
+    from hypruse import background, hyprctl
+
+    try:
+        option = hyprctl.query("getoption misc:focus_on_activate")
+    except Exception as exc:
+        return True, f"cannot read misc:focus_on_activate ({exc})"
+    on = option.get("int", option.get("bool")) if isinstance(option, dict) else None
+    if on is None:
+        head = "cannot read misc:focus_on_activate"
+    elif on:
+        head = ("misc:focus_on_activate is on, so an app that asks for focus takes you to it; "
+                "hypruse turns it off on each window it opens on an agent workspace")
+    else:
+        head = "misc:focus_on_activate is off"
+    try:
+        windows = [c for c in hyprctl.query("clients") or []
+                   if background.on_agent_workspace(c)]
+    except Exception:  # unreadable, or a malformed HYPRUSE_AGENT_WORKSPACES
+        return True, head
+    if not windows:
+        return True, f"{head}; no window on the agent's workspaces to check"
+    set_ = sum(1 for c in windows if background.calmed(c)
+               and _window_prop(c["address"], "focus_on_activate") is False)
+    drawing = sum(1 for c in windows if _window_prop(c["address"], "render_unfocused"))
+    return True, (
+        f"{head}; {len(windows)} window(s) on the agent's workspaces: {set_} set by hypruse "
+        f"(focus_on_activate off), {drawing} with render_unfocused on"
+    )
+
+
 def _mode_note() -> tuple[bool, str]:
     parts = []
     if os.environ.get("HYPRUSE_READONLY", "").lower() in ("1", "true", "yes", "on"):
@@ -258,6 +333,8 @@ CHECKS = (
     ("screenshot", _check_screenshot),
     ("window shots", _window_capture_note),
     ("accessibility", _check_accessibility),
+    ("chromium", _chromium_note),
+    ("agent windows", _agent_window_note),
     ("mode", _mode_note),
     ("skill", _skill_note),
 )

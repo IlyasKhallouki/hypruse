@@ -1674,15 +1674,24 @@ def _seat_report(before: tuple[Any, Any] | None) -> tuple[bool, str]:
 
 
 def _focus_on_activate(address: str = "") -> int | None:
-    """Hyprland's focus_on_activate for a window (a window rule overrides the
-    misc: option, and getprop reports the result), else the option; None
-    when neither can be read."""
+    """Hyprland's focus_on_activate for a window, else the misc: option; None
+    when neither can be read.
+
+    getprop answers the window's own value, whose default is false, and
+    Hyprland uses misc:focus_on_activate for a window nothing set. So a true
+    is a rule turning it on, and a false counts only on a window hypruse
+    turned it off on (background.calm tags it); any other false falls
+    through to the option. A rule of the human's that turns it off reads as
+    the option: at worst a refusal too many, never one too few."""
     if address:
         with contextlib.suppress(Exception):
             reply = hyprctl.query(f"getprop address:{address} focus_on_activate")
             value = reply.get("focus_on_activate") if isinstance(reply, dict) else None
             if isinstance(value, int | bool):
-                return int(value)
+                if value:
+                    return 1
+                if bg.calmed(_client_by_address(address) or {}):
+                    return 0
     try:
         reply = hyprctl.query("getoption misc:focus_on_activate")
     except Exception:
@@ -2106,6 +2115,15 @@ def launch(
                 "this broke HYPRUSE_BACKGROUND=1: the new window took the human's keyboard "
                 "focus; tell the human"
             )
+    # the agent's own window must not pull the human over when it asks for
+    # focus, and should keep drawing while hidden (background.calm)
+    if workspace and (mode != bg.OFF or background is True):
+        calm_note = ""
+        with contextlib.suppress(trust.TrustError):  # a malformed range: not the agent's
+            if bg.is_agent_workspace(workspace):
+                calm_note = bg.calm(win["address"])
+        if calm_note:
+            result["note"] = (result["note"] + "; " if result.get("note") else "") + calm_note
     if mode == bg.OFF or not rule or moved or took:
         # the launch moved the seat (the new window took focus, or ours
         # moved it): re-baseline the seat guard. Any other change since the
