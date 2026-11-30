@@ -891,7 +891,11 @@ def test_a_launch_onto_a_shown_workspace_in_any_spelling_is_refused_during_a_hol
 
 
 @pytest.mark.parametrize("workspace", ["+1", "-1", "m+1", "e+1", "r+1", "r~1", "previous",
-                                       "empty", "emptynm", "specials", "nowhere", "0"])
+                                       "empty", "emptynm", "specials", "nowhere", "0",
+                                       # Hyprland places by the first word only, and
+                                       # reads a bare "next" as the next workspace
+                                       "special:term silent", "name:3 silent", "name:3 x",
+                                       "next"])
 def test_a_launch_onto_a_workspace_known_only_once_it_opens_is_refused_during_a_hold(
         held_over, workspace):
     # Hyprland resolves these when the window maps, and any of them can name

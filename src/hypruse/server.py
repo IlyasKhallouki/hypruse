@@ -2629,7 +2629,11 @@ def _launch_target(selector: str) -> str | None:
     one shown on another monitor. A selector Hyprland may read as one of
     those (starting special, empty or prev) and a bare name no workspace
     has yet are not settled either: where such a window opens is not
-    checked here."""
+    checked here. Hyprland places a window by the rule's first word only, so
+    a selector with a space in it is never settled; nor is "next", which it
+    reads as the workspace after the active one."""
+    if any(c.isspace() for c in selector) or selector == "next":
+        return None
     if selector.isascii() and selector.isdigit():
         number = int(selector)  # 03 is workspace 3; 0 is none
         return str(number) if 0 < number <= bg._MAX_ID else None
