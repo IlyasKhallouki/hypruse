@@ -52,23 +52,25 @@ All notable changes to this project are documented here. The format follows
   set at runtime outlives a config reload.
 - `doctor` reports `misc:focus_on_activate` and how many windows on the
   agent's workspaces hypruse has set, and whether each installed
-  Chromium-family browser's flags file turns its accessibility tree on.
+  Chromium-family browser's flags file has `--force-renderer-accessibility`.
 - `hypruse a11y on` and `hypruse a11y off` turn the session's accessibility
   switch (`org.a11y.Status.IsEnabled`, the one a screen reader turns on) on
   and off, and `hypruse a11y` prints it. Qt 6 apps and Firefox build an
-  accessibility tree as soon as it is on, and Chrome, Chromium, Brave and
-  Electron apps do when they next start. Chromium loads its accessibility
-  bridge only while this switch is on or `ACCESSIBILITY_ENABLED=1` is set,
-  whatever its flags say, which is why `--force-renderer-accessibility`
-  alone gave Chromium and Brave no tree in #13. The switch stays off unless
-  you turn it on, `off` undoes it, read-only mode refuses it, and `doctor`
-  names it when an open browser window has no tree and the switch is off.
+  accessibility tree as soon as it is on, without a restart. Chrome needs
+  `--force-renderer-accessibility` in its flags file and either this switch
+  or `ACCESSIBILITY_ENABLED=1` in its environment, then a restart. In a
+  test with Google Chrome, either one alone gave no tree, and both together
+  gave the full tree, page content included. The switch stays off unless
+  you turn it on, `off` undoes it, and read-only mode refuses it. When an
+  open browser window has no tree, `doctor` says whether it needs the
+  switch as well as the flag.
 - `HYPRUSE_LAUNCH_A11Y=1` starts the apps `launch` opens with
   `ACCESSIBILITY_ENABLED=1`, `GNOME_ACCESSIBILITY=1` and
-  `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`, which gives those apps a tree
-  without touching the session switch. Off by default. Thanks to @connorhet,
-  whose fork showed `launch` starting Chromium apps with
-  `ACCESSIBILITY_ENABLED=1`, and to @Ahmad-A0, whose
+  `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`. That is the environment half of
+  what those apps need, without touching the session switch; Chromium apps
+  still need `--force-renderer-accessibility` in their flags file. Off by
+  default. Thanks to @connorhet, whose fork showed `launch` starting
+  Chromium apps with `ACCESSIBILITY_ENABLED=1`, and to @Ahmad-A0, whose
   codex-computer-use-hyprland turns the session switch on the way a screen
   reader does.
 - `hypr` can show or hide a scratchpad (`toggle_special`, and the reply
@@ -178,6 +180,12 @@ All notable changes to this project are documented here. The format follows
   journal records it as refused. A NUL byte in such an argument is refused
   the same way. Such a refusal also no longer makes hypruse probe the
   config manager again, since nothing reached the compositor.
+- The README's advice for Omarchy, adding `--force-renderer-accessibility`
+  to the browser's flags file, did nothing on its own on a session whose
+  accessibility switch is off, which is the default. It now says both are
+  needed: the flag, and `hypruse a11y on` or `ACCESSIBILITY_ENABLED=1` in
+  the app's environment. This likely explains #13, where Chromium and Brave
+  started with the flag still had no tree.
 
 ## [0.15.3] - 2026-11-29
 

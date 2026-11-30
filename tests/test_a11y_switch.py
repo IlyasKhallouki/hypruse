@@ -223,6 +223,42 @@ def test_doctor_names_the_switch_for_a_blind_browser_only_when_it_is_off(
     assert ("hypruse a11y on" in detail) is named
 
 
+def _blind_chrome(monkeypatch, switch_value):
+    """doctor's no-tree line for an open Chrome window with no tree, the
+    session switch reading `switch_value`."""
+    from hypruse import hyprctl
+
+    class Bus:
+        def conn_pid(self, svc):
+            return 100
+
+    monkeypatch.setattr(a11y, "connect", lambda: Bus())
+    monkeypatch.setattr(a11y, "apps", lambda bus: [(":1.1", "/root")])
+    monkeypatch.setattr(a11y, "same_app", lambda a, b: a == b)
+    monkeypatch.setattr(a11y, "session_switch", lambda: switch_value)
+    monkeypatch.setattr(hyprctl, "query", lambda what: [{"class": "google-chrome", "pid": 200}])
+    ok, detail = cli._check_accessibility()
+    assert ok, detail
+    return detail
+
+
+def test_doctor_asks_for_the_flag_and_the_switch_while_the_switch_is_off(monkeypatch):
+    # the owner's check: Chrome builds no tree from the flag alone, nor from
+    # the switch alone; only both together give one
+    detail = _blind_chrome(monkeypatch, False)
+    assert ("needs both --force-renderer-accessibility in ~/.config/chrome-flags.conf "
+            "and the session accessibility switch, which is off") in detail
+    assert "add the flag, run `hypruse a11y on`, then restart the app" in detail
+
+
+def test_doctor_names_only_the_flag_while_the_switch_is_on(monkeypatch):
+    detail = _blind_chrome(monkeypatch, True)
+    assert ("The session accessibility switch is on, so only the flag is missing: add "
+            "--force-renderer-accessibility to ~/.config/chrome-flags.conf, then restart "
+            "the app") in detail
+    assert "hypruse a11y on" not in detail
+
+
 # --- launch -----------------------------------------------------------------------
 
 BEFORE = {"address": "0xa", "class": "kitty", "title": "~", "workspace": {"id": 1, "name": "1"}}

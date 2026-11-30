@@ -226,11 +226,18 @@ def _check_accessibility() -> tuple[bool, str]:
     if webapps and not any(f in files for f in (_FLAG_FILES["chromium"],
                                                 _FLAG_FILES["google-chrome"])):
         where += " (a web app reads its browser's flags file)"
-    advice = f"Add --force-renderer-accessibility to {where}"
-    if a11y.session_switch() is False:
-        # Chromium loads its AT-SPI bridge only with the switch (or
-        # ACCESSIBILITY_ENABLED=1) on, whatever its flags say: issue #13
-        advice += ", and run `hypruse a11y on` (the session accessibility switch is off)"
+    # Chrome builds a tree only from the flag plus an enabled bus (the
+    # switch or ACCESSIBILITY_ENABLED=1); either alone gives none, as the
+    # owner's check showed, which likely explains the flag doing nothing in #13
+    switch = a11y.session_switch()
+    if switch is False:
+        advice = (f"A tree needs both --force-renderer-accessibility in {where} and the session "
+                  "accessibility switch, which is off: add the flag, run `hypruse a11y on`")
+    elif switch is True:
+        advice = ("The session accessibility switch is on, so only the flag is missing: "
+                  f"add --force-renderer-accessibility to {where}")
+    else:
+        advice = f"Add --force-renderer-accessibility to {where}"
     return True, (
         f"{detail}; none from {', '.join(named)}, so click by name falls back to vision "
         f"there. {advice}, then restart the app"
@@ -369,8 +376,9 @@ def doctor() -> int:
 # --- a11y -------------------------------------------------------------------
 
 _A11Y_ON = (
-    "Qt 6 apps and Firefox build their trees now; restart Chromium, Chrome, Brave and "
-    "Electron apps, which read the switch once at startup. It stays on until you log out "
+    "Qt 6 apps and Firefox build their trees now. Chromium, Chrome, Brave and Electron apps "
+    "read the switch once at startup and also need --force-renderer-accessibility in their "
+    "flags file, so add it and restart them. It stays on until you log out "
     "(at-spi2-core 2.61 and later; older versions keep it until you turn it off), and a "
     "screen reader that quits can turn it off sooner. Undo: hypruse a11y off"
 )

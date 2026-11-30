@@ -201,12 +201,17 @@ prefer a browser tool if one is installed; hypruse is for the desktop around
 the browser.
 
 For Chromium, Chrome, their web apps and Obsidian, tell the user the fix
-rather than applying it yourself. `hypruse a11y on` changes every app in
-their session, so it is their call to run. They also add
-`--force-renderer-accessibility` on its own line to
+rather than applying it yourself. Chrome needs both
+`--force-renderer-accessibility` on its own line in
 `~/.config/chromium-flags.conf` (or `chrome-flags.conf`, `brave-flags.conf`,
-`~/.config/obsidian/user-flags.conf`), then restart the app. `hypruse doctor`
-names the open windows that still have no tree.
+`~/.config/obsidian/user-flags.conf`) and either the session accessibility
+switch (`hypruse a11y on`) or `ACCESSIBILITY_ENABLED=1` in its environment.
+Either one alone gives no tree. Then the app needs a restart.
+`hypruse a11y on` changes every app in the user's session, so it is their
+call to run. Qt 6 apps pick the switch up while running, with no restart.
+`HYPRUSE_LAUNCH_A11Y=1` in the server's env supplies the environment half
+for apps hypruse launches; Chromium apps still need the flag in their flags
+file. `hypruse doctor` names the open windows that still have no tree.
 
 ## References
 

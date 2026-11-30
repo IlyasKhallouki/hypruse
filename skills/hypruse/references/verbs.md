@@ -810,8 +810,12 @@ prints `session accessibility switch: on` or `off` and whether
 `HYPRUSE_LAUNCH_A11Y` is set; exit 1 when the switch cannot be read. `on` and
 `off` write it, read it back and print `session accessibility switch: on (was
 off)`; exit 1 when the bus refused or did not keep the value, 3 under
-HYPRUSE_READONLY. It changes every app in the user's session, so it is the
-owner's verb: tell the user to run it, and do not run `on` or `off` yourself.
+HYPRUSE_READONLY. Chrome builds a tree only with both this switch (or
+`ACCESSIBILITY_ENABLED=1` in its environment) and
+`--force-renderer-accessibility` in its flags file, after a restart; either
+one alone gives none. Qt 6 apps pick the switch up while running. It
+changes every app in the user's session, so it is the owner's verb: tell the
+user to run it, and do not run `on` or `off` yourself.
 
 ## journal
 
