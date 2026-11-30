@@ -914,6 +914,49 @@ def test_a_launch_onto_a_workspace_proven_off_screen_still_runs_during_a_hold(
         "wait up to 8s for its window")
 
 
+def _running(monkeypatch, *clients):
+    monkeypatch.setattr(srv.hyprctl, "query", lambda what: {
+        "monitors": SHOWN_MONITORS, "workspaces": WORKSPACES, "clients": list(clients)}[what])
+
+
+@pytest.mark.parametrize("on", ["3", "99"], ids=["on the human's workspace",
+                                                 "on an agent workspace"])
+@pytest.mark.parametrize("background, kwargs", [("", {}), ("0", {"workspace": "2"})],
+                         ids=["the next agent workspace", "a workspace off screen"])
+def test_a_launch_of_an_app_already_running_is_refused_during_a_hold(
+        held_over, monkeypatch, on, background, kwargs):
+    # the running process opens the new window and ignores the workspace
+    # rule, so the window maps on the human's screen, under the held button,
+    # and takes the focus, wherever the launch placed it
+    monkeypatch.setenv("HYPRUSE_BACKGROUND", background)
+    _running(monkeypatch, {"address": "0xf1", "class": "firefox",
+                           "workspace": {"id": int(on), "name": on}})
+    with pytest.raises(hinput.InputError, match="firefox is already running"):
+        srv.launch("firefox", **kwargs)
+    assert held_over == []
+
+
+@pytest.mark.parametrize("command, cls", [("uwsm app -- firefox", "firefox"),
+                                          ("flatpak run org.mozilla.firefox",
+                                           "org.mozilla.firefox")])
+def test_a_wrapped_launch_of_an_app_already_running_is_refused_during_a_hold(
+        held_over, monkeypatch, command, cls):
+    _running(monkeypatch, {"address": "0xf1", "class": cls,
+                           "workspace": {"id": 3, "name": "3"}})
+    with pytest.raises(hinput.InputError, match="already running"):
+        srv.launch(command, workspace="2")
+    assert held_over == []
+
+
+def test_a_launch_still_runs_during_a_hold_while_another_app_is_running(
+        held_over, monkeypatch):
+    _running(monkeypatch, {"address": "0xk1", "class": "kitty",
+                           "workspace": {"id": 3, "name": "3"}})
+    assert srv.launch("firefox", workspace="2") == (
+        "DRY RUN, nothing was delivered: would run [workspace 2 silent] firefox and wait "
+        "up to 8s for its window")
+
+
 def test_the_schema_offers_down_up_triple_and_mods():
     app = srv.build_app()
     tools = {t.name: t.model_dump(by_alias=True)["inputSchema"]

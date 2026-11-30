@@ -2324,6 +2324,20 @@ def _program(command: str) -> str:
     return ""
 
 
+def _same_app(command: str) -> Callable[[str], bool]:
+    """Whether a window class is the launched program's own, past its
+    wrappers and a Flatpak id's dots."""
+    prog = _norm(_program(command))
+
+    def same_app(cls: str) -> bool:
+        c, last = _norm(cls), _norm(cls.rsplit(".", 1)[-1])
+        if len(prog) < 3 or len(c) < 3:
+            return False
+        return prog in c or c in prog or (len(last) >= 3 and (last in prog or prog in last))
+
+    return same_app
+
+
 def _launched_window(workspace: str, command: str) -> Callable[[dict[str, Any]], bool]:
     """Which new window a placed launch waits for: one on its workspace, or
     one of the launched program's own class (a single-instance app's window
@@ -2331,18 +2345,12 @@ def _launched_window(workspace: str, command: str) -> Callable[[dict[str, Any]],
     window is someone else's, often the human's, and must not be taken over
     and moved. `workspace` is an event's workspace name or a client's
     workspace record."""
-    prog = _norm(_program(command))
+    same_app = _same_app(command)
 
     def on_it(ws: Any) -> bool:
         rec = ws if isinstance(ws, dict) else {"name": str(ws)}
         name = str(rec.get("name", ""))
         return bg.matches(workspace, rec) or name in (workspace, workspace.removeprefix("name:"))
-
-    def same_app(cls: str) -> bool:
-        c, last = _norm(cls), _norm(cls.rsplit(".", 1)[-1])
-        if len(prog) < 3 or len(c) < 3:
-            return False
-        return prog in c or c in prog or (len(last) >= 3 and (last in prog or prog in last))
 
     def accept(win: dict[str, Any]) -> bool:
         if on_it(win.get("workspace")) or same_app(str(win.get("class", ""))):
@@ -2513,6 +2521,17 @@ def launch(
         if not target or any(target in _workspace_selectors(ws) for ws in shown):
             _refuse_while_held("the app's window would open on the human's screen and take "
                                "the focus")
+        # an app that is already running opens the new window from its
+        # running process, which ignores the rule: on the human's screen
+        same_app = _same_app(command)
+        running = next((c for c in hyprctl.query("clients")
+                        if same_app(str(c.get("class", "")))), None)
+        if running:
+            _refuse_while_held(
+                f"{running.get('class')} is already running (window {running['address']}), so "
+                "its new window would open from the running process on the human's screen, "
+                "whatever workspace the launch names, and take the focus"
+            )
     spawn = _with_a11y_env(command)
     if journal.dry_run():
         return f"{_DRY} run {rule + spawn} and wait up to {wait_s:.0f}s for its window"

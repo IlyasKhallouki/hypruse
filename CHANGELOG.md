@@ -85,10 +85,13 @@ All notable changes to this project are documented here. The format follows
   still ran, and the change under the cursor could drag what the button
   held. They are now refused until the `up`. For `launch`, that covers a
   workspace you can see in any spelling (a number, a name, `name:x`, a
-  scratchpad pulled up as `special:x`), and a workspace hypruse cannot
+  scratchpad pulled up as `special:x`), a workspace hypruse cannot
   settle before the launch (`+1`, `m+1`, `e+1`, `previous`, `empty`, or a
-  bare name no workspace has yet). These calls join the ones 0.16.0
-  already refused during a hold: a click, drag or second `down`,
+  bare name no workspace has yet), and an app that already has a window
+  open, on any workspace, since the running app opens the new window on
+  your screen whatever workspace the launch names. An app that runs with
+  no window open (in a tray, say) is not seen. These calls join the ones
+  0.16.0 already refused during a hold: a click, drag or second `down`,
   `click_ui` and `keyboard` with `window=` in the foreground, and `hypr`
   `workspace`, `focus_window`, `fullscreen` and `maximize`.
 - Under `HYPRUSE_STRICT`, moving your mouse during a `pointer down` hold
