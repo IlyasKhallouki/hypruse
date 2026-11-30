@@ -588,9 +588,10 @@ def _key_answers(prov: str, chunk: list[tuple[str, str]], address: str) -> list[
 
 def send_shortcuts(chords: list[tuple[str, str]], address: str) -> None:
     """Send keys, each (mods, key), to a window without focusing it: the
-    batched send_shortcut, with its rules (refuse an XWayland target
-    first). Raises KeysUnconfirmed, saying how many keys arrived, as soon as
-    Hyprland's answers stop being "ok", and sends nothing after that."""
+    batched send_shortcut, with its rules (only to an XWayland window that
+    is itself focused). Raises KeysUnconfirmed, saying how many keys
+    arrived, as soon as Hyprland's answers stop being "ok", and sends
+    nothing after that."""
     journal.refuse_if_dry("dispatch sendshortcut")
     prov, retried, done = provider(), False, 0
     while done < len(chords):

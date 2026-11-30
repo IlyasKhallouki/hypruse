@@ -337,3 +337,12 @@ def test_a_dry_run_sends_no_keys(hypr, no_binary, monkeypatch):
     with pytest.raises(journal.DryRunError):
         hyprctl.send_shortcuts([("", "q")], "0xa")
     assert fake.requests == []
+
+
+def test_both_senders_say_an_xwayland_target_must_be_the_focused_window():
+    # keyboard sends to a focused XWayland window through send_shortcuts,
+    # so neither sender may tell its caller to refuse every XWayland target
+    for sender in (hyprctl.send_shortcut, hyprctl.send_shortcuts):
+        doc = " ".join((sender.__doc__ or "").split())
+        assert "refuse an XWayland target" not in doc, sender.__name__
+        assert "XWayland window that is itself focused" in doc, sender.__name__
