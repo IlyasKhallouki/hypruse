@@ -143,12 +143,41 @@ def test_modifiers_press_in_order_and_release_in_reverse_on_their_keyboard():
     keymap = p.keymaps[0][1]
     for sym in (b"Shift_L", b"Control_L", b"Alt_L", b"Super_L"):
         assert sym in keymap
-    assert b"modifier_map Control { <M_ctrl> };" in keymap
+    assert b"modifier_map Control { <LCTL> };" in keymap
     keys = [struct.unpack("<III", body)[1:] for obj, op, body in p.sent
             if obj == kb and op == wire.VK_KEY]
-    # shift is key 1, ctrl 2, alt 3, super 4 (wire.MOD_KEYS)
-    assert keys == [(2, wire.PRESSED), (1, wire.PRESSED),
-                    (1, wire.RELEASED), (2, wire.RELEASED)]
+    # each at its real evdev code: KEY_LEFTCTRL 29, KEY_LEFTSHIFT 42
+    assert keys == [(29, wire.PRESSED), (42, wire.PRESSED),
+                    (42, wire.RELEASED), (29, wire.RELEASED)]
+
+
+def test_each_held_modifier_goes_out_at_its_real_evdev_code():
+    # Hyprland's bind matcher and XWayland read a keycode through the
+    # human's layout, not this keyboard's keymap: codes 1 to 4 there are
+    # Escape, 1, 2 and 3, so a held shift aborted a drag and drop and a
+    # held super could pass for a digit key. KEY_LEFTSHIFT 42,
+    # KEY_LEFTCTRL 29, KEY_LEFTALT 56 and KEY_LEFTMETA 125 are the same
+    # modifier on every layout.
+    p = WirePointer()
+    mods = ["shift", "ctrl", "alt", "logo"]
+    p.mod_keys(mods, wire.PRESSED)
+    kb = p._mod_kb
+    p.mod_keys(mods, wire.RELEASED)
+    keys = [struct.unpack("<III", body)[1:] for obj, op, body in p.sent
+            if obj == kb and op == wire.VK_KEY]
+    assert keys == [(42, wire.PRESSED), (29, wire.PRESSED), (56, wire.PRESSED), (125, wire.PRESSED),
+                    (125, wire.RELEASED), (56, wire.RELEASED), (29, wire.RELEASED),
+                    (42, wire.RELEASED)]
+    # the keymap names each code (xkb adds 8) as the left key of its
+    # modifier in every evdev keymap, and maps it to that modifier
+    keymap = p.keymaps[0][1]
+    for name, code, sym, real in ((b"LFSH", 50, b"Shift_L", b"Shift"),
+                                  (b"LCTL", 37, b"Control_L", b"Control"),
+                                  (b"LALT", 64, b"Alt_L", b"Mod1"),
+                                  (b"LWIN", 133, b"Super_L", b"Mod4")):
+        assert b"<%s> = %d;" % (name, code) in keymap
+        assert b"key <%s> { [ %s ] };" % (name, sym) in keymap
+        assert b"modifier_map %s { <%s> };" % (real, name) in keymap
 
 
 def test_repeated_modifier_holds_bind_the_manager_and_the_seat_once():
@@ -198,7 +227,7 @@ def test_a_release_destroys_the_keyboard_after_its_keys_and_modifiers():
     on_kb = [(op, body) for obj, op, body in p.sent if obj == kb]
     assert [op for op, _ in on_kb] == [wire.VK_KEY, wire.VK_MODIFIERS,
                                        wire.VK_KEY, wire.VK_MODIFIERS, wire.VK_DESTROY]
-    assert struct.unpack("<III", on_kb[2][1])[1:] == (2, wire.RELEASED)
+    assert struct.unpack("<III", on_kb[2][1])[1:] == (29, wire.RELEASED)  # KEY_LEFTCTRL
     assert on_kb[3][1] == struct.pack("<IIII", 0, 0, 0, 0)
     assert p.sent[-1] == (kb, wire.VK_DESTROY, b"")
     assert p._mod_kb is None

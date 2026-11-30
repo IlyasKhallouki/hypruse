@@ -2,11 +2,12 @@ import ctypes
 import functools
 import re
 import string
+import struct
 from pathlib import Path
 
 import pytest
 
-from hypruse import keymap
+from hypruse import keymap, wire
 
 # ask the module itself, so a build that points it at the library by path
 # (Nix, where find_library sees nothing) runs these tests instead of skipping
@@ -73,6 +74,9 @@ def _xkb():
         ("xkb_state_key_get_one_sym", u32, [vp, u32]),
         ("xkb_keysym_from_name", u32, [ctypes.c_char_p, ctypes.c_int]),
         ("xkb_keysym_to_utf32", u32, [u32]),
+        ("xkb_keysym_get_name", ctypes.c_int, [u32, ctypes.c_char_p, ctypes.c_size_t]),
+        ("xkb_state_update_key", ctypes.c_int, [vp, u32, ctypes.c_int]),
+        ("xkb_state_serialize_mods", u32, [vp, ctypes.c_int]),
     ]:
         getattr(lib, fn).restype, getattr(lib, fn).argtypes = res, args
     return lib
@@ -197,3 +201,88 @@ def test_a_key_hyprland_would_send_as_a_mouse_button_is_never_chosen():
     m = keymap.Keymap.from_text(_MOUSE_RANGE_KEYMAP)
     assert m.chord("a") == ("", "a")
     assert m.chord("x") is None  # refused, not a click
+
+
+# --- modifiers a pointer action holds (wire.VirtualPointer.mod_keys) ---------
+
+
+class _ModRecorder(wire.VirtualPointer):
+    """mod_keys with no socket: it records what it would send and upload."""
+
+    def __init__(self):
+        self.sent, self.keymaps = [], []
+        self._registry, self._next_id, self._seat, self._mod_kb = 2, 50, 0, None
+        self._globals_cache = [(7, wire.SEAT_INTERFACE, 9), (9, wire.VK_INTERFACE, 1)]
+
+    def _send(self, obj, opcode, body=b""):
+        self.sent.append((obj, opcode, body))
+
+    def _roundtrip(self, collect_globals=False):
+        return []
+
+    def _upload_keymap(self, kb, keymap):
+        self.keymaps.append(keymap)
+
+
+def _held(mods):
+    """What mod_keys sends to hold `mods`: the keycodes in order, the
+    depressed mask of its modifiers event, and the keymap it uploads."""
+    p = _ModRecorder()
+    p.mod_keys(mods, wire.PRESSED)
+    on_kb = [(op, body) for obj, op, body in p.sent if obj == p._mod_kb]
+    codes = [struct.unpack("<III", body)[1] for op, body in on_kb if op == wire.VK_KEY]
+    (depressed,) = [struct.unpack("<IIII", body)[0] for op, body in on_kb
+                    if op == wire.VK_MODIFIERS]
+    return codes, depressed, p.keymaps[0]
+
+
+def _sym_name(sym):
+    buf = ctypes.create_string_buffer(64)
+    _xkb().xkb_keysym_get_name(sym, buf, len(buf))
+    return buf.value.decode()
+
+
+_MOD_SYM = {"shift": "Shift_L", "ctrl": "Control_L", "alt": "Alt_L", "logo": "Super_L"}
+_MOD_XKB = {"shift": "Shift", "ctrl": "Control", "alt": "Mod1", "logo": "Mod4"}
+
+
+@pytest.mark.parametrize("seat", ["fr", "de", "us", "fr-us"])
+def test_a_held_modifier_reads_as_that_modifier_on_the_human_layout(seat):
+    # Hyprland 0.57.1 reads a key from a virtual keyboard through the
+    # layout in input:kb_layout, not the keymap that keyboard uploaded
+    # (CKeybindManager::onKeyEvent, src/keybinds/Manager.cpp:207-208, with
+    # m_xkbTranslationState from updateXKBTranslationState, :827-868). It
+    # aborts a drag and drop when that reads Escape (:211-212) and matches
+    # binds on that symbol or on the code (CKey::matches, Key.cpp). XWayland
+    # reads the codes on the seat layout too (PR #16).
+    hyprland = Hyprland(seat)
+    mods = list(_MOD_SYM)
+    codes, _, _ = _held(mods)
+    read = [_sym_name(hyprland.lib.xkb_state_key_get_one_sym(hyprland.sym_state, c + 8))
+            for c in codes]
+    assert read == [_MOD_SYM[m] for m in mods]
+
+
+@pytest.mark.parametrize("mods", [["shift"], ["ctrl"], ["alt"], ["logo"], ["ctrl", "shift"],
+                                  ["shift", "ctrl", "alt", "logo"]])
+def test_the_modifier_keymap_holds_what_the_modifiers_event_announces(mods):
+    # Hyprland compiles the uploaded keymap (protocols/VirtualKeyboard.cpp:
+    # 74-108), takes the modifiers event as the keyboard's state
+    # (devices/VirtualKeyboard.cpp:28-36) and reads the mask back by
+    # modifier name (CInputManager::xkbModsToHyprland, InputManager.cpp:
+    # 1638-1667); a Wayland client reads the keys on the same keymap. So
+    # the keys pressed on that keymap must set exactly the mask announced.
+    lib = _xkb()
+    codes, depressed, text = _held(mods)
+    km = lib.xkb_keymap_new_from_string(lib.xkb_context_new(0), text, 1, 0)
+    assert km
+    state = lib.xkb_state_new(km)
+    for m, code in zip(mods, codes, strict=True):
+        assert _sym_name(lib.xkb_state_key_get_one_sym(state, code + 8)) == _MOD_SYM[m]
+        lib.xkb_state_update_key(state, code + 8, 1)  # XKB_KEY_DOWN
+    assert lib.xkb_state_serialize_mods(state, 1) == depressed  # XKB_STATE_MODS_DEPRESSED
+    by_name = 0
+    for m in mods:
+        by_name |= 1 << lib.xkb_keymap_mod_get_index(km, _MOD_XKB[m].encode())
+    assert by_name == depressed
+    lib.xkb_state_unref(state)

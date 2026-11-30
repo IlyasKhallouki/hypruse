@@ -439,8 +439,9 @@ class VirtualPointer:
         to hold them through a click, drag or scroll. They live on a virtual
         keyboard of this same connection, so the keys and the button reach
         the compositor in the order sent. The keyboard is made with every
-        modifier in MOD_KEYS when the keys go down, and destroyed once they
-        are up, as wtype destroys its own.
+        modifier in MOD_KEYS, each at its real keycode (see there), when the
+        keys go down, and destroyed once they are up, as wtype destroys its
+        own.
 
         It must not outlive the hold. Hyprland makes the newest keyboard the
         seat's keyboard, falls back to the newest one left when a keyboard
@@ -456,9 +457,8 @@ class VirtualPointer:
         only from the modifiers request. So after the keys, the pressed set
         is announced there, and cleared after the release, as wtype does."""
         if self._mod_kb is None:
-            keymap, _ = _keymap_for_combo(None, list(MOD_KEYS))
             kb = self._new_keyboard()
-            self._upload_keymap(kb, keymap)
+            self._upload_keymap(kb, _mod_keymap())
             self._mod_kb = kb
         for body in mod_key_bodies(mods, state):
             self._send(self._mod_kb, VK_KEY, body)
@@ -586,17 +586,57 @@ def _keymap_for_combo(key: str | None, mods: list[str]) -> tuple[bytes, dict[str
     return km.encode(), codes
 
 
-# The modifiers a pointer action can hold, in the order of their keys in the
-# keymap mod_keys uploads (shift is key 1, ctrl 2, alt 3, super 4).
-MOD_KEYS = ("shift", "ctrl", "alt", "logo")
+# The modifiers a pointer action can hold, each at the evdev code of its left
+# key (linux/input-event-codes.h: KEY_LEFTSHIFT, KEY_LEFTCTRL, KEY_LEFTALT,
+# KEY_LEFTMETA), and that key's name in every evdev keymap (xkb adds 8).
+#
+# The real codes matter because not everything reads a code through the
+# keymap this keyboard uploads. Hyprland 0.57.1 matches binds and checks for
+# Escape on the layout in input:kb_layout (CKeybindManager::onKeyEvent,
+# src/keybinds/Manager.cpp:207-212, with the state from
+# updateXKBTranslationState, :827-868), and XWayland apps read the codes on
+# the seat's layout (PR #16). Codes 1 to 4 are Escape, 1, 2 and 3 there, so
+# releasing a held shift right after a drop cancelled it (a Wayland drop
+# stays open until the target finishes, and Escape aborts it:
+# src/protocols/core/DataDevice.cpp:738-767, 857-861), a held super could
+# pass for a digit key in a bind, and an X client could miss the modifier.
+# These four codes are the same modifiers on every layout unless an XKB
+# option moves them (ctrl:swapcaps makes code 29 Caps Lock).
+MOD_KEYS = {"shift": 42, "ctrl": 29, "alt": 56, "logo": 125}
+MOD_KEY_NAMES = {"shift": "LFSH", "ctrl": "LCTL", "alt": "LALT", "logo": "LWIN"}
+
+
+def _mod_keymap() -> bytes:
+    """The keymap of the keyboard that holds modifiers: each MOD_KEYS code
+    under its evdev name, producing its modifier's keysym and mapped onto
+    the XKB real modifier that mod_mask announces for it."""
+    keycodes, symbols, modmap = [], [], []
+    for m, code in MOD_KEYS.items():
+        name = MOD_KEY_NAMES[m]
+        keycodes.append(f"    <{name}> = {code + KEYCODE_BASE};")
+        symbols.append(f"    key <{name}> {{ [ {COMBO_MOD_KEYSYM[m]} ] }};")
+        modmap.append(f"    modifier_map {COMBO_MOD_XKB[m]} {{ <{name}> }};")
+    return (
+        "xkb_keymap {\n"
+        "  xkb_keycodes {\n"
+        f"    minimum = {KEYCODE_BASE};\n"
+        "    maximum = 255;\n"
+        + "\n".join(keycodes)
+        + "\n  };\n"
+        '  xkb_types { include "complete" };\n'
+        '  xkb_compat { include "complete" };\n'
+        '  xkb_symbols "(unnamed)" {\n'
+        + "\n".join(symbols + modmap)
+        + "\n  };\n};\n"
+    ).encode()
 
 
 def mod_key_bodies(mods: list[str], state: int) -> list[bytes]:
-    """zwp_virtual_keyboard_v1.key bodies for modifier keys on the MOD_KEYS
-    keymap: pressed in the order given, released in reverse, as a hand does."""
+    """zwp_virtual_keyboard_v1.key bodies for modifier keys at their MOD_KEYS
+    codes: pressed in the order given, released in reverse, as a hand does."""
     order = list(mods) if state == PRESSED else list(reversed(mods))
     t = _now_ms()
-    return [struct.pack("<III", t, MOD_KEYS.index(m) + 1, state) for m in order]
+    return [struct.pack("<III", t, MOD_KEYS[m], state) for m in order]
 
 
 # XKB's eight real modifiers, in mask-bit order. A keymap's modifier_map
@@ -605,8 +645,8 @@ XKB_REAL_MODS = ("Shift", "Lock", "Control", "Mod1", "Mod2", "Mod3", "Mod4", "Mo
 
 
 def mod_mask(mods: list[str]) -> int:
-    """The modifier mask that holding `mods` sets on a keymap from
-    _keymap_for_combo: shift 1, ctrl 4, alt 8, super 64, OR'd together."""
+    """The modifier mask that holding `mods` sets on _mod_keymap or a keymap
+    from _keymap_for_combo: shift 1, ctrl 4, alt 8, super 64, OR'd together."""
     mask = 0
     for m in mods:
         mask |= 1 << XKB_REAL_MODS.index(COMBO_MOD_XKB[m])

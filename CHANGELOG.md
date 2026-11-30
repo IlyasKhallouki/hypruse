@@ -21,6 +21,13 @@ All notable changes to this project are documented here. The format follows
   its keycode, which Hyprland uses as is. Belgian, Bépo, AFNOR and US
   international had the same fault on a few symbols; US, German and the
   other common layouts were not affected.
+- A click, drag or scroll with `mods` held each modifier on a made-up
+  keycode, and Hyprland and XWayland apps read those keycodes on your
+  keyboard layout, where they are Escape, 1, 2 and 3. Releasing Shift
+  after a drag and drop could cancel the drop, because Hyprland read it
+  as Escape, and an X11 app such as xterm could miss the modifier. Each
+  modifier now goes out on the keycode of the real left Shift, Ctrl, Alt
+  or Super key.
 
 ## [0.16.0] - 2026-11-30
 
