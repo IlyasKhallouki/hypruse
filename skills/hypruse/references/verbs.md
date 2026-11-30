@@ -326,7 +326,9 @@ hypruse pointer scroll DY [DX] [--at X Y] [--mods M] [--allow-auth]
 `--mods` holds keys through the click, drag or scroll: `ctrl`, `shift`,
 `alt` or `super`, joined with `+` (`--mods ctrl+shift`). A combination the
 Hyprland config binds to a compositor action is refused (exit 1), since the
-app would never see it. `down` and `up` hold a button across steps (a long
+app would never see it. So is a modifier whose left key the config binds by
+itself (a launcher on a tap of `SUPER_L`), since that bind would run as the
+key goes down or up. `down` and `up` hold a button across steps (a long
 press, a drag paced by hand) and work only inside `hypruse sequence`:
 
 ```
