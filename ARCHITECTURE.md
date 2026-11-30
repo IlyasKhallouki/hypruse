@@ -70,8 +70,8 @@ The CLI adds three things the server does not need. `cli_state.py` carries
 across processes what a long-lived server keeps in memory: the `marks`
 numbering, the `launched` confinement set, and the strict-mode seat
 baseline (without which `guard_seat` is a no-op in every fresh process,
-the one case that fails open). It is keyed by compositor instance, since
-window addresses are heap pointers, and every consumer degrades to
+the one case that fails open). It is one file per compositor instance,
+since window addresses are heap pointers, and every consumer degrades to
 "nothing remembered". A verb that acts takes a cross-process lock and
 always arms the SIGTERM cleanup (`safety.arm()`), even when a live server
 already holds the beacon, because `pkill -f hypruse` matches the verb too

@@ -115,3 +115,45 @@ def test_restore_marks_rejects_malformed_items():
     srv.restore_marks({"window": "0xaaa", "items": {"2": {"dx": 1, "dy": 2, "label": "l"}}})
     assert srv.marks_state()["items"] == {2: {"dx": 1, "dy": 2, "label": "l"}}
     assert srv.marks_state()["ts"] == 0.0  # no timestamp recorded: expired, never fresh
+
+
+def test_two_compositor_instances_keep_their_own_state(monkeypatch):
+    """A verb against a second Hyprland (a nested session, another seat)
+    must not erase the first one's marks, owned set or strict baseline:
+    with one shared file the last writer won and guard_seat failed open."""
+    _remember_everything()
+    cli_state.save()
+
+    monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", "sig-b")
+    trust._owned.clear()
+    trust._seat.update(cursor=None, active=None)
+    srv._last_marks = {}
+    cli_state._flags = {}
+    cli_state.restore()
+    assert trust.owned() == set() and srv.marks_state() == {}  # nothing of sig-a leaks
+    trust._owned.add("0xccc")
+    trust._seat.update(cursor=(1, 2), active="0xccc")
+    cli_state.save()
+
+    monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", "sig-a")
+    trust._owned.clear()
+    trust._seat.update(cursor=None, active=None)
+    srv._last_marks = {}
+    cli_state._flags = {}
+    cli_state.restore()
+    assert trust.owned() == {"0xaaa", "0xbbb"}
+    assert trust._seat == {"cursor": (640, 480), "active": "0xaaa"}
+    assert srv.marks_state() == MARKS
+    assert cli_state.flag("marking_installed") is True
+
+    monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", "sig-b")
+    cli_state.restore()
+    assert trust.owned() == {"0xccc"}
+    assert trust._seat == {"cursor": (1, 2), "active": "0xccc"}
+
+
+def test_an_instance_signature_cannot_steer_the_state_path(monkeypatch):
+    monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", "../../etc/x")
+    p = cli_state.path()
+    assert p.parent == cli_state._dir()
+    assert "/" not in p.name and ".." not in p.name

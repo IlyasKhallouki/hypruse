@@ -9,11 +9,12 @@ against, `HYPRUSE_CONFINE=launched` refuses every action after the launch
 guard is a no-op until something remembered a seat), which is the one that
 fails OPEN and is why this module exists.
 
-The state is keyed by the compositor instance: window addresses are heap
-pointers inside one Hyprland process, so anything remembered under another
-instance is discarded. Losing the file is safe in the other direction too:
-every consumer degrades to "nothing remembered", which is more refusal,
-not less.
+The state is keyed by the compositor instance, one file each: window
+addresses are heap pointers inside one Hyprland process, so anything
+remembered under another instance is never read, and a verb against
+another instance never overwrites this one's file. Losing the file is
+safe in the other direction too: every consumer degrades to "nothing
+remembered", which is more refusal, not less.
 
 Verbs overlap (a background `wait_for` beside a `launch`), so a save is a
 merge under a lock, not a rewrite: each process writes back only what it
@@ -26,6 +27,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -45,12 +47,19 @@ def _dir() -> Path:
     return d
 
 
-def path() -> Path:
-    return _dir() / "cli-state.json"
-
-
 def _instance() -> str:
     return os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+
+
+def path() -> Path:
+    """One file per compositor instance. A single shared file let a verb
+    against a second Hyprland (a nested session, another seat of the same
+    user) discard and then overwrite this one's state, and the strict seat
+    guard failed open after it. The signature is reduced to a safe file
+    name; load() still checks the stored instance, so two signatures that
+    reduce to the same name forget each other rather than mix."""
+    sig = re.sub(r"[^A-Za-z0-9_-]", "_", _instance())[:128]
+    return _dir() / (f"cli-state-{sig}.json" if sig else "cli-state.json")
 
 
 def load() -> dict[str, Any]:

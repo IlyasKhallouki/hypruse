@@ -164,6 +164,12 @@ All notable changes to this project are documented here. The format follows
   window appeared", even when the shell could not run the command.
   Hyprland does not report that, so the reply now says no window appeared
   and that the command may not have run.
+- The CLI kept one state file for every Hyprland instance you run, and
+  the last verb to write it won. A verb against a nested Hyprland erased
+  the `marks` numbering, the `launched` confinement set and the
+  `HYPRUSE_STRICT` seat baseline of your session, so the strict seat
+  guard let the next verb through without a check. Each instance now has
+  its own file, `$XDG_RUNTIME_DIR/hypruse/cli-state-<instance>.json`.
 - Docs: the README said a window `launch` opens is left as Hyprland made
   it with `background=false`, and the 0.16.0 entry below said every window
   `launch` opens on an agent workspace gets `focus_on_activate` off. Both
