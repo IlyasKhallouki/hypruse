@@ -93,7 +93,7 @@ def test_pointer_scroll(dry):
 
 def test_keyboard_type(dry):
     assert plan(srv.keyboard("type", text="hello")) == (
-        "DRY RUN, nothing was delivered: would type 5 characters"
+        "DRY RUN, nothing was delivered: would type 5 characters with sendshortcut"
     )
     assert dry == []
 

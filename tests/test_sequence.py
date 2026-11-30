@@ -419,10 +419,12 @@ def test_wait_for_timeout_clamped_to_budget(monkeypatch):
 def test_real_dispatch_wiring(monkeypatch):
     # exercises the REAL _dispatch_step -> real pointer/keyboard, only the
     # input/IPC backends mocked (closes the over-mocked-tests gap)
-    calls = {"moved": [], "typed": [], "dispatch": []}
+    calls = {"moved": [], "typed": [], "dispatch": [], "keys": []}
     monkeypatch.setattr(srv.safety, "touch", lambda *a: None)
     monkeypatch.setattr(srv.hinput, "move", lambda x, y: calls["moved"].append((x, y)))
     monkeypatch.setattr(srv.hinput, "type_text", lambda t: calls["typed"].append(t))
+    monkeypatch.setattr(srv.hyprctl, "send_shortcuts", lambda chords, addr: calls[
+        "keys"].extend((mods, key, addr) for mods, key in chords))
     monkeypatch.setattr(srv.hyprctl, "dispatch", lambda *a: calls["dispatch"].append(a))
     monkeypatch.setattr(srv.hyprctl, "cursor_pos", lambda: (3, 4))
     _client = {"address": "0xabc", "class": "kitty", "pid": 1, "title": "t",
@@ -439,7 +441,8 @@ def test_real_dispatch_wiring(monkeypatch):
     ]
     out = srv.sequence(steps, then="none")
     assert calls["moved"] == [(1, 2)]
-    assert calls["typed"] == ["hi"]
+    # a Wayland window on the human's screen: its keys go to the keyboard focus
+    assert calls["keys"] == [("", "h", ""), ("", "i", "")] and calls["typed"] == []
     assert ("focuswindow", "address:0xabc") in calls["dispatch"]  # window= focused first
     assert "all 2/2" in _head(out)
 

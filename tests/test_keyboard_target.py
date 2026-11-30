@@ -13,7 +13,7 @@ from hypruse import skill
 
 @pytest.fixture
 def stub(monkeypatch):
-    calls = {"dispatch": [], "typed": [], "keys": [], "slept": []}
+    calls = {"dispatch": [], "typed": [], "keys": [], "slept": [], "shortcuts": []}
     clients = [
         {"address": "0xabc", "class": "kitty", "title": "t", "pid": 1,
          "at": [0, 0], "size": [10, 10], "workspace": {"id": 1}},
@@ -29,6 +29,10 @@ def stub(monkeypatch):
 
     monkeypatch.setattr(srv.hyprctl, "query", query)
     monkeypatch.setattr(srv.hyprctl, "dispatch", lambda *a: calls["dispatch"].append(a))
+    monkeypatch.setattr(srv.hyprctl, "active_layout", lambda: ("us", "", ""))
+    monkeypatch.setattr(srv.hyprctl, "layout_group", lambda: (0, 1))
+    monkeypatch.setattr(srv.hyprctl, "send_shortcuts", lambda chords, addr: calls[
+        "shortcuts"].extend((mods, key, addr) for mods, key in chords))
     monkeypatch.setattr(srv.hinput, "type_text", lambda t: calls["typed"].append(t))
     monkeypatch.setattr(srv.hinput, "key_combo", lambda k: calls["keys"].append(k))
     monkeypatch.setattr(srv.time, "sleep", lambda s: calls["slept"].append(s))
@@ -45,35 +49,112 @@ def stub(monkeypatch):
 def test_type_focuses_window_first(stub):
     out = srv.keyboard("type", text="hi", window="0xabc")
     assert stub["dispatch"] == [("focuswindow", "address:0xabc")]
-    assert stub["typed"] == ["hi"]
+    assert stub["shortcuts"] == [("", "h", ""), ("", "i", "")]
     assert stub["slept"]  # settled before typing
-    assert out == "typed 2 characters into 0xabc"
+    assert out == "typed 2 characters into 0xabc with sendshortcut"
 
 
 def test_key_focuses_window_first(stub):
     out = srv.keyboard("key", keys="ctrl+t", window="0xabc")
     assert stub["dispatch"] == [("focuswindow", "address:0xabc")]
-    assert stub["keys"] == ["ctrl+t"]
-    assert out == "pressed ctrl+t into 0xabc"
+    assert stub["shortcuts"] == [("CTRL", "t", "")]
+    assert out == "pressed ctrl+t into 0xabc with sendshortcut"
 
 
 def test_no_window_does_not_focus(stub):
     out = srv.keyboard("type", text="hi")
     assert stub["dispatch"] == []
-    assert out == "typed 2 characters"
+    assert out == "typed 2 characters with sendshortcut"
 
 
 def test_bad_window_address_rejected(stub):
     with pytest.raises(ValueError, match="not a window address"):
         srv.keyboard("type", text="hi", window="firefox")
-    assert stub["typed"] == []  # nothing typed into the wrong place
+    assert stub["typed"] == [] and stub["shortcuts"] == []  # nothing typed anywhere
 
 
 def test_window_target_composes_with_then(stub, monkeypatch):
     monkeypatch.setattr(srv.hyprctl, "snapshot", lambda: {"ok": 1})
     out = srv.keyboard("type", text="hi", window="0xabc", then="desktop")
     assert isinstance(out, list)
-    assert out[0].text == "typed 2 characters into 0xabc"
+    assert out[0].text == "typed 2 characters into 0xabc with sendshortcut"
+
+
+# wtype uploads a keymap of its own, with the first key on keycode 9, the
+# next on 10, and so on, and Hyprland 0.57.1 matches its binds on the global
+# keymap, where 9 is Escape: `key F5` ran an Escape bind, `type ab` the binds
+# on codes 9 and 10, and ctrl+shift+t a CTRL+SHIFT+Escape bind instead of
+# reaching the app. sendshortcut hands the keys to the keyboard focus past
+# the bind manager, so every key a focused Wayland window can get on the
+# layout goes that way, with no window named: Hyprland then moves no focus.
+@pytest.mark.parametrize("keys,chord", [
+    ("F5", ("", "F5")), ("ctrl+l", ("CTRL", "l")), ("ctrl+shift+t", ("CTRL SHIFT", "t")),
+    ("esc", ("", "Escape")), ("alt+5", ("ALT", "5"))])
+def test_a_combo_for_a_focused_wayland_window_never_goes_through_wtype(stub, keys, chord):
+    srv.keyboard("key", keys=keys, window="0xabc")
+    assert stub["keys"] == []
+    assert stub["shortcuts"] == [(*chord, "")]
+
+
+def test_text_for_a_focused_wayland_window_goes_by_the_layout(stub):
+    out = srv.keyboard("type", text="Hi 1!\n", window="0xabc")
+    assert stub["typed"] == []
+    assert stub["shortcuts"] == [
+        ("SHIFT", "h", ""), ("", "i", ""), ("", "space", ""), ("", "1", ""),
+        ("SHIFT", "1", ""), ("", "Return", "")]
+    assert out == "typed 6 characters into 0xabc with sendshortcut"
+
+
+def test_fr_text_for_a_wayland_window_goes_by_keycode_where_the_name_finds_another_key(
+    stub, monkeypatch
+):
+    monkeypatch.setattr(srv.hyprctl, "active_layout", lambda: ("fr", "", ""))
+    srv.keyboard("type", text="5]a", window="0xabc")
+    assert stub["shortcuts"] == [("SHIFT", "code:14", ""), ("MOD5", "code:20", ""), ("", "a", "")]
+
+
+def test_text_the_layout_lacks_still_reaches_a_wayland_window_through_wtype(stub):
+    # wtype is the one way to type a character the layout has no key for,
+    # and a Wayland app reads wtype's own keymap, so it arrives exactly
+    out = srv.keyboard("type", text="ok上", window="0xabc")
+    assert stub["typed"] == ["ok上"] and stub["shortcuts"] == []
+    assert out == "typed 3 characters into 0xabc"
+
+
+def test_a_key_the_layout_lacks_still_reaches_a_wayland_window_through_wtype(stub):
+    srv.keyboard("key", keys="ctrl+eacute", window="0xabc")  # no e acute key on us
+    assert stub["keys"] == ["ctrl+eacute"] and stub["shortcuts"] == []
+
+
+def test_a_wayland_window_on_a_second_layout_gets_wtype(stub, monkeypatch):
+    # Hyprland finds a key name on the layout in use, but the app reads it
+    # on the first one; wtype's keymap carries its own symbols instead
+    monkeypatch.setattr(srv.hyprctl, "layout_group", lambda: (1, 2))
+    srv.keyboard("type", text="hi", window="0xabc")
+    srv.keyboard("key", keys="ctrl+t", window="0xabc")
+    assert stub["typed"] == ["hi"] and stub["keys"] == ["ctrl+t"]
+    assert stub["shortcuts"] == []
+
+
+def test_a_bare_modifier_tap_for_a_wayland_window_still_uses_wtype(stub):
+    # sendshortcut always sends a key; a bare tap sends wtype no key at all
+    srv.keyboard("key", keys="super", window="0xabc")
+    assert stub["keys"] == ["super"] and stub["shortcuts"] == []
+
+
+def test_wayland_keys_are_not_sent_when_focus_did_not_arrive(stub, monkeypatch):
+    # with no window named, sendshortcut goes to whatever has the keyboard
+    monkeypatch.setattr(srv, "_active_address", lambda: "0xother")
+    with pytest.raises(srv.trust.TrustError, match="no key was sent"):
+        srv.keyboard("type", text="hi", window="0xabc")
+    assert stub["shortcuts"] == [] and stub["typed"] == []
+
+
+def test_wayland_dry_run_names_sendshortcut(stub, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    out = srv.keyboard("key", keys="ctrl+t", window="0xabc")
+    assert str(out).endswith("press ctrl+t into 0xabc with sendshortcut")
+    assert stub["dispatch"] == [] and stub["shortcuts"] == []
 
 
 LAUNCHER_LAYERS = {

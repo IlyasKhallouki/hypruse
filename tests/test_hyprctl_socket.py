@@ -269,6 +269,19 @@ def test_keys_in_a_lua_session_are_lua_dispatches(hypr, no_binary, monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("prov,sent", [
+    (hyprctl.HYPRLANG, "[[BATCH]]dispatch sendshortcut CTRL, l,"),
+    (hyprctl.LUA, '[[BATCH]]dispatch hl.dsp.send_shortcut({ mods = "CTRL", key = "l" })'),
+])
+def test_keys_with_no_window_go_to_the_keyboard_focus(hypr, no_binary, monkeypatch, prov, sent):
+    # no window named, Hyprland's Actions::pass moves no focus and hands
+    # the key to whatever surface has the keyboard, past the bind manager
+    monkeypatch.setattr(hyprctl, "_provider", prov)
+    fake = hypr(_all_ok)
+    hyprctl.send_shortcuts([("CTRL", "l")], "")
+    assert fake.requests == [sent]
+
+
 def test_without_a_socket_keys_still_go_as_one_batch(binary):
     binary.out = "ok\n\n\nok"
     hyprctl.send_shortcuts([("", "q"), ("SHIFT", "w")], "0xa")

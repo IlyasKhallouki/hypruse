@@ -44,6 +44,22 @@ All notable changes to this project are documented here. The format follows
   exits with code 3, as it does in the background. In the background it
   no longer tells you to pass background=false for an XWayland window,
   where that would refuse the same keys.
+- `keyboard` on the window you are in could run your Hyprland binds
+  instead of, or as well as, the keys it was asked for, and the reply
+  still said the keys were pressed. wtype uploads a keymap where the
+  first key takes keycode 9, the next 10 and so on, and Hyprland matches
+  its binds on your keyboard layout, where 9 is Escape. So `key F5` ran a
+  bind on Escape, `type ab` the binds on Escape and the 1 key, `key
+  ctrl+l` a CTRL+Escape bind, and `key ctrl+shift+t` a CTRL+SHIFT+Escape
+  bind, which the app then never saw if the bind took the key. A text
+  with 68 different characters reached the F10 key, and such a key also
+  ended a drag and drop in progress. Key combos, and text the first
+  keyboard layout can type, now go to a Wayland window on your screen
+  through sendshortcut, as they already did for an XWayland window and in
+  the background: Hyprland hands them to the app without matching any
+  bind, and moves no focus. Text with a character the layout lacks, a
+  key the layout lacks, and keys while the keyboard is on another layout
+  still go through wtype, which types them exactly.
 - `hypr` `toggle_pin`, `maximize`, `fullscreen` and `toggle_floating`
   with no target act on the focused window. When hypruse could not read
   which window that was, it skipped the confinement and floating checks

@@ -389,10 +389,9 @@ def _lua_tagwindow(tag: str, window: str = "") -> str:
 # legacy ones (a silent move, a fullscreen toggle) are spelled out above.
 def _lua_sendshortcut(arg: str) -> str:
     mods, key, window = (p.strip() for p in arg.split(",", 2))
-    return (
-        f"hl.dsp.send_shortcut({{ mods = {lua_str(mods)}, key = {lua_str(key)}, "
-        f"window = {lua_str(window)} }})"
-    )
+    # no window: Hyprland moves no focus and hands the key to the keyboard focus
+    target = f", window = {lua_str(window)}" if window else ""
+    return f"hl.dsp.send_shortcut({{ mods = {lua_str(mods)}, key = {lua_str(key)}{target} }})"
 
 
 def _lua_setprop(window: str, prop: str, value: str) -> str:
@@ -633,7 +632,7 @@ class KeysUnconfirmed(HyprctlError):
 
 
 def _shortcut_command(prov: str, mods: str, key: str, address: str) -> str:
-    arg = f"{mods}, {key}, address:{address}"
+    arg = f"{mods}, {key}, address:{address}" if address else f"{mods}, {key},"
     return "dispatch " + (
         lua_dispatch("sendshortcut", (arg,)) if prov == LUA else f"sendshortcut {arg}"
     )
@@ -655,9 +654,11 @@ def _key_answers(prov: str, chunk: list[tuple[str, str]], address: str) -> list[
 def send_shortcuts(chords: list[tuple[str, str]], address: str) -> None:
     """Send keys, each (mods, key), to a window without focusing it: the
     batched send_shortcut, with its rules (only to an XWayland window that
-    is itself focused). Raises KeysUnconfirmed, saying how many keys
-    arrived, as soon as Hyprland's answers stop being "ok", and sends
-    nothing after that."""
+    is itself focused). With no address, Hyprland moves no focus and hands
+    each key to whatever surface has the keyboard. Either way the keys go
+    past Hyprland's bind manager, so no compositor bind runs on them.
+    Raises KeysUnconfirmed, saying how many keys arrived, as soon as
+    Hyprland's answers stop being "ok", and sends nothing after that."""
     journal.refuse_if_dry("dispatch sendshortcut")
     prov, retried, done = provider(), False, 0
     while done < len(chords):

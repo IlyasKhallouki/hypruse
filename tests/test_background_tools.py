@@ -403,8 +403,10 @@ def test_a_password_field_needs_allow_auth(wired_bg):
 
 
 def test_keyboard_without_a_window_types_into_the_humans_window_in_automatic_mode(wired_bg):
+    wired_bg["active"] = "0xa"  # the window the guards resolve as the focused one
     srv.keyboard("type", text="x")
-    assert wired_bg["typed"] == ["x"] and wired_bg["shortcuts"] == []
+    # on the human's screen: to the keyboard focus, no window named
+    assert wired_bg["typed"] == [] and wired_bg["shortcuts"] == [("", "x", "")]
 
 
 def test_the_guarantee_requires_a_window(wired_bg, monkeypatch):
@@ -431,8 +433,9 @@ def test_keys_that_focus_a_window_are_refused_while_a_down_holds_a_button(
 def test_keys_with_no_window_still_go_while_a_down_holds_a_button(wired_bg, monkeypatch):
     # nothing is focused first, so the cursor stays where the hold put it
     monkeypatch.setattr(srv.hinput, "_down", "left")
+    wired_bg["active"] = "0xa"  # the window the guards resolve as the focused one
     srv.keyboard("type", text="x")
-    assert wired_bg["typed"] == ["x"] and wired_bg["dispatch"] == []
+    assert wired_bg["shortcuts"] == [("", "x", "")] and wired_bg["dispatch"] == []
 
 
 
@@ -992,7 +995,8 @@ def test_then_ui_after_a_background_press_that_closed_its_window_shows_no_other(
 def test_the_keyboard_on_the_humans_own_window_stays_in_the_foreground(wired_bg):
     wired_bg["active"] = "0xa"
     srv.keyboard("type", text="x", window="0xa")
-    assert wired_bg["typed"] == ["x"] and wired_bg["shortcuts"] == []
+    # focused, then the keys to the keyboard focus, no window named
+    assert wired_bg["typed"] == [] and wired_bg["shortcuts"] == [("", "x", "")]
     assert ("focuswindow", "address:0xa") in wired_bg["dispatch"]
 
 
