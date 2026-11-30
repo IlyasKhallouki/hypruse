@@ -430,6 +430,102 @@ def test_down_and_up_stop_at_the_dry_run_barrier(monkeypatch, call):
         call()
 
 
+# --- a sequence cut short between its down and its up -------------------------------
+
+
+class ScriptedStream:
+    """events.EventStream with one scripted batch per drain, then none."""
+
+    def __init__(self, batches):
+        self.batches = list(batches)
+
+    def drain(self, settle=0.08):
+        return self.batches.pop(0) if self.batches else []
+
+    def close(self):
+        pass
+
+
+# a drag paced by the agent; the second move ends on another window
+PACED = [{"op": "pointer", "action": "down", "x": 10, "y": 20},
+         {"op": "pointer", "action": "move", "x": 500, "y": 20},
+         {"op": "pointer", "action": "move", "x": 1500, "y": 20},
+         {"op": "pointer", "action": "up", "x": 1500, "y": 20}]
+
+
+@pytest.fixture
+def paced(seat, monkeypatch):
+    """sequence on the fake pointer: down, move and up steps reach the input
+    layer, and a move past x=1000 is refused, as the pointer policy refuses
+    a move onto another window in automatic mode."""
+    monkeypatch.setattr(srv.safety, "touch", lambda *a: None)
+    act = {"down": hinput.button_down, "move": hinput.move, "up": hinput.button_up}
+
+    def step(run):
+        x, y = run.get("x"), run.get("y")
+        if run["action"] == "move" and x > 1000:
+            raise srv.trust.TrustError(f"({x}, {y}) is on another window")
+        act[run["action"]](x, y)
+        return f"{run['action']} ok"
+
+    monkeypatch.setattr(srv, "_dispatch_step", step)
+    return seat
+
+
+def _first_line(out):
+    return (out[0].text if isinstance(out, list) else out).splitlines()[0]
+
+
+def test_a_sequence_stopped_by_a_refused_step_releases_its_down(paced):
+    # in the server the hold outlives the call, so the human's own mouse
+    # would drag what the button holds until something released it
+    head = _first_line(srv.sequence(PACED, stop_on_change=False, then="none"))
+    assert head.startswith("sequence: stopped after 3/4 steps, step 2 raised:")
+    assert head.endswith("; released the left button a down step held, where the cursor stopped")
+    assert hinput.held_down() is None
+    # where the cursor stopped: nothing moves between the last good move and the release
+    assert paced["events"][-3:] == [("warp", "movecursor", "500", "20"), ("nudge", 1),
+                                    ("button", "left", wire.RELEASED)]
+
+
+def test_a_sequence_stopped_by_a_desktop_change_releases_its_down(paced, monkeypatch):
+    stream = ScriptedStream([[], [("openwindow", {"address": "0xnew"})]])
+    monkeypatch.setattr(srv.events, "EventStream", lambda: stream)
+    head = _first_line(srv.sequence(PACED, then="none"))
+    assert head == ("sequence: stopped after 2/4 steps, desktop changed (openwindow) before "
+                    "step 2; released the left button a down step held, where the cursor stopped")
+    assert hinput.held_down() is None
+    assert paced["events"][-1] == ("button", "left", wire.RELEASED)
+
+
+def test_a_release_that_fails_says_the_button_is_still_held(paced, monkeypatch):
+    def stuck(name, state):
+        if state == wire.RELEASED:
+            raise wire.WireError("compositor connection lost")
+        paced["events"].append(("button", name, state))
+
+    monkeypatch.setattr(hinput._vp, "button", stuck)
+    head = _first_line(srv.sequence(PACED, stop_on_change=False, then="none"))
+    assert head.endswith('; the left button is still held (no Wayland display in unit tests): '
+                         'pointer(action="up") releases it')
+    assert hinput.held_down() == "left"
+
+
+def test_a_hold_from_before_the_sequence_is_left_for_its_up(paced):
+    hinput.button_down(10, 20)
+    head = _first_line(srv.sequence(PACED[1:], stop_on_change=False, then="none"))
+    assert head.startswith("sequence: stopped after 2/3 steps, step 1 raised:")
+    assert "released" not in head and "held" not in head
+    assert hinput.held_down() == "left"
+
+
+def test_a_sequence_that_ran_every_step_keeps_the_hold_it_made(paced):
+    # a down left for a later call's up is what the steps asked for
+    head = _first_line(srv.sequence(PACED[:2], stop_on_change=False, then="none"))
+    assert head == "sequence: all 2/2 steps ran"
+    assert hinput.held_down() == "left"
+
+
 # --- which modifiers, and the binds that would take the click ---------------------
 
 

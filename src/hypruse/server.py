@@ -2822,6 +2822,20 @@ def _seq_wait_for(
     return {"event": hit[0], **hit[1]}
 
 
+def _end_cut_hold() -> str:
+    """Release the button a sequence's `down` step left held when the run
+    stopped before its `up`, where the cursor stopped, and say so for the
+    head line. In the server the hold outlives the call, so the human's own
+    mouse would drag what the button holds until something released it; a
+    drag that fails on its path releases the same way (input.drag)."""
+    held = hinput.held_down()
+    try:
+        hinput.button_up()
+    except Exception as exc:
+        return f'; the {held} button is still held ({exc}): pointer(action="up") releases it'
+    return f"; released the {held} button a down step held, where the cursor stopped"
+
+
 @journal.journaled("act")
 def sequence(
     steps: list[dict[str, Any]],
@@ -2866,6 +2880,10 @@ def sequence(
     prev_expected: set[str] = set()
     backlog: list[tuple[str, dict[str, Any]]] = []  # drained events a wait step may consume
     deadline = time.monotonic() + _SEQ_BUDGET
+    # a hold a `down` step made and an `up` step was to end (_end_cut_hold)
+    held_before = hinput.held_down()
+    completed = False
+    hold = ""
     try:
         for i, step in enumerate(steps):
             if stream is not None and i > 0:
@@ -2920,7 +2938,11 @@ def sequence(
                 with contextlib.suppress(Exception):
                     ws = hyprctl.query("activeworkspace") or {}
                     prev_expected |= _workspace_signatures(ws)
+        else:
+            completed = True
     finally:
+        if not completed and hinput.held_down() and not held_before:
+            hold = _end_cut_hold()
         if stream is not None:
             # the last step can change the desktop too; a `then` observation
             # would show it, but report it explicitly so nothing is masked
@@ -2945,7 +2967,7 @@ def sequence(
         head = f"sequence{tag}: all {ran}/{len(steps)} steps ran\n" + "\n".join(results)
     else:
         head = (
-            f"sequence{tag}: stopped after {ran}/{len(steps)} steps, {stopped}\n"
+            f"sequence{tag}: stopped after {ran}/{len(steps)} steps, {stopped}{hold}\n"
             + "\n".join(results)
         )
     return _acted(head, then, window=named[-1] if named else "", fallback=not named)
