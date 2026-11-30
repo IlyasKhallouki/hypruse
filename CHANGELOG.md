@@ -50,6 +50,15 @@ All notable changes to this project are documented here. The format follows
   toggled the focused monitor's scratchpad. It now refuses a target and
   says to name the scratchpad with `workspace`. The `workspace` action
   refuses a target the same way, and points to `focus_window`.
+- `hypr` `place_window`, `center_window` and `resize_window` replied with
+  the position or size they asked for, never what Hyprland applied, and
+  Hyprland answers ok whatever it then does. They now read the window
+  back once after the change and report where it is and how big. When
+  that is not what was asked, because an app or a window rule holds the
+  window to a minimum or maximum size or Hyprland kept it on screen, the
+  reply says so. A resize keeps the window's middle, so the reply shows
+  its new top-left too. A size under 20x20, which Hyprland would not
+  keep, is refused before anything is sent.
 
 ## [0.16.0] - 2026-11-30
 

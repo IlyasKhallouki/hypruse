@@ -565,9 +565,9 @@ fullscreen toggled
 maximize toggled
 floating toggled
 pin toggled
-moved 0x55a4479a1200 to (100, 80)
-resized 0x55a4479a1200 to 900x600
-centered 0x55a4479a1200 at (510, 240)
+moved 0x55a4479a1200 to (100, 80); Hyprland reports it at (100, 80), 900x600
+resized 0x55a4479a1200 to 900x600; Hyprland reports it at (60, 50), 900x600
+centered 0x55a4479a1200 at (510, 240); Hyprland reports it at (510, 240), 900x600
 special:term is shown on eDP-1
 special:term is hidden
 ```
@@ -576,9 +576,20 @@ special:term is hidden
 floating window that is not fullscreen or maximized; any other is refused
 with exit 1 and the action that fixes it (`toggle_floating`, `fullscreen`
 or `maximize`). A window keeps its middle on its own monitor, and a size
-larger than that monitor is refused. To move a window to another monitor,
-`move_window` it to the workspace that monitor shows (`desktop` lists each
-monitor's `active_workspace`).
+larger than that monitor, or under 20x20 (the smallest Hyprland keeps a
+window), is refused. To move a window to another monitor, `move_window` it
+to the workspace that monitor shows (`desktop` lists each monitor's
+`active_workspace`).
+
+`place_window`, `center_window` and `resize_window` read the window back
+after Hyprland answers and report where it is now. A resize keeps the
+window's middle, so its top-left moves. When Hyprland did not apply what
+was asked (an app's or a window rule's minimum or maximum size, or
+`misc:float_force_onscreen`), the reply says so instead of claiming it:
+
+```
+asked Hyprland to resize 0x55a4479a1200 to 300x200, but it reports 0x55a4479a1200 at (360, 290), 400x300 (an app or a window rule can hold a window to a minimum or maximum size)
+```
 
 An `ADDR` that names no open window is refused with exit 1, in a dry run too:
 

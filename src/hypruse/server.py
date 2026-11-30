@@ -1950,6 +1950,24 @@ _HYPR_FLOATING_ONLY = frozenset({"toggle_pin", "place_window", "resize_window", 
 # the numbers each geometry action takes, and only it
 _HYPR_GEOMETRY = {"place_window": ("x", "y"), "resize_window": ("width", "height")}
 
+# Hyprland answers "ok" to any size of at least 1x1 and then holds a window
+# to at least this many logical pixels a side (MIN_WINDOW_SIZE, the same in
+# 0.55 to 0.57), so a smaller size is refused before it is sent
+_MIN_WINDOW_SIZE = 20
+
+# what a place, center or resize asked Hyprland for, and the reply when the
+# read-back shows it was done
+_GEOMETRY_ASKED = {
+    "place_window": "move {target} to ({x}, {y})",
+    "center_window": "center {target} at ({x}, {y})",
+    "resize_window": "resize {target} to {w}x{h}",
+}
+_GEOMETRY_DONE = {
+    "place_window": "moved {target} to ({x}, {y})",
+    "center_window": "centered {target} at ({x}, {y})",
+    "resize_window": "resized {target} to {w}x{h}",
+}
+
 
 def _check_geometry_args(action: str, given: dict[str, int | None]) -> None:
     """x and y belong to place_window, width and height to resize_window. A
@@ -2009,10 +2027,11 @@ def _floating_rect(
         x, y = mx + (mw - w) // 2, my + (mh - h) // 2
     elif action == "resize_window":
         w, h, x, y = int(width or 0), int(height or 0), ax, ay
-        if not (1 <= w <= mw and 1 <= h <= mh):
+        lo = _MIN_WINDOW_SIZE
+        if not (lo <= w <= mw and lo <= h <= mh):
             raise ValueError(
                 f"{w}x{h} does not fit {mon.get('name')} ({mw}x{mh}); give a size between "
-                "1x1 and the monitor's"
+                f"{lo}x{lo}, the smallest Hyprland keeps a window, and the monitor's"
             )
     else:  # place_window keeps the size; _check_geometry_args saw both numbers
         x, y = int(x or 0), int(y or 0)
@@ -2024,6 +2043,37 @@ def _floating_rect(
             "workspace that monitor shows"
         )
     return x, y, w, h
+
+
+def _geometry_read_back(action: str, target: str, x: int, y: int, w: int, h: int) -> str:
+    """What Hyprland made of a place, center or resize, from one clients
+    query after the dispatch. Hyprland answers "ok" whatever it then
+    applied: it holds a window to the app's and the window rules' minimum
+    and maximum size, misc:float_force_onscreen can keep it inside its
+    monitor, and 0.57 resizes a floating window about its middle, which
+    moves its top-left. So the reply says where the window is now, and
+    says so when that is not what was asked: the position for a place or
+    center, the size for a resize."""
+    asked = _GEOMETRY_ASKED[action].format(target=target, x=x, y=y, w=w, h=h)
+    try:
+        client = next((c for c in hyprctl.query("clients") if c.get("address") == target), None)
+    except Exception as exc:
+        return (f"asked Hyprland to {asked}; it answered ok, but where the window is now "
+                f"could not be read back ({exc})")
+    if client is None:
+        return f"asked Hyprland to {asked}, but {target} is no longer in the window list"
+    try:
+        (ax, ay), (aw, ah) = ((int(a), int(b)) for a, b in (client["at"], client["size"]))
+    except (KeyError, TypeError, ValueError):
+        return (f"asked Hyprland to {asked}; it answered ok, but its window list does not "
+                f"say where {target} is now")
+    now = f"at ({ax}, {ay}), {aw}x{ah}"
+    if (aw, ah) == (w, h) if action == "resize_window" else (ax, ay) == (x, y):
+        return (_GEOMETRY_DONE[action].format(target=target, x=x, y=y, w=w, h=h)
+                + f"; Hyprland reports it {now}")
+    why = (" (an app or a window rule can hold a window to a minimum or maximum size)"
+           if action == "resize_window" else "")
+    return f"asked Hyprland to {asked}, but it reports {target} {now}{why}"
 
 
 def _special_state(name: str) -> str:
@@ -2062,9 +2112,10 @@ def hypr(
     use 'maximize' for that) | 'maximize' (target?) | 'toggle_floating'
     (target?) | 'toggle_pin' (target?) | 'place_window' (target + x, y: its
     new top-left, global logical px) | 'resize_window' (target + width,
-    height) | 'center_window' (target) | 'toggle_special' (workspace: the
-    scratchpad's name, default 'special'; shows or hides it on the focused
-    monitor). Pin, place, resize and center need a floating window. `then`
+    height, at least 20x20) | 'center_window' (target) | 'toggle_special'
+    (workspace: the scratchpad's name, default 'special'; shows or hides it
+    on the focused monitor). Pin, place, resize and center need a floating
+    window; place, resize and center reply with where Hyprland put it. `then`
     ('desktop'|'screenshot'|'ui'|'none') appends the result to this call.
     While the background guarantee is on (HYPRUSE_BACKGROUND=1), workspace,
     focus_window, fullscreen, maximize, toggle_pin and toggle_special are
@@ -2167,15 +2218,14 @@ def hypr(
     elif action == "toggle_pin":
         hyprctl.dispatch("pin", *((_addr(target),) if target else ()))
         msg = "pin toggled"
-    elif action == "place_window":
-        hyprctl.dispatch("movewindowpixel", f"exact {x} {y},{_addr(target)}")
-        msg = f"moved {target} to ({x}, {y})"
-    elif action == "center_window":
-        hyprctl.dispatch("movewindowpixel", f"exact {x} {y},{_addr(target)}")
-        msg = f"centered {target} at ({x}, {y})"
-    elif action == "resize_window":
-        hyprctl.dispatch("resizewindowpixel", f"exact {width} {height},{_addr(target)}")
-        msg = f"resized {target} to {width}x{height}"
+    elif action in ("place_window", "center_window", "resize_window"):
+        # _floating_rect worked out all four numbers above
+        x, y, width, height = int(x or 0), int(y or 0), int(width or 0), int(height or 0)
+        if action == "resize_window":
+            hyprctl.dispatch("resizewindowpixel", f"exact {width} {height},{_addr(target)}")
+        else:
+            hyprctl.dispatch("movewindowpixel", f"exact {x} {y},{_addr(target)}")
+        msg = _geometry_read_back(action, target, x, y, width, height)
     else:  # toggle_special, the last of _HYPR_PLANS
         hyprctl.dispatch("togglespecialworkspace", special)
         msg = _special_state(special)

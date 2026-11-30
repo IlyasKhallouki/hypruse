@@ -20,7 +20,7 @@ def desk(monkeypatch):
     """A floating and a tiled window on one 1920x1080 monitor. Every dispatch
     is recorded; a test edits the clients or monitors to set the scene."""
     seen = {"dispatch": [], "monitors": [dict(MON)], "clients": [dict(FLOAT), dict(TILED)],
-            "active": "0xabc"}
+            "active": "0xabc", "min": (0, 0), "frozen": False}
     monkeypatch.delenv("HYPRUSE_STRICT", raising=False)
     monkeypatch.setattr(srv.safety, "touch", lambda *a: None)
 
@@ -33,18 +33,41 @@ def desk(monkeypatch):
             return next((c for c in seen["clients"] if c["address"] == seen["active"]), {})
         return {}
 
+    def dispatch(*a):
+        seen["dispatch"].append(a)
+        # Hyprland's side of a geometry dispatch, so a read-back finds the
+        # window where 0.57 leaves it: a move puts its top-left on the point,
+        # and a resize keeps its middle (DefaultFloatingAlgorithm::
+        # resizeTarget) and is held to the app's minimum size, seen["min"].
+        # seen["frozen"] is Hyprland answering ok and leaving it be.
+        if a[0] not in ("movewindowpixel", "resizewindowpixel") or seen["frozen"]:
+            return
+        vector, _, selector = a[1].partition(",")
+        _, u, v = vector.split()
+        c = next(c for c in seen["clients"] if f"address:{c['address']}" == selector)
+        if a[0] == "movewindowpixel":
+            c["at"] = [int(u), int(v)]
+            return
+        w, h = max(int(u), seen["min"][0]), max(int(v), seen["min"][1])
+        (x, y), (ow, oh) = c["at"], c["size"]
+        c["at"], c["size"] = [x - (w - ow) // 2, y - (h - oh) // 2], [w, h]
+
     monkeypatch.setattr(srv.hyprctl, "query", query)
-    monkeypatch.setattr(srv.hyprctl, "dispatch", lambda *a: seen["dispatch"].append(a))
+    monkeypatch.setattr(srv.hyprctl, "dispatch", dispatch)
     return seen
 
 
 @pytest.mark.parametrize(("action", "kwargs", "sent", "reply"), [
     ("place_window", {"target": "0xabc", "x": 200, "y": 50},
-     [("movewindowpixel", "exact 200 50,address:0xabc")], "moved 0xabc to (200, 50)"),
+     [("movewindowpixel", "exact 200 50,address:0xabc")],
+     "moved 0xabc to (200, 50); Hyprland reports it at (200, 50), 800x600"),
+    # resized about its middle, so the top-left the read-back finds moved
     ("resize_window", {"target": "0xabc", "width": 1000, "height": 700},
-     [("resizewindowpixel", "exact 1000 700,address:0xabc")], "resized 0xabc to 1000x700"),
+     [("resizewindowpixel", "exact 1000 700,address:0xabc")],
+     "resized 0xabc to 1000x700; Hyprland reports it at (0, 50), 1000x700"),
     ("center_window", {"target": "0xabc"},
-     [("movewindowpixel", "exact 560 240,address:0xabc")], "centered 0xabc at (560, 240)"),
+     [("movewindowpixel", "exact 560 240,address:0xabc")],
+     "centered 0xabc at (560, 240); Hyprland reports it at (560, 240), 800x600"),
     ("toggle_pin", {"target": "0xabc"}, [("pin", "address:0xabc")], "pin toggled"),
     ("toggle_pin", {}, [("pin",)], "pin toggled"),
     ("maximize", {"target": "0xabc"},
@@ -61,7 +84,9 @@ def test_center_uses_the_logical_rect_of_the_windows_own_monitor(desk):
     desk["monitors"].append(dict(MON, id=1, name="DP-1", x=1920, width=3840, height=2160,
                                  scale=2.0))
     desk["clients"][0].update(monitor=1, at=[5000, 3000])  # dragged off every monitor
-    assert srv.hypr("center_window", target="0xabc") == "centered 0xabc at (2480, 240)"
+    assert srv.hypr("center_window", target="0xabc") == (
+        "centered 0xabc at (2480, 240); Hyprland reports it at (2480, 240), 800x600"
+    )
 
 
 @pytest.mark.parametrize(("action", "kwargs"), [
@@ -148,6 +173,92 @@ def test_a_size_beyond_the_monitor_is_refused(desk):
         with pytest.raises(ValueError, match="does not fit eDP-1"):
             srv.hypr("resize_window", target="0xabc", width=width, height=600)
     assert desk["dispatch"] == []
+
+
+@pytest.mark.parametrize("dry", [False, True])
+@pytest.mark.parametrize(("width", "height"), [(19, 600), (800, 1), (1, 1)])
+def test_a_size_under_hyprlands_20px_minimum_is_refused(desk, monkeypatch, width, height, dry):
+    # Hyprland answers ok to 1x1 and then holds the window to at least
+    # 20x20 (MIN_WINDOW_SIZE), so the reply would have claimed a size it
+    # never had
+    if dry:
+        monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    with pytest.raises(ValueError, match="20x20"):
+        srv.hypr("resize_window", target="0xabc", width=width, height=height)
+    assert desk["dispatch"] == []
+
+
+def test_hyprlands_minimum_size_itself_is_accepted(desk):
+    srv.hypr("resize_window", target="0xabc", width=20, height=20)
+    assert desk["dispatch"] == [("resizewindowpixel", "exact 20 20,address:0xabc")]
+
+
+def test_a_size_held_to_the_apps_minimum_is_reported_not_claimed(desk):
+    desk["min"] = (400, 300)  # the app's own minimum, which Hyprland enforces
+    out = srv.hypr("resize_window", target="0xabc", width=300, height=200)
+    assert out.startswith("asked Hyprland to resize 0xabc to 300x200, but it reports 0xabc at ")
+    assert out.endswith(", 400x300 (an app or a window rule can hold a window to a minimum "
+                        "or maximum size)")
+
+
+def test_a_window_hyprland_did_not_move_is_reported_not_claimed(desk):
+    desk["frozen"] = True  # Hyprland answered ok and left the window where it was
+    assert srv.hypr("place_window", target="0xabc", x=200, y=50) == (
+        "asked Hyprland to move 0xabc to (200, 50), but it reports 0xabc at (100, 100), 800x600"
+    )
+    assert srv.hypr("center_window", target="0xabc") == (
+        "asked Hyprland to center 0xabc at (560, 240), but it reports 0xabc at (100, 100), "
+        "800x600"
+    )
+
+
+@pytest.mark.parametrize(("action", "kwargs"), [
+    ("place_window", {"x": 200, "y": 50}),
+    ("center_window", {}),
+    ("resize_window", {"width": 900, "height": 700}),
+])
+def test_the_read_back_is_one_clients_query_after_the_dispatch(desk, monkeypatch, action,
+                                                                kwargs):
+    live, after = srv.hyprctl.query, []
+
+    def query(cmd):
+        if desk["dispatch"]:
+            after.append(cmd)
+        return live(cmd)
+
+    monkeypatch.setattr(srv.hyprctl, "query", query)
+    srv.hypr(action, target="0xabc", **kwargs)
+    assert len(desk["dispatch"]) == 1 and after == ["clients"]
+
+
+def test_a_read_back_that_fails_says_what_was_asked_and_claims_nothing(desk, monkeypatch):
+    live = srv.hyprctl.query
+
+    def query(cmd):
+        if cmd == "clients" and desk["dispatch"]:
+            raise srv.hyprctl.HyprctlError("compositor went quiet")
+        return live(cmd)
+
+    monkeypatch.setattr(srv.hyprctl, "query", query)
+    assert srv.hypr("place_window", target="0xabc", x=200, y=50) == (
+        "asked Hyprland to move 0xabc to (200, 50); it answered ok, but where the window "
+        "is now could not be read back (compositor went quiet)"
+    )
+
+
+def test_a_window_gone_by_the_read_back_is_said(desk, monkeypatch):
+    live = srv.hyprctl.query
+
+    def query(cmd):
+        if cmd == "clients" and desk["dispatch"]:
+            return [c for c in live(cmd) if c["address"] != "0xabc"]
+        return live(cmd)
+
+    monkeypatch.setattr(srv.hyprctl, "query", query)
+    assert srv.hypr("center_window", target="0xabc") == (
+        "asked Hyprland to center 0xabc at (560, 240), but 0xabc is no longer in the "
+        "window list"
+    )
 
 
 def test_a_window_on_an_unknown_monitor_is_refused(desk):
