@@ -2636,16 +2636,18 @@ def _shown_workspaces(monitors: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _workspace_selectors(ws: dict[str, Any]) -> set[str]:
     """Every selector hypruse accepts that names this workspace record: its
     number, its name bare or as name:x (a scratchpad's name is special:x),
-    and `special` for the unnamed scratchpad. 0.56's negative ids for named
+    and `special` for the unnamed scratchpad. Hyprland 0.57 shows a renamed
+    workspace by its new name and keeps the name selectors use in address,
+    so both count, as in _workspace_aliases. 0.56's negative ids for named
     and special workspaces name nothing."""
     out: set[str] = set()
     if isinstance(ws.get("id"), int) and ws["id"] > 0:
         out.add(str(ws["id"]))
-    name = str(ws.get("name") or "")
-    if name:
-        out |= {name, f"name:{name}"}
-    if name == "special:special":
-        out.add("special")
+    for name in (str(ws.get("name") or ""), str(ws.get("address") or "")):
+        if name:
+            out |= {name, f"name:{name}"}
+        if name == "special:special":
+            out.add("special")
     return out
 
 

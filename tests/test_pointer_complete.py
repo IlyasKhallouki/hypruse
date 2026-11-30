@@ -945,6 +945,28 @@ def test_a_launch_onto_a_shown_workspace_in_any_spelling_is_refused_during_a_hol
     assert held_over == []
 
 
+@pytest.mark.parametrize("workspace", ["name:web", "name:Browser"])
+def test_a_launch_onto_a_shown_renamed_workspace_is_refused_during_a_hold(
+        held_over, monkeypatch, workspace):
+    # Hyprland 0.57 shows a renamed workspace by its new name, and keeps the
+    # one selectors use in address
+    renamed = [{**SHOWN_MONITORS[0]}, {**SHOWN_MONITORS[1], "activeWorkspace": {
+        "address": "web", "type": "normal", "name": "Browser"}}]
+    monkeypatch.setattr(srv.hyprctl, "query", lambda what: {
+        "monitors": renamed, "workspaces": WORKSPACES, "clients": []}[what])
+    with pytest.raises(hinput.InputError, match="held by pointer down"):
+        srv.launch("foot", workspace=workspace)
+    assert held_over == []
+
+
+def test_a_workspace_answers_to_its_address_and_its_name():
+    assert srv._workspace_selectors({"address": "web", "type": "normal", "name": "Browser"}) == {
+        "web", "name:web", "Browser", "name:Browser"}
+    assert srv._workspace_selectors({"address": "special:special", "type": "special",
+                                     "name": "special:special"}) == {
+        "special:special", "name:special:special", "special"}
+
+
 @pytest.mark.parametrize("workspace", ["+1", "-1", "m+1", "e+1", "r+1", "r~1", "previous",
                                        "empty", "emptynm", "specials", "nowhere", "0",
                                        # Hyprland places by the first word only, and
