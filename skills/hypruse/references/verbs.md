@@ -663,7 +663,7 @@ launched program's class, and ignores any other that opens meanwhile. No
 window within the wait prints the note and exits 4:
 
 ```
-launched, but no new window appeared within 8s, slow or single-instance apps may open late and on their own workspace; call desktop() to find the window, then hypr move_window if needed
+no new window appeared within 8s, and Hyprland does not report whether the command ran: one the shell could not run (a misspelled program, or one not on Hyprland's PATH) fails without a word. A slow or single-instance app may also open late and on its own workspace; call desktop() to find the window, then hypr move_window if needed
 ```
 
 Exit codes: 0, 1, 2, 3, 4.
@@ -676,7 +676,11 @@ the agent did not open, or on screen, is skipped, and
 HYPRUSE_CONFINE=workspace:... narrows them. Under HYPRUSE_BACKGROUND=1 a
 `--workspace` outside them, or on screen, is refused (exit 3), and the
 command still runs as given: never launch one that drives the desktop. Windows it opened join the `launched` confinement scope and are tagged
-under HYPRUSE_MARK. Exit 4 does not mean the app failed: check `desktop`.
+under HYPRUSE_MARK. Exit 4 cannot tell a slow app from a command that
+failed: check `desktop`.
+A command with its own leading rule block (`[float] foot`) runs as given
+only when it opens on the human's workspace with no `--workspace`. Hyprland
+reads one block, so one placed on a workspace is refused (exit 1).
 
 ## use_bind
 

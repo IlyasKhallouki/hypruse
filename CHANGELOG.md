@@ -98,6 +98,18 @@ All notable changes to this project are documented here. The format follows
   passed where the real one is refused, and a rehearsed `up` said it
   would release a button that was never held. A dry `down` now rehearses
   its hold until a dry `up`, and a dry `up` with nothing held says so.
+- With `HYPRUSE_LAUNCH_A11Y=1`, a `launch` command with its own rule block
+  (`[float] foot`) on your workspace became `export ...; [float] foot`.
+  Hyprland reads a rule block only at the start, so the shell got
+  `[float]` as a command and exited, and nothing opened. The block now
+  stays in front of the export. Such a command placed on a workspace,
+  which includes the agent's, never ran either, because Hyprland reads
+  one block and launch adds its own: it is now refused, saying why, and
+  so is a block with no closing `]`.
+- When no window appeared, `launch` answered "launched, but no new
+  window appeared", even when the shell could not run the command.
+  Hyprland does not report that, so the reply now says no window appeared
+  and that the command may not have run.
 
 ## [0.16.0] - 2026-11-30
 

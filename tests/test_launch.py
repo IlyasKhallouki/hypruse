@@ -126,6 +126,19 @@ def test_launch_event_timeout_message(monkeypatch, no_sleep):
     assert isinstance(out, str) and "no new window" in out
 
 
+def test_a_launch_with_no_window_does_not_claim_the_command_ran(monkeypatch, no_sleep):
+    # Hyprland answers ok to exec whatever the shell does next, so a command
+    # the shell could not run (exit 127, not found) read as "launched, but ..."
+    from hypruse import verbs
+
+    fake = FakeHyprctl([[EXISTING]])
+    _patch(monkeypatch, fake, stream=FakeStream(None))
+    out = server.launch("kwirte", wait_s=2)
+    assert not out.startswith("launched")
+    assert "Hyprland does not report whether the command ran" in out
+    assert verbs.exit_for("launch", out) == verbs.EXIT_NORESULT
+
+
 def test_wait_for_tool_matching(monkeypatch):
     hits = iter([("openwindow", {"address": "0xc", "class": "firefox", "title": "Docs"})])
 

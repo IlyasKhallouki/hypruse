@@ -549,7 +549,7 @@ def exit_for(tool: str, result: Any) -> int:
                 return EXIT_NORESULT
             return EXIT_ERROR if result.startswith("event socket unavailable") else EXIT_OK
         if tool == "launch":
-            return EXIT_NORESULT if result.startswith("launched, but no new window") else EXIT_OK
+            return EXIT_NORESULT if "no new window appeared within" in result else EXIT_OK
         if tool in ("ui", "marks"):
             return EXIT_NORESULT  # no tree, no matching elements, or the read failed
         if tool == "click_ui":  # a plain string is either the click, or why there was none

@@ -2396,10 +2396,31 @@ def _launch_and_wait(
 _A11Y_ENV = "ACCESSIBILITY_ENABLED=1 GNOME_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1"
 
 
+def _own_rule(command: str) -> tuple[str, str]:
+    """A command's own leading rule block (`[float] foot`) and the rest, as
+    Hyprland splits them (CExecutor::spawnWithRules): it trims the command,
+    takes a leading `[` up to the first `]` as window rules and runs the
+    rest through /bin/sh -c. It reads that one block only, and runs nothing
+    for a block that never closes, so that is refused here."""
+    text = command.strip()
+    if not text.startswith("["):
+        return "", command
+    end = text.find("]")
+    if end < 0:
+        raise ValueError(
+            f"{command!r} opens a [rule] block with no closing ], and Hyprland runs nothing "
+            "for it; close the block or leave it out"
+        )
+    return text[: end + 1], text[end + 1:].lstrip()
+
+
 def _with_a11y_env(command: str) -> str:
     if os.environ.get("HYPRUSE_LAUNCH_A11Y", "").lower() not in ("1", "true", "yes", "on"):
         return command
-    return f"export {_A11Y_ENV}; {command}"
+    # the command's own rule block stays first, where Hyprland reads it:
+    # behind the export it reached the shell as a command, which exits 127
+    own, rest = _own_rule(command)
+    return f"{own} export {_A11Y_ENV}; {rest}" if own else f"export {_A11Y_ENV}; {command}"
 
 
 @journal.journaled("act")
@@ -2423,6 +2444,7 @@ def launch(
     wait_s = min(max(wait_s, 1.0), 30.0)
     # refused here, not by hyprctl, so a dry run refuses what the real call would
     hyprctl.refuse_argument(command)
+    own_rule, _ = _own_rule(command)
     # Background mode: with no workspace, automatic mode and the guarantee
     # open the app on the next agent workspace that is off screen
     # (background=false refuses under the guarantee, here); the guarantee
@@ -2465,6 +2487,15 @@ def launch(
                    else "; pass background=false to open it on the human's workspace")
             )
     rule = f"[workspace {_workspace(workspace)} silent] " if workspace else ""
+    if rule and own_rule:
+        raise ValueError(
+            f"the command starts with its own [rule] block, {own_rule}, and launch places the "
+            f"app with {rule.strip()}; Hyprland reads only the first block, so yours would "
+            "run as a shell command and fail. Leave it out and shape the window once it is "
+            "open (hypr toggle_floating, place_window, resize_window)"
+            + ("" if mode == bg.GUARANTEE
+               else ", or pass background=false with no workspace to run the command as given")
+        )
     if hinput.held_down() and (not rule or any(
         bg.matches(workspace, ws) for ws in _shown_workspaces(hyprctl.query("monitors"))
     )):
@@ -2478,8 +2509,10 @@ def launch(
     win = _launch_and_wait(rule + spawn, wait_s, accept)
     if win is None:
         return (
-            f"launched, but no new window appeared within {wait_s:.0f}s, slow or "
-            "single-instance apps may open late and on their own workspace; call "
+            f"no new window appeared within {wait_s:.0f}s, and Hyprland does not report "
+            "whether the command ran: one the shell could not run (a misspelled program, "
+            "or one not on Hyprland's PATH) fails without a word. A slow or "
+            "single-instance app may also open late and on its own workspace; call "
             "desktop() to find the window, then hypr move_window if needed"
         )
     # owned-set for `launched` confinement; tag + notify when HYPRUSE_MARK

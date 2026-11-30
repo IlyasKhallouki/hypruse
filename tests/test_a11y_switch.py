@@ -324,3 +324,81 @@ def test_a_dry_run_shows_the_export(monkeypatch):
     out = server.launch("kwrite", workspace="2")
     assert "would run [workspace 2 silent] " + ENV + "kwrite" in out
     assert dispatched == []
+
+
+def _launch_unplaced(monkeypatch, command):
+    """launch(command) with no workspace and background mode off, so no
+    placement rule; the window opens on the human's workspace."""
+    landed = dict(KWRITE, workspace={"id": 1, "name": "1"})
+    snapshots = [[BEFORE], [BEFORE, landed]]
+    dispatched = []
+
+    def query(what):
+        assert what == "clients"
+        return snapshots[0] if len(snapshots) == 1 else snapshots.pop(0)
+
+    monkeypatch.setattr(server.hyprctl, "query", query)
+    monkeypatch.setattr(server.hyprctl, "dispatch", lambda *a: dispatched.append(a))
+    monkeypatch.setattr(server.events, "EventStream", NoSocket)
+    monkeypatch.setattr(server.time, "sleep", lambda s: None)
+    return server.launch(command), dispatched
+
+
+@pytest.mark.parametrize("command, rule", [
+    ("[float] kwrite", "[float]"),
+    ("  [float; size 800 600] kwrite", "[float; size 800 600]"),
+])
+def test_a_commands_own_rule_stays_in_front_of_the_export(monkeypatch, command, rule):
+    # Hyprland takes a rule block only at the start of the command: behind the
+    # export it reached /bin/sh, which exits 127 ("[float]: not found")
+    monkeypatch.setenv("HYPRUSE_LAUNCH_A11Y", "1")
+    out, dispatched = _launch_unplaced(monkeypatch, command)
+    assert dispatched == [("exec", f"{rule} " + ENV + "kwrite")]
+    assert out["address"] == "0xb"
+
+
+def test_a_commands_own_rule_is_left_alone_without_the_export(monkeypatch):
+    out, dispatched = _launch_unplaced(monkeypatch, "[float] kwrite")
+    assert dispatched == [("exec", "[float] kwrite")]
+
+
+@pytest.fixture
+def sends(monkeypatch):
+    """Every request to Hyprland recorded and none sent: a launch that got
+    past its checks would otherwise reach the compositor running the suite."""
+    sent = []
+    monkeypatch.setattr(server.hyprctl, "dispatch", lambda *a: sent.append(a))
+    monkeypatch.setattr(server.hyprctl, "_run", lambda *a: sent.append(a) or "ok")
+    monkeypatch.setattr(server.hyprctl, "query", lambda what: [])
+    monkeypatch.setattr(server.events, "EventStream", NoSocket)
+    monkeypatch.setattr(server.time, "sleep", lambda s: None)
+    return sent
+
+
+@pytest.mark.parametrize("a11y", [None, "1"])
+@pytest.mark.parametrize("dry", [None, "1"])
+def test_a_placed_launch_refuses_a_command_with_its_own_rule(monkeypatch, sends, a11y, dry):
+    # Hyprland reads one rule block, so behind [workspace 2 silent] the
+    # command's own block reached /bin/sh, and the launch timed out
+    for var, value in (("HYPRUSE_LAUNCH_A11Y", a11y), ("HYPRUSE_DRYRUN", dry)):
+        if value:
+            monkeypatch.setenv(var, value)
+    with pytest.raises(ValueError, match=r"its own \[rule\]") as exc:
+        server.launch("[float] kwrite", workspace="2", wait_s=1)
+    assert "background=false" in str(exc.value)
+    assert sends == []
+
+
+def test_under_the_guarantee_the_refusal_offers_no_foreground(monkeypatch, sends):
+    monkeypatch.setenv("HYPRUSE_BACKGROUND", "1")
+    with pytest.raises(ValueError, match=r"its own \[rule\]") as exc:
+        server.launch("[float] kwrite", wait_s=1)  # placed on the next agent workspace
+    assert "background=false" not in str(exc.value)
+    assert sends == []
+
+
+def test_a_rule_block_that_never_closes_is_refused(sends):
+    # Hyprland runs nothing for it, and the launch timed out
+    with pytest.raises(ValueError, match=r"no closing \]"):
+        server.launch("[float kwrite", wait_s=1)
+    assert sends == []

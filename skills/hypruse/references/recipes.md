@@ -383,8 +383,8 @@ This is the one refusal with a built-in retry: run `hypruse desktop` (or
 refuses again, the human is using the desktop: stop and ask.
 
 **Timeouts (exit 4).** `wait_for` prints `timeout: no matching ... event
-within 10s`; `launch` prints `launched, but no new window appeared within
-8s...`; `sequence` prints `time budget (30s) reached before step N`. First
+within 10s`; `launch` prints `no new window appeared within 8s...`;
+`sequence` prints `time budget (30s) reached before step N`. First
 check `desktop`: the thing may already have happened before the wait
 subscribed (`already:` covers only filtered `window_close`, `workspace` and
 `layer_open`), or the app may have opened on its own workspace. Then raise
