@@ -153,6 +153,13 @@ All notable changes to this project are documented here. The format follows
   could pull you to the agent's workspace. Hyprland reports a window's
   `focus_on_activate` as false whenever nothing set it on that window, and
   hypruse read that false as off.
+- A `sequence` step with an unknown `op`, or with a missing or misspelled
+  `action` or `event`, failed only when its turn came, after the steps
+  before it had already clicked or typed. Every step is now checked before
+  step 0 runs, and the call is refused with the step's number and the
+  values that step accepts. A step's own `then` is still ignored, as
+  before. Thanks to @Alelau18, whose fork showed every sequence step
+  checked before the first one runs.
 
 ## [0.15.3] - 2026-11-29
 

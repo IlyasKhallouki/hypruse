@@ -2,6 +2,7 @@
 effort) when the desktop changes structurally between steps."""
 
 import json
+from typing import get_args
 
 import pytest
 
@@ -55,7 +56,7 @@ def wired(monkeypatch):
 
     def fake_dispatch(step):
         ran.append(step)
-        if step.get("op") == "boom":
+        if step.get("name") == "boom":
             raise RuntimeError("kaboom")
         return f"{step.get('op')} ok"
 
@@ -343,10 +344,16 @@ def test_final_drain_reports_last_step_change(wired, monkeypatch):
 
 
 def test_stops_on_step_error(wired, monkeypatch):
+    # a step that passes the up-front check and then fails while running
+    # still stops the run, and the steps after it do not run
     _stream(monkeypatch, [])
-    steps = [{"op": "pointer", "action": "move", "x": 1, "y": 1}, {"op": "boom"}, {"op": "hypr"}]
+    steps = [
+        {"op": "pointer", "action": "move", "x": 1, "y": 1},
+        {"op": "click_ui", "name": "boom"},
+        {"op": "hypr", "action": "workspace", "workspace": "2"},
+    ]
     out = srv.sequence(steps, then="none")
-    assert [s["op"] for s in wired] == ["pointer", "boom"]
+    assert [s["op"] for s in wired] == ["pointer", "click_ui"]
     assert "ERROR kaboom" in _head(out) and "step 1 raised" in _head(out)
 
 
@@ -484,3 +491,69 @@ def test_sequence_background_applies_to_every_step_that_takes_it(wired):
     assert wired[0]["background"] is True
     assert wired[1]["background"] is False  # a step's own choice wins
     assert "background" not in wired[2]  # hypr takes no background
+
+
+# --- every step is checked before step 0 runs -------------------------------
+
+
+@pytest.fixture
+def never_started(monkeypatch):
+    """Opening the event stream is the run's first act: fail if it happens."""
+
+    def started():
+        raise AssertionError("the sequence started before every step was checked")
+
+    monkeypatch.setattr(srv.events, "EventStream", started)
+
+
+@pytest.mark.parametrize(
+    "bad,reason",
+    [
+        ({"op": "teleport"},
+         "unknown step op 'teleport': pointer|keyboard|hypr|wait_for|click_ui"),
+        ({"op": "pointer", "action": "clik", "x": 1, "y": 1},
+         "unknown action 'clik' for a pointer step: move|click|drag|scroll"),
+        ({"op": "keyboard", "action": "tpye", "text": "hi"},
+         "unknown action 'tpye' for a keyboard step: type|key"),
+        ({"op": "hypr", "action": "workspce", "workspace": "2"},
+         "unknown action 'workspce' for a hypr step: workspace|focus_window"),
+        ({"op": "wait_for", "event": "window_opened"},
+         "unknown event 'window_opened' for a wait_for step: window_open|window_close"),
+        ({"op": "keyboard", "keys": "enter"}, "a keyboard step needs action: type|key"),
+        ({"op": "wait_for", "match": "kitty"}, "a wait_for step needs event: window_open"),
+    ],
+    ids=["op", "pointer", "keyboard", "hypr", "wait_for", "no-action", "no-event"],
+)
+def test_a_bad_later_step_is_refused_before_step_zero(wired, never_started, bad, reason):
+    steps = [{"op": "pointer", "action": "click", "x": 1, "y": 2}, bad]
+    with pytest.raises(ValueError) as exc:
+        srv.sequence(steps, then="none")
+    assert wired == []  # step 0, a valid click, never ran
+    msg = str(exc.value)
+    assert msg.startswith("step 1: ") and reason in msg
+    assert msg.endswith("; nothing was done")
+
+
+_ACCEPTED = (
+    [{"op": "pointer", "action": a} for a in get_args(srv.PointerAction)]
+    + [{"op": "keyboard", "action": a} for a in get_args(srv.KeyboardAction)]
+    + [{"op": "hypr", "action": a} for a in get_args(srv.HyprAction)]
+    + [{"op": "wait_for", "event": e} for e in get_args(srv.WaitEvent)]
+    + [{"op": "click_ui", "name": "Save"}]
+)
+
+
+@pytest.mark.parametrize(
+    "step", _ACCEPTED,
+    ids=[f"{s['op']}-{s.get('action') or s.get('event') or 'name'}" for s in _ACCEPTED],
+)
+def test_every_value_the_tools_accept_passes_the_check(step):
+    srv._check_steps([step])  # raises nothing
+
+
+def test_a_steps_own_then_is_still_not_checked(wired, monkeypatch):
+    # _dispatch_step drops a step's `then`, so refusing one would break calls that work
+    _stream(monkeypatch, [])
+    steps = [{"op": "keyboard", "action": "key", "keys": "esc", "then": "Desktop"}]
+    out = srv.sequence(steps, then="none")
+    assert [s["op"] for s in wired] == ["keyboard"] and "all 1/1" in _head(out)

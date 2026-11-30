@@ -2707,6 +2707,43 @@ def _dispatch_step(step: dict[str, Any]) -> Any:
         raise ValueError(f"bad args for {op!r} step: {exc}") from exc
 
 
+# The closed value each step op takes, from the Literal types that make the
+# same values enums in the tools' schemas. A step is a plain dict inside
+# `steps`, so the SDK's enum check never reaches it.
+_SEQ_CLOSED: dict[str, tuple[str, tuple[str, ...]]] = {
+    "pointer": ("action", get_args(PointerAction)),
+    "keyboard": ("action", get_args(KeyboardAction)),
+    "hypr": ("action", get_args(HyprAction)),
+    "wait_for": ("event", get_args(WaitEvent)),
+}
+
+
+def _step_problem(step: dict[str, Any]) -> str | None:
+    """Why a step cannot run whatever the desktop looks like, or None."""
+    op = step.get("op")
+    if not isinstance(op, str) or op not in _SEQ_HANDLERS:
+        return f"unknown step op {op!r}: {'|'.join(_SEQ_HANDLERS)}"
+    if op not in _SEQ_CLOSED:
+        return None
+    key, allowed = _SEQ_CLOSED[op]
+    if key not in step:
+        return f"a {op} step needs {key}: {'|'.join(allowed)}"
+    if step[key] not in allowed:
+        return f"unknown {key} {step[key]!r} for a {op} step: {'|'.join(allowed)}"
+    return None
+
+
+def _check_steps(steps: list[dict[str, Any]]) -> None:
+    """Refuse an unknown op, or a missing or unknown action or event, in ANY
+    step before step 0 runs. Found only when its turn came, a typo in step 3
+    left steps 0 to 2 delivered. A step's own `then` is not checked:
+    _dispatch_step drops it, so refusing it would break calls that work."""
+    for i, step in enumerate(steps):
+        problem = _step_problem(step)
+        if problem is not None:
+            raise ValueError(f"step {i}: {problem}; nothing was done")
+
+
 def _unexpected(drained, expected_sigs, wait_names):
     """Watched events that are neither caused by the prior step nor awaited
     by the next one."""
@@ -2787,6 +2824,7 @@ def sequence(
         raise ValueError("sequence needs at least one step")
     if len(steps) > _SEQ_MAX_STEPS:
         raise ValueError(f"sequence too long ({len(steps)} steps, max {_SEQ_MAX_STEPS})")
+    _check_steps(steps)
 
     stream = None
     if stop_on_change:
