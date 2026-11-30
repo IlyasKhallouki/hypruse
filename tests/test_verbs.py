@@ -337,7 +337,10 @@ def test_no_result_is_exit_four():
     assert verbs.exit_for("wait_for", "timeout: no matching window_open event within 5s") == 4
     assert verbs.exit_for("wait_for", "event socket unavailable: gone") == 1
     assert verbs.exit_for("wait_for", {"event": "openwindow"}) == 0
-    assert verbs.exit_for("launch", "launched, but no new window appeared within 8s, ...") == 4
+    assert verbs.exit_for("launch", "no new window appeared within 8s, and Hyprland ...") == 4
+    # the launch timeout is its whole reply, so the phrase anywhere else (a
+    # command's own text) is not one
+    assert verbs.exit_for("launch", "ran echo 'no new window appeared within 1s'") == 0
     assert verbs.exit_for("launch", {"address": "0x1"}) == 0
     assert verbs.exit_for("ui", "kitty exposes no accessibility tree; use screenshot") == 4
     assert verbs.exit_for("ui", [{"role": "push button"}]) == 0
