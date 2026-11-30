@@ -1186,6 +1186,10 @@ def keyboard(
     how = ""
     if chords is not None:
         how = " with sendshortcut (an XWayland window)" if xwayland else " with sendshortcut"
+    else:
+        # wtype's keycodes reach Hyprland's binds: refuse before the dry run
+        # and before the focus change, when a bind waits on one of them
+        hinput.check_wtype_binds(action, text, keys)
     # focusing the target is itself a visible change to the seat, so the
     # dry run stops short of it, not just short of the keystrokes
     if journal.dry_run():

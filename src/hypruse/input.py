@@ -24,7 +24,7 @@ import time
 from collections.abc import Callable, Iterator
 from typing import Any
 
-from hypruse import hyprctl, journal
+from hypruse import hyprctl, journal, keymap
 from hypruse.wire import (
     BUTTONS,
     KEYCODE_BASE,
@@ -555,6 +555,111 @@ def check_mods(
                     "nothing was done"
                 )
     return names
+
+
+# --- what wtype's keycodes would run ------------------------------------------
+
+# Hyprland's modmask bit for each modifier wtype holds (`wtype -M`): wtype
+# announces them as XKB masks on a keymap with the complete compat section,
+# where they are Shift, Control, Mod1, Mod4 and Mod5.
+_WTYPE_MOD_BIT = {"shift": 1, "ctrl": 4, "alt": 8, "logo": 64, "altgr": 128}
+_FIRST_WTYPE_CODE = 9  # wtype's first key: evdev 1, plus XKB's offset
+
+
+def _bind_flag(bind: dict[str, Any], name: str) -> bool:
+    return bind.get(name) in (True, "true", 1)
+
+
+def _current_submap() -> str | None:
+    """The submap the human is in, "" for the default one; None when
+    Hyprland cannot say, so that every submap counts."""
+    try:
+        name = hyprctl.query("submap")
+    except Exception:
+        return None
+    if not isinstance(name, str):
+        return None
+    return "" if name in ("", "default") else name
+
+
+def check_wtype_binds(action: str, text: str = "", keys: str = "") -> None:
+    """Refuse keys that would go through wtype when a Hyprland bind waits
+    on one of its keycodes.
+
+    wtype uploads a keymap of its own: the N different characters of a text
+    take keycodes 9 to 8+N in order, and a combo's key takes keycode 9, with
+    its modifiers announced as a mask. Hyprland 0.57.1 matches binds on
+    those keycodes and on the symbol the global keymap has there, not on
+    what wtype means (CKeybindManager::onKeyEvent, src/keybinds/Manager.cpp:
+    207-208), unless input:resolve_binds_by_sym is on, where the symbol is
+    wtype's own. So typing "ab" ran a bind on Escape and one on the 1 key,
+    and a long text reached F10. Every submap the human is in counts, a
+    universal bind and a catch-all one too, and a bind that passes the key
+    on as well: its action runs all the same. On the global keymap keycode
+    9 is also Escape, which ends a drag and drop, so this refuses while a
+    `pointer down` holds a button too."""
+    if action == "type":
+        chars = list(dict.fromkeys(text))
+        mask = 0
+    else:
+        mods, key = parse_combo(keys)
+        if key is None:
+            return  # a bare modifier tap: wtype sends no key at all
+        chars, mask = [key], sum(_WTYPE_MOD_BIT.get(m, 0) for m in dict.fromkeys(mods))
+    last = _FIRST_WTYPE_CODE + len(chars) - 1
+    span = (f"keycode {_FIRST_WTYPE_CODE}" if last == _FIRST_WTYPE_CODE
+            else f"keycodes {_FIRST_WTYPE_CODE} to {last}")
+    what = (f"the text goes through wtype, which types its {len(chars)} different "
+            f"characters on {span}" if action == "type"
+            else f"{keys} goes through wtype, which presses it on {span}")
+    nothing = "nothing was typed" if action == "type" else "nothing was pressed"
+    if held_down():
+        raise InputError(
+            f"{what}, and Hyprland reads keycode 9 as Escape, which ends the drag the "
+            f"{held_down()} button held by pointer down is making; {nothing}")
+    binds = hyprctl.query("binds")
+    if not isinstance(binds, list):
+        return
+    submap = _current_submap()
+    by_sym = _binds_by_sym()
+    layout = hyprctl.active_layout()
+    kmap = keymap.for_layout(*layout)
+    # what a bind is matched against at each of wtype's keycodes
+    syms = ([keymap.char_keysym(ch) if action == "type" else keymap.keysym(ch)
+             for ch in chars] if by_sym else [])
+    for b in binds:
+        if b.get("mouse") or str(b.get("key") or "").startswith(("mouse", "switch:")):
+            continue
+        if submap is not None and not _bind_flag(b, "submap_universal") \
+                and (b.get("submap") or "") != submap:
+            continue
+        does = b.get("description") or b.get("dispatcher") or "a bind"
+        if _bind_flag(b, "catch_all"):
+            raise InputError(f"{what}, and the Hyprland submap the human is in catches "
+                             f"every key ({does}); {nothing}")
+        try:
+            if int(b.get("modmask") or 0) != mask:
+                continue
+            code = int(b.get("keycode") or 0)
+        except (TypeError, ValueError):
+            continue
+        name = str(b.get("key") or "")
+        if not code and name.startswith("code:") and name[5:].isdigit():
+            code = int(name[5:])
+        if code:
+            hit = [code] if _FIRST_WTYPE_CODE <= code <= last else []
+        elif by_sym:
+            want = keymap.keysym(name)
+            hit = [_FIRST_WTYPE_CODE + i for i, s in enumerate(syms) if want and s == want]
+        else:
+            hit = sorted(c for c in kmap.codes_of(name) if _FIRST_WTYPE_CODE <= c <= last)
+        if hit:
+            shown = name or f"code:{code}"
+            fewer = (f"; a call with fewer than {hit[0] - 8} different characters stays "
+                     "below it" if action == "type" and hit[0] > _FIRST_WTYPE_CODE else "")
+            raise InputError(
+                f"{what}, and the Hyprland config binds keycode {hit[0]} ({shown}: {does}), "
+                f"which Hyprland would run; {nothing}{fewer}")
 
 
 _check_button = check_button  # the private names predate the dry run

@@ -60,6 +60,13 @@ All notable changes to this project are documented here. The format follows
   bind, and moves no focus. Text with a character the layout lacks, a
   key the layout lacks, and keys while the keyboard is on another layout
   still go through wtype, which types them exactly.
+- What still goes through wtype (the text, key and layout cases above,
+  and keys while a launcher or lock screen holds the keyboard) is now
+  refused before anything is typed when a Hyprland bind in the submap you
+  are in waits on one of wtype's keycodes with the modifiers it holds.
+  The refusal names the keycode and the bind. It is also refused while a
+  `pointer down` holds a button, since Hyprland reads wtype's first key
+  as Escape and that ends the drag.
 - `hypr` `toggle_pin`, `maximize`, `fullscreen` and `toggle_floating`
   with no target act on the focused window. When hypruse could not read
   which window that was, it skipped the confinement and floating checks

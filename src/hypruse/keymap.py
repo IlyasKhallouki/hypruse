@@ -59,6 +59,7 @@ def _lib() -> ctypes.CDLL | None:
         ("xkb_state_update_mask", ctypes.c_int, [vp, u32, u32, u32, u32, u32, u32]),
         ("xkb_state_key_get_one_sym", u32, [vp, u32]),
         ("xkb_keysym_to_utf32", u32, [u32]),
+        ("xkb_utf32_to_keysym", u32, [u32]),
         ("xkb_keysym_get_name", ctypes.c_int, [u32, ctypes.c_char_p, ctypes.c_size_t]),
         ("xkb_keysym_from_name", u32, [ctypes.c_char_p, ctypes.c_int]),
     ]:
@@ -70,6 +71,7 @@ class Keymap:
     def __init__(self, layout: str, variant: str = "", options: str = ""):
         self._table: dict[str, tuple[str, str]] = {}
         self._bases: set[str] = set()
+        self._plain: dict[int, int] = {}
         lib = _lib()
         if lib is None:
             return
@@ -84,7 +86,7 @@ class Keymap:
         """The chords of a keymap given as XKB text, the form Hyprland hands
         to apps; the tests pin their layouts this way."""
         self = cls.__new__(cls)
-        self._table, self._bases = {}, set()
+        self._table, self._bases, self._plain = {}, set(), {}
         lib = _lib()
         if lib is not None:
             ctx = lib.xkb_context_new(0)
@@ -104,6 +106,7 @@ class Keymap:
         bare = lib.xkb_state_new(km)
         plain = {kc: lib.xkb_state_key_get_one_sym(bare, kc) for kc in codes}
         lib.xkb_state_unref(bare)
+        self._plain = {kc: sym for kc, sym in plain.items() if sym}
         last = {sym: kc for kc, sym in plain.items() if sym}  # the last key wins
         held = lib.xkb_state_new(km)
         masks = [_mask(lib, km, mods) for mods in _LEVEL_MODS]
@@ -146,6 +149,33 @@ class Keymap:
         sym = lib.xkb_keysym_from_name(name.encode(), 0)
         ch = lib.xkb_keysym_to_utf32(sym) if sym else 0
         return self.chord(chr(ch)) if ch and chr(ch).isprintable() else None
+
+
+    def codes_of(self, name: str) -> frozenset[int]:
+        """The keycodes whose plain symbol is the keysym NAME, in any case:
+        where Hyprland finds a bind on that name, since it matches binds on
+        each key's symbol with no modifier held."""
+        sym = keysym(name)
+        return frozenset(kc for kc, s in self._plain.items() if sym and s == sym)
+
+
+def keysym(name: str) -> int:
+    """The keysym of NAME, read in any case as Hyprland reads a bind's key;
+    0 when there is none, or no libxkbcommon."""
+    lib = _lib()
+    return lib.xkb_keysym_from_name(name.encode(), _CASE_INSENSITIVE) if lib else 0
+
+
+_WTYPE_REMAP = {"\n": "Return", "\t": "Tab", "\x1b": "Escape"}  # wtype's remap_table
+
+
+def char_keysym(char: str) -> int:
+    """The keysym wtype gives `char`: libxkbcommon's, but Return, Tab and
+    Escape for a newline, a tab and an escape."""
+    if char in _WTYPE_REMAP:
+        return keysym(_WTYPE_REMAP[char])
+    lib = _lib()
+    return lib.xkb_utf32_to_keysym(ord(char)) if lib else 0
 
 
 def _mask(lib: ctypes.CDLL, km: int, mods: str) -> int:

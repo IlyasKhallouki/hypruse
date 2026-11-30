@@ -537,3 +537,136 @@ def test_xwayland_keys_leave_the_seat_remembered(xwayland, monkeypatch):
     monkeypatch.setattr(srv.trust, "remember_seat", lambda: remembered.append(True))
     srv.keyboard("type", text="hi", window="0xabc")
     assert remembered == [True]
+
+
+# --- what still goes through wtype ------------------------------------------
+# wtype puts the N different characters of a text on keycodes 9 to 8+N, and
+# a combo's key on keycode 9, with its modifiers announced on their own.
+# Hyprland reads those keycodes on the global keymap (9 is Escape, 76 is
+# F10) and runs any bind it finds there, so the wtype path is refused before
+# anything is typed when a bind waits on one of them.
+
+def _bind(key="", keycode=0, modmask=0, submap="", **more):
+    return {"key": key, "keycode": keycode, "modmask": modmask, "submap": submap,
+            "submap_universal": "false", "mouse": False, "catch_all": False,
+            "non_consuming": True, "release": False, "description": "",
+            "dispatcher": "HL.Dispatcher(exec_cmd)", "arg": "1", **more}
+
+
+@pytest.fixture
+def binds(stub, monkeypatch):
+    """The Hyprland config's binds, and the submap the human is in."""
+    state = {"binds": [], "submap": "default", "by_sym": False}
+    prev = srv.hyprctl.query
+
+    def query(cmd):
+        if cmd == "binds":
+            return state["binds"]
+        if cmd == "submap":
+            return state["submap"]
+        if cmd == "getoption input:resolve_binds_by_sym":
+            return {"int": int(state["by_sym"])}
+        return prev(cmd)
+
+    monkeypatch.setattr(srv.hyprctl, "query", query)
+    return state
+
+
+@pytest.mark.parametrize("bind", [_bind(keycode=9), _bind(key="Escape"), _bind(key="escape")],
+                         ids=["code", "name", "lower case name"])
+def test_wtype_text_is_refused_when_a_bind_waits_on_its_first_keycode(stub, binds, bind):
+    binds["binds"] = [bind]
+    with pytest.raises(srv.hinput.InputError, match="keycode 9") as err:
+        srv.keyboard("type", text="ok上", window="0xabc")
+    assert "nothing was typed" in str(err.value)
+    assert stub["typed"] == [] and stub["dispatch"] == []  # refused before focusing
+
+
+def test_wtype_text_is_refused_when_its_characters_reach_a_bound_key(stub, binds):
+    # the 68th different character lands on keycode 76, F10 on every layout
+    binds["binds"] = [_bind(key="F10", description="toggle mute")]
+    many = "".join(chr(c) for c in range(0x4E00, 0x4E00 + 68))
+    srv.keyboard("type", text=many[:67], window="0xabc")  # keycodes 9 to 75
+    assert stub["typed"] == [many[:67]]
+    with pytest.raises(srv.hinput.InputError, match="keycode 76.*toggle mute"):
+        srv.keyboard("type", text=many, window="0xabc")
+    assert stub["typed"] == [many[:67]]
+
+
+def test_a_bind_with_modifiers_does_not_stop_wtype_text(stub, binds):
+    # wtype holds no modifier while it types text
+    binds["binds"] = [_bind(keycode=9, modmask=4), _bind(key="Escape", modmask=5)]
+    srv.keyboard("type", text="ok上", window="0xabc")
+    assert stub["typed"] == ["ok上"]
+
+
+def test_a_wtype_combo_is_refused_when_a_bind_holds_its_modifiers_on_keycode_9(stub, binds):
+    binds["binds"] = [_bind(keycode=9, modmask=4)]
+    with pytest.raises(srv.hinput.InputError, match="keycode 9"):
+        srv.keyboard("key", keys="ctrl+eacute", window="0xabc")
+    srv.keyboard("key", keys="eacute", window="0xabc")  # no ctrl: that bind waits for ctrl
+    assert stub["keys"] == ["eacute"]
+
+
+def test_a_bind_in_another_submap_does_not_stop_wtype(stub, binds):
+    binds["binds"] = [_bind(keycode=9, submap="resize")]
+    srv.keyboard("type", text="ok上", window="0xabc")
+    assert stub["typed"] == ["ok上"]
+    binds["submap"] = "resize"  # the human is in it now
+    with pytest.raises(srv.hinput.InputError, match="keycode 9"):
+        srv.keyboard("type", text="ok上", window="0xabc")
+
+
+def test_a_universal_bind_and_a_catch_all_count_in_the_submap_the_human_is_in(stub, binds):
+    binds["submap"] = "resize"
+    binds["binds"] = [_bind(keycode=9, submap="", submap_universal="true")]
+    with pytest.raises(srv.hinput.InputError, match="keycode 9"):
+        srv.keyboard("type", text="ok上", window="0xabc")
+    binds["binds"] = [_bind(submap="resize", catch_all=True)]
+    with pytest.raises(srv.hinput.InputError, match="catches every key"):
+        srv.keyboard("type", text="ok上", window="0xabc")
+    assert stub["typed"] == []
+
+
+def test_with_binds_resolved_by_symbol_wtype_text_is_checked_by_its_characters(stub, binds):
+    # input:resolve_binds_by_sym reads wtype's key as the character it types
+    binds["by_sym"] = True
+    binds["binds"] = [_bind(key="k")]
+    with pytest.raises(srv.hinput.InputError, match="keycode 10"):
+        srv.keyboard("type", text="ok上", window="0xabc")
+    binds["binds"] = [_bind(key="Escape")]  # keycode 9 is "o" there, not Escape
+    srv.keyboard("type", text="ok上", window="0xabc")
+    assert stub["typed"] == ["ok上"]
+
+
+def test_a_bind_on_a_key_sendshortcut_sends_never_stops_it(stub, binds):
+    binds["binds"] = [_bind(keycode=9), _bind(keycode=10)]
+    srv.keyboard("type", text="ab", window="0xabc")
+    assert stub["shortcuts"] == [("", "a", ""), ("", "b", "")]
+
+
+def test_the_wtype_check_runs_in_a_dry_run_too(stub, binds, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    binds["binds"] = [_bind(keycode=9)]
+    with pytest.raises(srv.hinput.InputError, match="keycode 9"):
+        srv.keyboard("type", text="ok上", window="0xabc")
+
+
+def test_a_launcher_gets_wtype_text_only_when_no_bind_waits_on_its_keycodes(stub, binds,
+                                                                            monkeypatch):
+    _with_layers(monkeypatch, LAUNCHER_LAYERS)
+    binds["binds"] = [_bind(keycode=10)]
+    with pytest.raises(srv.hinput.InputError, match="keycode 10"):
+        srv.keyboard("type", text="firefox")
+    srv.keyboard("type", text="f")
+    assert stub["typed"] == ["f"]
+
+
+def test_wtype_is_refused_while_a_down_holds_a_button(stub, binds, monkeypatch):
+    # keycode 9 is Escape on the global keymap, which ends a drag and drop
+    monkeypatch.setattr(srv.hinput, "_down", "left")
+    with pytest.raises(srv.hinput.InputError, match="Escape.*held"):
+        srv.keyboard("type", text="ok上")
+    assert stub["typed"] == []
+    srv.keyboard("type", text="ok")  # sendshortcut passes Hyprland's Escape check
+    assert stub["shortcuts"] == [("", "o", ""), ("", "k", "")]
