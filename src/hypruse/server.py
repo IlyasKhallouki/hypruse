@@ -61,11 +61,11 @@ Launchers, bars, popups and on-screen keyboards are layers, not
 windows, and a listed layer may be dormant, so `screenshot` when
 visibility matters. To click a control in an app, call `click_ui`
 first: it finds the control in the accessibility tree and clicks it in
-one call, or with value= or text= sets a slider, spin button or whole
-text field with no pointer. `ui` lists controls with their current
-values; `marks` shows a numbered screenshot, then `click_ui(mark=N)`.
-When an app exposes no tree (terminals, canvas UIs, Chrome or Electron
-without a flag), use `screenshot`, `zoom` and `pointer`.
+one call; value= or text= sets a slider, spin button or whole text
+field. `ui` lists controls with their current values; `marks` shows a
+numbered screenshot, then `click_ui(mark=N)`. When an app exposes no
+tree (terminals, canvas UIs, Chrome or Electron without a flag), use
+`screenshot`, `zoom` and `pointer`.
 
 Acting tools take then='desktop'|'ui'|'screenshot' to return the result
 in the same call. `use_bind` runs a keybind from `binds`, except one
@@ -77,10 +77,9 @@ bare focus change, so give keyboard steps window=.
 
 Coordinates are Hyprland global logical pixels everywhere. Map a
 screenshot pixel back with its metadata: global = geometry[:2] + pixel /
-scale. If a screenshot comes back as a file path, read that file. For
-small targets: screenshot, estimate the point, `zoom` there, re-estimate
-by proportion on the zoomed image (scale about 1.0), click, then
-screenshot to confirm.
+scale. For small targets: screenshot, estimate the point, `zoom` there,
+re-estimate by proportion on the zoomed image (scale about 1.0), click,
+then screenshot to confirm.
 
 A refusal says why and what to do instead: follow it rather than
 retrying unchanged. The human shares the cursor and keyboard: finish
@@ -165,21 +164,32 @@ loop.
 Coordinates: one space everywhere, Hyprland global logical pixels
 (window `at`, cursor). Screenshots are pixel space: map back with
 global = geometry[:2] + image_pixel / scale, using the metadata's
-`scale` and `image` [w,h] (they already account for any downscaling).
-When screenshot returns a file path instead of an image, read that
-file."""
+`scale` and `image` [w,h] (they already account for any downscaling)."""
+
+FILE_MODE_NOTE = """
+
+Screenshots come back as file paths: read the file to see one."""
 
 DRYRUN_NOTE = """\
 
-DRY RUN IS ON for this session (HYPRUSE_DRYRUN): acting tools run every
-check, report what they WOULD do and deliver nothing, so the screen will
-not change. Do not retry because "it did not work"; report the plan, and
-the human replays it when satisfied."""
+DRY RUN IS ON (HYPRUSE_DRYRUN): acting tools run every check, report
+what they WOULD do and deliver nothing. Do not retry because "it did
+not work"; report the plan, and the human replays it when satisfied."""
+
+
+def _image_mode() -> bool:
+    """Captures go out as inline image blocks unless HYPRUSE_SCREENSHOT_MODE
+    is `file`. Claude Code, Claude Desktop and Codex show an MCP image to the
+    model; file mode is for a client that cannot, but can read a file."""
+    return os.environ.get("HYPRUSE_SCREENSHOT_MODE", "").strip().lower() != "file"
+
 
 READONLY = os.environ.get("HYPRUSE_READONLY", "").lower() in ("1", "true", "yes", "on")
 CLIPBOARD = os.environ.get("HYPRUSE_CLIPBOARD", "").lower() in ("1", "true", "yes", "on")
 
 _instructions = READONLY_INSTRUCTIONS if READONLY else INSTRUCTIONS + _background_instructions()
+if not _image_mode():
+    _instructions += FILE_MODE_NOTE
 if journal.dry_run() and not READONLY:  # read-only has nothing to simulate
     _instructions += DRYRUN_NOTE
 
@@ -267,10 +277,6 @@ def desktop() -> dict[str, Any]:
     # re-observation, so it re-arms the guard (as its error advises)
     trust.remember_seat()
     return snap
-
-
-def _image_mode() -> bool:
-    return os.environ.get("HYPRUSE_SCREENSHOT_MODE", "file") == "image"
 
 
 def _grab_env(

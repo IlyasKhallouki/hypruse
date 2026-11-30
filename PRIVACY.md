@@ -4,11 +4,11 @@ hypruse runs on your computer. It has no account, no server of its own and no te
 
 ## What it reads
 
-When your agent calls a tool, hypruse reads what that tool needs from your desktop: the window and workspace list, screenshots, the accessibility tree of an app (control names and their values), your keybinds and, only if you set `HYPRUSE_CLIPBOARD=1`, the clipboard. It hands the result to the agent that called it and to nothing else. If that agent is Claude, the data travels to Anthropic as part of your conversation, under Anthropic's terms.
+When your agent calls a tool, hypruse reads what that tool needs from your desktop: the window and workspace list, screenshots, the accessibility tree of an app (control names and their values), your keybinds and, only if you set `HYPRUSE_CLIPBOARD=1`, the clipboard. It hands the result to the agent that called it and to nothing else. If that agent is Claude, the data travels to Anthropic as part of your conversation, under Anthropic's terms. The client may also keep its own copy of each screenshot: Claude Code saves every image an MCP tool returns under `~/.claude/projects/`.
 
 ## What it keeps
 
-- In `$XDG_RUNTIME_DIR/hypruse/`, which lives in memory and is emptied when you log out: the newest 20 screenshots, the activity status file the Waybar module reads, and the small state the shell verbs share between calls (window addresses and mark numbers).
+- In `$XDG_RUNTIME_DIR/hypruse/`, which lives in memory and is emptied when you log out: the newest 20 screenshots it handed over as files (every capture a shell verb makes, and the MCP server's when `HYPRUSE_SCREENSHOT_MODE=file`), the activity status file the Waybar module reads, and the small state the shell verbs share between calls (window addresses and mark numbers).
 - A screenshot the agent was asked to save somewhere else, at the path it named.
 - Only if you set `HYPRUSE_JOURNAL`: a log of tool calls in `$XDG_STATE_HOME/hypruse/journal.ndjson`, rotated to one old generation. It records that the agent looked, never what it saw. Typed and copied text is stored as a length and a digest unless you also set `HYPRUSE_JOURNAL_TEXT`.
 

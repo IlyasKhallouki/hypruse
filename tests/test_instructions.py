@@ -8,7 +8,10 @@ import pytest
 from hypruse import server as srv
 
 BUDGET = 3500
-_VARS = ("HYPRUSE_READONLY", "HYPRUSE_BACKGROUND", "HYPRUSE_DRYRUN", "HYPRUSE_AGENT_WORKSPACES")
+_VARS = (
+    "HYPRUSE_READONLY", "HYPRUSE_BACKGROUND", "HYPRUSE_DRYRUN", "HYPRUSE_AGENT_WORKSPACES",
+    "HYPRUSE_SCREENSHOT_MODE",
+)
 LONG_WORKSPACES = ",".join(str(n) for n in range(99, 59, -1))  # 40 workspaces, 119 characters
 
 
@@ -30,7 +33,9 @@ def reload_with(monkeypatch):
 @pytest.mark.parametrize("readonly", [None, "1"])
 @pytest.mark.parametrize("background", [None, "1", "0"])
 @pytest.mark.parametrize("dryrun", [None, "1"])
-def test_instructions_fit_in_every_mode(reload_with, readonly, background, dryrun):
+@pytest.mark.parametrize("screenshot_mode", [None, "file"])
+def test_instructions_fit_in_every_mode(reload_with, readonly, background, dryrun,
+                                        screenshot_mode):
     env = {"HYPRUSE_AGENT_WORKSPACES": LONG_WORKSPACES}
     if readonly:
         env["HYPRUSE_READONLY"] = readonly
@@ -38,6 +43,8 @@ def test_instructions_fit_in_every_mode(reload_with, readonly, background, dryru
         env["HYPRUSE_BACKGROUND"] = background
     if dryrun:
         env["HYPRUSE_DRYRUN"] = dryrun
+    if screenshot_mode:
+        env["HYPRUSE_SCREENSHOT_MODE"] = screenshot_mode
     text = reload_with(env)._instructions
     assert len(text) <= BUDGET, f"{len(text)} characters"
 
@@ -71,3 +78,19 @@ def test_one_long_workspace_name_is_marked_as_cut(reload_with):
     assert "HYPRUSE_AGENT_WORKSPACES=name:" in text
     assert "x" * 50 not in text
     assert ",..." not in text
+
+
+@pytest.mark.parametrize("readonly", [None, "1"])
+def test_inline_images_need_no_word_about_files(reload_with, readonly):
+    text = " ".join(reload_with({"HYPRUSE_READONLY": readonly} if readonly else {})
+                    ._instructions.split())
+    assert "file path" not in text
+
+
+@pytest.mark.parametrize("readonly", [None, "1"])
+def test_file_mode_tells_the_agent_to_read_the_file(reload_with, readonly):
+    env = {"HYPRUSE_SCREENSHOT_MODE": "file"}
+    if readonly:
+        env["HYPRUSE_READONLY"] = readonly
+    text = " ".join(reload_with(env)._instructions.split())
+    assert "Screenshots come back as file paths: read the file to see one." in text

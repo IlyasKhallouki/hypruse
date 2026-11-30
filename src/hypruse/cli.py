@@ -316,7 +316,10 @@ def _mode_note() -> tuple[bool, str]:
     parts = []
     if os.environ.get("HYPRUSE_READONLY", "").lower() in ("1", "true", "yes", "on"):
         parts.append("READ-ONLY mode")
-    parts.append(f"screenshots: {os.environ.get('HYPRUSE_SCREENSHOT_MODE', 'file')} mode")
+    # the server's own reading of the value (server._image_mode): only `file`
+    # turns inline images off, so a typo reports the mode that will run
+    file_mode = os.environ.get("HYPRUSE_SCREENSHOT_MODE", "").strip().lower() == "file"
+    parts.append(f"screenshots: {'file' if file_mode else 'image'} mode")
     return True, ", ".join(parts)
 
 

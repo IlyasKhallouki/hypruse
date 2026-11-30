@@ -122,6 +122,17 @@ All notable changes to this project are documented here. The format follows
   floating window that sits off every monitor suggested tiling it, which
   also rearranges the windows it tiles among; it now suggests
   `center_window`.
+- Screenshots, `zoom` and `marks` now reach an MCP client as inline images
+  by default. File paths were the default because some clients, Claude
+  Code among them, used to pass an inline image to the model as base64
+  text it could not read. Claude Code, Claude Desktop and Codex now show
+  the image itself, so the agent no longer spends a tool call reading a
+  file after every capture. Captures also follow the inline limits by
+  default: at most 1568 pixels on the long edge
+  (`HYPRUSE_MAX_IMAGE_EDGE`). If your client shows the agent no image,
+  set `HYPRUSE_SCREENSHOT_MODE=file` to get file paths back. The shell
+  verbs still print file paths, and the server instructions mention files
+  only in file mode.
 
 ### Fixed
 

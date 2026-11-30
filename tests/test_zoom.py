@@ -123,7 +123,7 @@ def test_zoom_region_rejects_bad_size(monkeypatch):
 
 def test_zoom_tool_builds_region_and_echoes_point(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    monkeypatch.delenv("HYPRUSE_SCREENSHOT_MODE", raising=False)
+    monkeypatch.setenv("HYPRUSE_SCREENSHOT_MODE", "file")  # the saved file is checked below
     monkeypatch.setattr(
         srv.shot, "zoom_region", lambda x, y, size="", window="": (720, 360, 480, 360)
     )

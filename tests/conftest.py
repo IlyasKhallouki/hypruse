@@ -78,11 +78,13 @@ def foreground_by_default(monkeypatch):
     background tests unset it to get the automatic default.
     """
     monkeypatch.setenv("HYPRUSE_BACKGROUND", "0")
-    # and the documented defaults for the agent's workspaces, whatever the
-    # developer's shell exports
+    # and the documented defaults for the agent's workspaces and the
+    # screenshot transport, whatever the developer's shell exports (a shell
+    # verb also sets HYPRUSE_SCREENSHOT_MODE=file for the rest of the process)
     monkeypatch.delenv("HYPRUSE_AGENT_WORKSPACES", raising=False)
     monkeypatch.delenv("HYPRUSE_AGENT_FILL", raising=False)
     monkeypatch.delenv("HYPRUSE_CONFINE", raising=False)
+    monkeypatch.delenv("HYPRUSE_SCREENSHOT_MODE", raising=False)
 
 
 @pytest.fixture(autouse=True)

@@ -157,7 +157,7 @@ Problems `doctor` cannot see:
 
 - If the MCP server exits as soon as it starts on Arch, CachyOS or Omarchy, you are on hypruse 0.13.0 or older, which does not start with `python-mcp` 2. Arch has shipped mcp 2 since 2026-10-27. Upgrade to 0.13.1 or later.
 - If the client says `uvx: command not found`, it does not see your shell's `PATH`. Register the installed binary instead: `claude mcp add -s user hypruse -- "$(command -v hypruse)"`, or run `hypruse init` again.
-- If Claude Desktop shows no screenshots, set `HYPRUSE_SCREENSHOT_MODE=image` in its config, as below.
+- If the agent says it cannot see a screenshot, or gets a long run of base64 text where the image should be, its client does not show images from MCP tools. Set `HYPRUSE_SCREENSHOT_MODE=file` in the server's environment and the agent gets a file path to read instead. In Claude Code, run `claude mcp remove -s user hypruse` and then `claude mcp add -s user hypruse -e HYPRUSE_SCREENSHOT_MODE=file -- "$(command -v hypruse)"`.
 
 ### Accessibility switches
 
@@ -188,7 +188,7 @@ The Linux beta ships **without** Anthropic's first-party computer use, but stdio
 }
 ```
 
-Two Desktop-specific notes: use `image` mode (Desktop renders inline MCP images and has no file-read tool), and the app must run natively inside your Hyprland session so the server inherits `WAYLAND_DISPLAY`/`HYPRLAND_INSTANCE_SIGNATURE`; from a VM or container it cannot reach your compositor. If your Desktop install bypasses tool-approval prompts, treat the [Waybar indicator + panic keybind](waybar/) as mandatory, not optional.
+Two Desktop-specific notes: keep `image` mode, the default (Desktop has no file-read tool, so in `file` mode the agent sees no screenshot), and the app must run natively inside your Hyprland session so the server inherits `WAYLAND_DISPLAY`/`HYPRLAND_INSTANCE_SIGNATURE`; from a VM or container it cannot reach your compositor. If your Desktop install bypasses tool-approval prompts, treat the [Waybar indicator + panic keybind](waybar/) as mandatory, not optional.
 
 ## Background mode
 
@@ -458,9 +458,9 @@ Everything speaks Hyprland's global logical coordinates, the space `hyprctl curs
 
 The `zoom` tool does the precision arithmetic for the agent: give it an estimated global point and it captures a native-resolution box around it, clamped to the screen (or to a window), with the same metadata contract. That two-step loop, estimate on the full view then re-estimate on the zoom, is the [research-backed](#research) way to hit small controls.
 
-Captures default to JPEG q90: on a 1080p frame that is roughly 12x faster to encode than PNG (grim's zlib path dominates capture time, measured ~65 ms vs ~800 ms) and 3-4x smaller, while full-res q90 reads UI text well. Pass `lossless=true` for exact pixels (PNG). In image mode, captures also fit the host's result-size limit (Claude Desktop caps tool results at 1 MB) by degrading quality before resolution, since grim's downscale filter is slower than a full-res capture, and cap the long edge at `HYPRUSE_MAX_IMAGE_EDGE` pixels (default 1568) so the host never downscales the image under the model. The applied scale is folded into the returned metadata, so coordinate mapping stays exact; tune with `HYPRUSE_MAX_IMAGE_BYTES`, or pass `scale` for a deliberate zoom-out.
+Captures default to JPEG q90: on a 1080p frame that is roughly 12x faster to encode than PNG (grim's zlib path dominates capture time, measured ~65 ms vs ~800 ms) and 3-4x smaller, while full-res q90 reads UI text well. Pass `lossless=true` for exact pixels (PNG). In image mode, the default, captures also fit the host's result-size limit (Claude Desktop caps tool results at 1 MB) by degrading quality before resolution, since grim's downscale filter is slower than a full-res capture, and cap the long edge at `HYPRUSE_MAX_IMAGE_EDGE` pixels (default 1568) so the host never downscales the image under the model. The applied scale is folded into the returned metadata, so coordinate mapping stays exact; tune with `HYPRUSE_MAX_IMAGE_BYTES`, or pass `scale` for a deliberate zoom-out.
 
-By default the screenshot tool writes the image under `$XDG_RUNTIME_DIR/hypruse/` and returns its path; MCP hosts with a file reader (Claude Code's `Read`) render it natively. This default exists because some hosts (including Claude Code 2.1.x) serialize inline MCP image blocks to base64 text the model cannot see. `HYPRUSE_SCREENSHOT_MODE=image` switches to inline image content blocks for hosts that render them correctly.
+Screenshots reach the agent as inline image blocks, which Claude Code, Claude Desktop and Codex show to the model. Claude Code 2.1.283 and later also saves each image to a file and gives the agent its path. For a client that can read files but does not show MCP images, set `HYPRUSE_SCREENSHOT_MODE=file`: hypruse then writes each capture under `$XDG_RUNTIME_DIR/hypruse/` (it keeps the newest 20) and returns the path, at full resolution and without the size cap above. The agent then spends one more tool call per screenshot to read the file. The shell verbs always print a file path, whatever this setting says.
 
 ## Development
 

@@ -23,8 +23,8 @@
       "environmentVariables": [
         {
           "name": "HYPRUSE_SCREENSHOT_MODE",
-          "description": "How captures are returned: 'file' writes to XDG_RUNTIME_DIR and returns the path, 'image' returns the image inline. Use 'image' for clients that render MCP images but cannot read files, such as Claude Desktop.",
-          "default": "file",
+          "description": "How captures are returned: 'image' (the default) returns the image inline, for clients that show MCP images to the model (Claude Code, Claude Desktop, Codex); 'file' writes it to XDG_RUNTIME_DIR and returns the path, for a client that can read files but does not show MCP images.",
+          "default": "image",
           "choices": ["file", "image"]
         },
         {
