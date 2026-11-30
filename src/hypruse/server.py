@@ -1216,13 +1216,17 @@ def keyboard(
         # XWayland windows Hyprland delivers to the focused one, and a
         # Wayland window's keys go to the keyboard focus with no window
         # named, so that Hyprland moves no focus (an open menu keeps it).
-        # The seat is held from that check to the last key, as for wtype's.
+        # Not on a hyprland.conf session, where Hyprland 0.56 refuses a
+        # sendshortcut with no window: there the focused window is named,
+        # and Actions::pass sets the keyboard focus on the surface that
+        # already has it, which does nothing. The seat is held from that
+        # check to the last key, as for wtype's.
         with hinput.seat_held():
             if _active_address() != keyed["address"]:
                 after = " after focusing it" if window else ""
                 raise trust.TrustError(f"{keyed['address']} does not have keyboard focus"
                                        f"{after}, so no key was sent")
-            _send_chords(chords, keyed["address"], named=xwayland)
+            _send_chords(chords, keyed["address"], named=xwayland or _hyprlang_keys())
     elif action == "type":
         hinput.type_text(text)
     else:
@@ -1473,7 +1477,8 @@ def _layout_chords(
     `layout`, all of them before any is sent: a character the layout has no
     key for refuses (`why` says why keys are the way in) without half-typing.
     A key name the layout does not place goes to Hyprland as it is, which
-    finds it or refuses it, unless `strict`, where it refuses here."""
+    finds it or refuses it, unless `strict`, where it refuses here. On a
+    hyprland.conf session every key the layout places goes by keycode."""
     if action == "type":
         chords = []
         for i, ch in enumerate(text, start=1):
@@ -1483,7 +1488,7 @@ def _layout_chords(
                 refuse(f"character {i} of the text has no key on the {layout[0]} "
                        f"keyboard layout{because}")
             chords.append(chord)
-        return chords
+        return _for_session(chords, kmap)
     mods, key = hinput.parse_combo(keys)
     if key is None:
         refuse("a bare modifier tap cannot be sent to one window")
@@ -1499,7 +1504,25 @@ def _layout_chords(
     if chord is not None:
         names += chord[0].split()
         key = chord[1]
-    return [(" ".join(dict.fromkeys(names)), key)]
+    return _for_session([(" ".join(dict.fromkeys(names)), key)], kmap)
+
+
+def _hyprlang_keys() -> bool:
+    """Whether keys go to a hyprland.conf session, whose sendshortcut is
+    Hyprland 0.56's legacy one (DispatcherTranslator.cpp): it refuses a key
+    with no window named as "invalid args", and looks a key name up on the
+    keyboard's whole state, locks included, so with Caps Lock on a letter
+    is "key not found"."""
+    return hyprctl.provider() == hyprctl.HYPRLANG
+
+
+def _for_session(chords: list[tuple[str, str]], kmap: keymap.Keymap) -> list[tuple[str, str]]:
+    """The chords as this session's sendshortcut finds them: on a
+    hyprland.conf session each key by its keycode, so that no name is
+    looked up there (_hyprlang_keys)."""
+    if not _hyprlang_keys():
+        return chords
+    return [(mods, kmap.by_code(key)) for mods, key in chords]
 
 
 def _refuse_other_layout(refuse: Callable[[str], NoReturn]) -> None:

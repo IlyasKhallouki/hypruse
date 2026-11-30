@@ -144,7 +144,11 @@ running inside the compositor.
 - **Keyboard** via Hyprland's `sendshortcut`: keys mapped on the first
   layout with `keymap.py` and sent, with no window named, to the keyboard
   focus. Hyprland's Actions::pass hands them to the surface past the bind
-  manager. What the layout lacks goes through `wtype`, which uploads its
+  manager. On a hyprland.conf session the focused window is named instead
+  and each key goes by keycode: Hyprland 0.56 refuses a sendshortcut with
+  no window there, and looks a key name up with the keyboard's locks on,
+  so with Caps Lock on a letter is not found. What the layout lacks goes
+  through `wtype`, which uploads its
   own XKB keymap through `zwp_virtual_keyboard_v1`, which is why unicode
   works; but its keycodes (9 and up) reach Hyprland's bind matcher read on
   the global keymap, so `input.check_wtype_binds` refuses wtype keys a bind

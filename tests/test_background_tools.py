@@ -302,11 +302,13 @@ def test_typing_into_a_hidden_text_field_uses_accessibility_text(wired_bg):
     assert "accessibility interface" in out and "holds the typed text (5 characters)" in out
 
 
+@pytest.mark.usefixtures("lua_session")
 def test_typing_without_a_text_field_sends_chords(wired_bg):
     srv.keyboard("type", text="A1", window="0xa")
     assert wired_bg["shortcuts"] == [("SHIFT", "a", "0xa"), ("", "1", "0xa")]  # us layout
 
 
+@pytest.mark.usefixtures("lua_session")
 def test_typing_follows_the_layout(wired_bg, monkeypatch):
     monkeypatch.setattr(srv.hyprctl, "active_layout", lambda: ("fr", "", ""))
     srv.keyboard("type", text="1@", window="0xa")
@@ -323,12 +325,23 @@ def test_a_key_whose_name_another_key_shares_goes_by_keycode(wired_bg, monkeypat
     assert wired_bg["shortcuts"][-1] == ("CTRL SHIFT", "code:14", "0xa")
 
 
+def test_background_keys_on_a_hyprland_conf_go_by_keycode(wired_bg, monkeypatch):
+    # Hyprland 0.56 looks a key name up with the keyboard's locks on, so
+    # with Caps Lock on no key is "a" and every letter is "key not found"
+    monkeypatch.setattr(srv.hyprctl, "_provider", srv.hyprctl.HYPRLANG)
+    srv.keyboard("type", text="A1", window="0xa")
+    srv.keyboard("key", keys="ctrl+s", window="0xa")
+    assert wired_bg["shortcuts"] == [  # us layout
+        ("SHIFT", "code:38", "0xa"), ("", "code:10", "0xa"), ("CTRL", "code:39", "0xa")]
+
+
 def test_a_character_the_layout_lacks_is_refused_before_any_key(wired_bg):
     with pytest.raises(srv.trust.TrustError, match="no key"):
         srv.keyboard("type", text="ok \u4e0a", window="0xa")
     assert wired_bg["shortcuts"] == []  # nothing half-typed
 
 
+@pytest.mark.usefixtures("lua_session")
 def test_a_key_combo_goes_through_sendshortcut(wired_bg):
     out = str(srv.keyboard("key", keys="ctrl+s", window="0xa"))
     assert wired_bg["shortcuts"] == [("CTRL", "s", "0xa")]
@@ -402,6 +415,7 @@ def test_a_password_field_needs_allow_auth(wired_bg):
     assert wired_bg["inserted"] == []
 
 
+@pytest.mark.usefixtures("lua_session")
 def test_keyboard_without_a_window_types_into_the_humans_window_in_automatic_mode(wired_bg):
     wired_bg["active"] = "0xa"  # the window the guards resolve as the focused one
     srv.keyboard("type", text="x")
@@ -430,6 +444,7 @@ def test_keys_that_focus_a_window_are_refused_while_a_down_holds_a_button(
     assert wired_bg["dispatch"] == [] and wired_bg["typed"] == []
 
 
+@pytest.mark.usefixtures("lua_session")
 def test_keys_with_no_window_still_go_while_a_down_holds_a_button(wired_bg, monkeypatch):
     # nothing is focused first, so the cursor stays where the hold put it
     monkeypatch.setattr(srv.hinput, "_down", "left")
@@ -794,6 +809,7 @@ def test_typing_without_an_accessibility_bus_falls_back_to_keys(wired_bg, monkey
     assert len(wired_bg["shortcuts"]) == 2
 
 
+@pytest.mark.usefixtures("lua_session")
 def test_newlines_and_tabs_are_keys_even_with_a_text_field(wired_bg):
     # wtype and sendshortcut press Return for a newline; inserting a raw
     # newline into an entry would submit nothing
@@ -1015,6 +1031,7 @@ def test_then_ui_after_a_background_press_that_closed_its_window_shows_no_other(
     assert "0xa" in out[-1].text and "Save" not in out[-1].text
 
 
+@pytest.mark.usefixtures("lua_session")
 def test_the_keyboard_on_the_humans_own_window_stays_in_the_foreground(wired_bg):
     wired_bg["active"] = "0xa"
     srv.keyboard("type", text="x", window="0xa")
@@ -1057,6 +1074,7 @@ def test_an_auth_dialog_and_a_locked_session_refuse_background_input(wired_bg, m
         srv.keyboard("key", keys="ctrl+s", window="0xa")
 
 
+@pytest.mark.usefixtures("lua_session")
 def test_a_shifted_keysym_name_goes_through_the_layout(wired_bg):
     srv.keyboard("key", keys="ctrl+plus", window="0xa")
     assert wired_bg["shortcuts"] == [("CTRL SHIFT", "equal", "0xa")]  # us layout
@@ -1142,6 +1160,7 @@ def test_a_rehearsed_press_reads_plainly(wired_bg, monkeypatch):
     assert "would press push button 'Save' in gedit through its accessibility action" in out
 
 
+@pytest.mark.usefixtures("lua_session")
 def test_escape_and_delete_are_keys_too(wired_bg):
     wired_bg["focused_text"] = ("svc", "/name", 79)
     srv.keyboard("type", text="a\x1b", window="0xa")

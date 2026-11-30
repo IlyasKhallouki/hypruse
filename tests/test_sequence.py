@@ -416,7 +416,7 @@ def test_wait_for_timeout_clamped_to_budget(monkeypatch):
     assert stream.wait_calls[0][1] == pytest.approx(5.0)
 
 
-def test_real_dispatch_wiring(monkeypatch):
+def test_real_dispatch_wiring(monkeypatch, lua_session):
     # exercises the REAL _dispatch_step -> real pointer/keyboard, only the
     # input/IPC backends mocked (closes the over-mocked-tests gap)
     calls = {"moved": [], "typed": [], "dispatch": [], "keys": []}

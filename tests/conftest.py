@@ -51,6 +51,14 @@ def hyprlang_provider(monkeypatch):
     monkeypatch.setattr(hyprctl, "_provider", hyprctl.HYPRLANG)
 
 
+@pytest.fixture
+def lua_session(monkeypatch):
+    """The config manager is Lua, the only one Hyprland 0.57 has: for a
+    test of keys as they go out there (by name, and to the keyboard focus
+    with no window named), which a hyprland.conf session sends otherwise."""
+    monkeypatch.setattr(hyprctl, "_provider", hyprctl.LUA)
+
+
 @pytest.fixture(autouse=True)
 def unlocked_session(monkeypatch):
     """No session locker, unless a test says otherwise.

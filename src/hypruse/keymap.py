@@ -158,6 +158,17 @@ class Keymap:
         sym = keysym(name)
         return frozenset(kc for kc, s in self._plain.items() if sym and s == sym)
 
+    def by_code(self, key: str) -> str:
+        """`key` as "code:N", N the key Hyprland finds under that name with
+        nothing held or locked: the last key whose plain symbol it is. A key
+        already sent by code, or a name no key has, stays as it is.
+
+        Hyprland 0.56's hyprland.conf sendshortcut looks a name up on the
+        keyboard's whole state, locks included, so with Caps Lock on no key
+        has the symbol "a" and the key is "not found"; a code it takes as is."""
+        code = max(self.codes_of(key), default=0)
+        return f"code:{code}" if code and code not in _MOUSE_CODES else key
+
 
 def keysym(name: str) -> int:
     """The keysym of NAME, read in any case as Hyprland reads a bind's key;

@@ -632,6 +632,11 @@ class KeysUnconfirmed(HyprctlError):
 
 
 def _shortcut_command(prov: str, mods: str, key: str, address: str) -> str:
+    if not address and prov != LUA:
+        # Hyprland 0.56 splits `MODS, KEY,` with CVarList2, which keeps no
+        # empty argument after the last comma, and refuses the two it gets
+        raise ValueError("a hyprland.conf sendshortcut needs a window: Hyprland 0.56 "
+                         "refuses one with none as invalid args")
     arg = f"{mods}, {key}, address:{address}" if address else f"{mods}, {key},"
     return "dispatch " + (
         lua_dispatch("sendshortcut", (arg,)) if prov == LUA else f"sendshortcut {arg}"
@@ -655,7 +660,9 @@ def send_shortcuts(chords: list[tuple[str, str]], address: str) -> None:
     """Send keys, each (mods, key), to a window without focusing it: the
     batched send_shortcut, with its rules (only to an XWayland window that
     is itself focused). With no address, Hyprland moves no focus and hands
-    each key to whatever surface has the keyboard. Either way the keys go
+    each key to whatever surface has the keyboard; only a Lua session takes
+    that, and on a hyprland.conf one it raises ValueError before sending
+    anything. Either way the keys go
     past Hyprland's bind manager, so no compositor bind runs on them.
     Raises KeysUnconfirmed, saying how many keys arrived, as soon as
     Hyprland's answers stop being "ok", and sends nothing after that."""

@@ -79,6 +79,13 @@ All notable changes to this project are documented here. The format follows
   keymap, so the app gets no new keymap. The keys themselves are typed as
   asked whatever the locks are. If that cannot be done, the reply says
   so.
+- On a `hyprland.conf` session (Hyprland 0.56), keys sent in the
+  background or to an XWayland window on your screen were refused while
+  Caps Lock was on, and the reply said Hyprland refused a key. Hyprland
+  0.56 looks a key name up with the keyboard's locks on, and then no key
+  is "a". Keys now go there by keycode, which Hyprland uses as is. Keys
+  for a Wayland window on your screen name that window there, since
+  Hyprland 0.56 refuses a sendshortcut with no window.
 - `hypr` `toggle_pin`, `maximize`, `fullscreen` and `toggle_floating`
   with no target act on the focused window. When hypruse could not read
   which window that was, it skipped the confinement and floating checks

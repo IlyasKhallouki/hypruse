@@ -9,10 +9,11 @@ import pytest
 
 from hypruse import server as srv
 from hypruse import skill
+from hypruse.hyprctl import send_shortcuts as real_send_shortcuts  # before the stubs
 
 
 @pytest.fixture
-def stub(monkeypatch):
+def stub(monkeypatch, lua_session):
     calls = {"dispatch": [], "typed": [], "keys": [], "slept": [], "shortcuts": []}
     clients = [
         {"address": "0xabc", "class": "kitty", "title": "t", "pid": 1,
@@ -155,6 +156,57 @@ def test_wayland_dry_run_names_sendshortcut(stub, monkeypatch):
     out = srv.keyboard("key", keys="ctrl+t", window="0xabc")
     assert str(out).endswith("press ctrl+t into 0xabc with sendshortcut")
     assert stub["dispatch"] == [] and stub["shortcuts"] == []
+
+
+def _sendshortcut_args_056(command):
+    """The arguments Hyprland 0.56 reads from one hyprland.conf command of
+    a batch: dispatchBatch trims it (HyprCtl.cpp:1326), and sendshortcut
+    splits it with CVarList2(args, 3) (DispatcherTranslator.cpp:531-534),
+    which keeps no empty argument after a trailing comma ("CTRL, l," is
+    two arguments, checked against hyprutils 0.14.3)."""
+    args = command.strip().removeprefix("dispatch sendshortcut ")
+    parts = [part.strip() for part in args.split(",", 2)]
+    if args.endswith(","):
+        parts.pop()
+    return parts
+
+
+@pytest.fixture
+def conf_wire(stub, monkeypatch):
+    """The real send_shortcuts on a hyprland.conf session, every command
+    of its batches kept and answered ok."""
+    monkeypatch.setattr(srv.hyprctl, "_provider", srv.hyprctl.HYPRLANG)
+    sent = []
+
+    def run(*args):
+        assert args[0] == "--batch", args
+        commands = args[1].split(" ; ")
+        sent.extend(commands)
+        return "\n\n\n".join(["ok"] * len(commands))
+
+    monkeypatch.setattr(srv.hyprctl, "send_shortcuts", real_send_shortcuts)
+    monkeypatch.setattr(srv.hyprctl, "_run", run)
+    return sent
+
+
+@pytest.mark.parametrize("kwargs,keys", [
+    ({"action": "type", "text": "hi"}, [", code:43", ", code:31"]),
+    ({"action": "key", "keys": "ctrl+l"}, ["CTRL, code:46"]),
+])
+def test_keys_for_a_focused_wayland_window_on_a_hyprland_conf_name_it_by_keycode(
+    conf_wire, stub, kwargs, keys
+):
+    # Hyprland 0.56 refuses a sendshortcut with no window as "invalid args",
+    # and looks a key name up with the locks on, so with Caps Lock on no key
+    # is "h". Naming the focused window moves no focus: Actions::pass sets
+    # the keyboard focus on the surface that already has it.
+    out = srv.keyboard(window="0xabc", **kwargs)
+    assert conf_wire == [f"dispatch sendshortcut {k}, address:0xabc" for k in keys]
+    for command in conf_wire:
+        mods, key, window = _sendshortcut_args_056(command)
+        assert key.startswith("code:") and window == "address:0xabc"
+    assert stub["typed"] == stub["keys"] == []
+    assert "with sendshortcut" in out
 
 
 LAUNCHER_LAYERS = {

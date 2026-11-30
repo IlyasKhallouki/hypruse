@@ -269,17 +269,23 @@ def test_keys_in_a_lua_session_are_lua_dispatches(hypr, no_binary, monkeypatch):
     ]
 
 
-@pytest.mark.parametrize("prov,sent", [
-    (hyprctl.HYPRLANG, "[[BATCH]]dispatch sendshortcut CTRL, l,"),
-    (hyprctl.LUA, '[[BATCH]]dispatch hl.dsp.send_shortcut({ mods = "CTRL", key = "l" })'),
-])
-def test_keys_with_no_window_go_to_the_keyboard_focus(hypr, no_binary, monkeypatch, prov, sent):
+def test_keys_with_no_window_go_to_the_keyboard_focus_on_lua(hypr, no_binary, monkeypatch):
     # no window named, Hyprland's Actions::pass moves no focus and hands
     # the key to whatever surface has the keyboard, past the bind manager
-    monkeypatch.setattr(hyprctl, "_provider", prov)
+    monkeypatch.setattr(hyprctl, "_provider", hyprctl.LUA)
     fake = hypr(_all_ok)
     hyprctl.send_shortcuts([("CTRL", "l")], "")
-    assert fake.requests == [sent]
+    assert fake.requests == ['[[BATCH]]dispatch hl.dsp.send_shortcut({ mods = "CTRL", key = "l" })']
+
+
+def test_a_hyprland_conf_key_with_no_window_is_never_sent(hypr, no_binary):
+    # Hyprland 0.56 splits `CTRL, l,` with CVarList2(args, 3), which keeps
+    # no empty argument after the last comma, and refuses the two it gets
+    # ("sendshortcut: invalid args"); the caller names the focused window
+    fake = hypr(_all_ok)
+    with pytest.raises(ValueError, match="window"):
+        hyprctl.send_shortcuts([("CTRL", "l")], "")
+    assert fake.requests == []
 
 
 def test_without_a_socket_keys_still_go_as_one_batch(binary):

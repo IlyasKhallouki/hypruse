@@ -203,6 +203,43 @@ def test_a_key_hyprland_would_send_as_a_mouse_button_is_never_chosen():
     assert m.chord("x") is None  # refused, not a click
 
 
+class Hyprland056(Hyprland):
+    """Hyprland 0.56's hyprland.conf sendshortcut (src/config/legacy/
+    DispatcherTranslator.cpp:531-588): 0.57.1's, except that a key name is
+    looked up on the keyboard's whole state (m_xkbState), its locked
+    modifiers included."""
+
+    def __init__(self, keymap_name, locked=()):
+        super().__init__(keymap_name)
+        lib, mask = self.lib, 0
+        for name in locked:
+            mask |= 1 << lib.xkb_keymap_mod_get_index(self.km, name.encode())
+        lib.xkb_state_update_mask(self.sym_state, 0, 0, mask, 0, 0, 0)
+
+
+@pytest.mark.parametrize("layout", ["fr", "de", "us"])
+def test_with_caps_lock_on_hyprland_056_finds_every_key_by_code(layout):
+    # with Lock locked no key's symbol is "q" (AC01 on fr gives Q), so 0.56
+    # answers "sendshortcut: key not found" for a letter sent by name
+    m, hyprland = keymap.Keymap.from_text(_fixture(layout)), Hyprland056(layout, ("Lock",))
+    assert hyprland.types(*m.chord("q")) is None
+    for ch in MUST_TYPE[layout] + string.ascii_letters + string.digits + " ":
+        mods, key = m.chord(ch)
+        assert m.by_code(key).startswith("code:"), (ch, key)
+        assert hyprland.types(mods, m.by_code(key)) == ch, (ch, mods, key)
+
+
+def test_by_code_names_the_key_hyprland_finds_under_the_name():
+    m = keymap.Keymap.from_text(_fixture("fr"))
+    assert m.by_code("a") == "code:24"  # fr's a is the AD01 key
+    assert m.by_code("Return") == "code:36"
+    # two keys have the plain symbol parenleft, and Hyprland takes the last
+    assert m.by_code("parenleft") == f"code:{Hyprland('fr').resolve('parenleft')}"
+    assert m.by_code("code:14") == "code:14"
+    assert m.by_code("XF86NoSuchKey") == "XF86NoSuchKey"  # no key: Hyprland decides
+    assert keymap.Keymap.from_text(_MOUSE_RANGE_KEYMAP).by_code("x") == "x"
+
+
 # --- modifiers a pointer action holds (wire.VirtualPointer.mod_keys) ---------
 
 
