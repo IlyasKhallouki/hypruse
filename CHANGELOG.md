@@ -28,6 +28,16 @@ All notable changes to this project are documented here. The format follows
   as Escape, and an X11 app such as xterm could miss the modifier. Each
   modifier now goes out on the keycode of the real left Shift, Ctrl, Alt
   or Super key.
+- `keyboard` types the right characters into XWayland apps (Bambu Studio,
+  or a GTK app run with `GDK_BACKEND=x11`) on your screen. wtype uploads a
+  keymap where each new character takes the next keycode, and an XWayland
+  app reads those keycodes on the real layout, so "Hello World, 123!"
+  arrived as "12234536278490-=" and ctrl+a as ctrl+Escape, while the
+  result reported success. Keys for a focused XWayland window are now
+  mapped on the first keyboard layout and sent with sendshortcut, like the
+  background path. Text the layout cannot type, and any key but a bare
+  modifier tap while the keyboard is on another layout, is refused before
+  the window is focused (#16, thanks to @ultrakorne).
 
 ## [0.16.0] - 2026-11-30
 

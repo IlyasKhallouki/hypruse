@@ -528,8 +528,9 @@ def send_shortcut(mods: str, key: str, address: str) -> None:
     """Send one key, with modifiers, to a window without focusing it.
     Hyprland moves keyboard focus to the window, sends the key and restores
     focus inside one event-loop step (Actions::pass), so the human's own
-    keys cannot interleave. Refuse an XWayland target before calling this:
-    between two XWayland windows Hyprland delivers to the focused one."""
+    keys cannot interleave. Only send to an XWayland window that is itself
+    focused: between two XWayland windows Hyprland delivers to the focused
+    one."""
     dispatch("sendshortcut", f"{mods}, {key}, address:{address}")
 
 

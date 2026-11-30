@@ -421,7 +421,10 @@ anywhere in an app whose windows cannot be told apart) without
 layout has no key for when the text cannot go through the accessibility
 interface (checked before any key is sent), an XWayland window or a
 keyboard switched away from its first layout on the sendshortcut path, and
-no `--window` under HYPRUSE_BACKGROUND=1. Typed text never appears in a
+no `--window` under HYPRUSE_BACKGROUND=1. On the human's screen an XWayland
+window gets its keys through sendshortcut too, so the layout limits apply
+there as well (exit 1, before the window is focused), and no key is sent
+if the window lacks keyboard focus once focused (exit 3). Typed text never appears in a
 result: the field is described as holding the typed text, or not, and `ui`
 shows its value. Newlines, tabs and backspaces are always sent as keys.
 Keys reach the control the app itself has focused, which in the background
