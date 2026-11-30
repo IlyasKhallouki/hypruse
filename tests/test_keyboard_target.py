@@ -416,3 +416,43 @@ def test_no_promise_of_unicode_typing_leaves_out_xwayland_windows(where):
     assert promises
     for at in promises:
         assert "XWayland" in flat[at:at + 160], flat[max(0, at - 80):at + 160]
+
+
+def test_xwayland_keys_on_fr_go_by_keycode_where_the_name_finds_another_key(
+    xwayland, monkeypatch
+):
+    # the keymap fix reaches this path too: on fr, Hyprland finds
+    # "parenleft" on the keypad's parenthesis key, so "5" and "]" by name
+    # would arrive as "(" and ")"
+    monkeypatch.setattr(srv.hyprctl, "active_layout", lambda: ("fr", "", ""))
+    srv.keyboard("type", text="5]a", window="0xabc")
+    assert xwayland["shortcuts"] == [
+        ("SHIFT", "code:14", "0xabc"), ("MOD5", "code:20", "0xabc"), ("", "a", "0xabc")]
+    srv.keyboard("key", keys="ctrl+5", window="0xabc")
+    assert xwayland["shortcuts"][-1] == ("CTRL SHIFT", "code:14", "0xabc")
+
+
+@pytest.mark.parametrize("unsure", [0, 3])
+def test_unconfirmed_keys_to_an_xwayland_window_say_how_many_arrived(
+    xwayland, monkeypatch, unsure
+):
+    # the foreground path shares the background's batched sender and its
+    # report, which never names a key: keys spell out the typed text
+    def send(chords, addr):
+        raise srv.hyprctl.KeysUnconfirmed(2, unsure)
+
+    monkeypatch.setattr(srv.hyprctl, "send_shortcuts", send)
+    with pytest.raises(srv.hyprctl.HyprctlError) as err:
+        srv.keyboard("type", text="QZXJV", window="0xabc")
+    said = str(err.value)
+    assert said.startswith("sent 2 of 5 keys to 0xabc")
+    assert ("did not confirm the next 3" in said) == bool(unsure)
+    assert ("refused a key" in said) == (not unsure)
+    assert not any(ch in said for ch in "QZXJV")
+
+
+def test_xwayland_keys_leave_the_seat_remembered(xwayland, monkeypatch):
+    remembered = []
+    monkeypatch.setattr(srv.trust, "remember_seat", lambda: remembered.append(True))
+    srv.keyboard("type", text="hi", window="0xabc")
+    assert remembered == [True]
