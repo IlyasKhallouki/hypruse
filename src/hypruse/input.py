@@ -360,6 +360,109 @@ def _binds_held_key(bind: dict[str, Any], mod: str) -> bool:
     return key in _MOD_KEY_NAMES[mod] or key == f"code:{code}" or bound == code
 
 
+# Hyprland 0.57.1 looks a key bind up on a keymap built from the global
+# input:kb_layout, kb_variant, kb_options and kb_file (CKeybindManager::
+# onKeyEvent, src/keybinds/Manager.cpp:208, with updateXKBTranslationState,
+# :851-892), not on the keymap hypruse uploads, unless
+# input:resolve_binds_by_sym is on. There an XKB option can make a held left
+# key another key, and a bind on that one runs. Each option that does, with
+# what it makes each held key, lower case: xkbcli compile-keymap over every
+# option in xkeyboard-config 2.49's evdev rules, on the us and fr layouts
+# alike. A code:N bind needs nothing more, since it matches the code itself.
+_OPTION_KEYS: dict[str, dict[str, str]] = {
+    "altwin:alt_win": {"logo": "alt_l"},
+    "altwin:ctrl_alt_win": {"ctrl": "super_l", "alt": "control_l", "logo": "alt_l"},
+    "altwin:ctrl_win": {"logo": "control_l"},
+    "altwin:hyper_win": {"logo": "hyper_l"},
+    "altwin:left_meta_win": {"logo": "meta_l"},
+    "altwin:meta_win": {"logo": "meta_l"},
+    "altwin:swap_alt_win": {"alt": "super_l", "logo": "alt_l"},
+    "altwin:swap_lalt_lwin": {"alt": "super_l", "logo": "alt_l"},
+    "compose:lctrl": {"ctrl": "multi_key"},
+    "compose:lwin": {"logo": "multi_key"},
+    "ctrl:grouptoggle_capscontrol": {"ctrl": "iso_next_group"},
+    "ctrl:hyper_capscontrol": {"ctrl": "hyper_l"},
+    "ctrl:lctrl_meta": {"ctrl": "meta_l"},
+    "ctrl:swap_lalt_lctl": {"ctrl": "alt_l", "alt": "control_l"},
+    "ctrl:swap_lalt_lctl_lwin": {"ctrl": "super_l", "alt": "control_l", "logo": "alt_l"},
+    "ctrl:swap_lwin_lctl": {"ctrl": "super_l", "logo": "control_l"},
+    "ctrl:swapcaps": {"ctrl": "caps_lock"},
+    "grp:ctrl_select": {"ctrl": "iso_first_group"},
+    "grp:lalt_toggle": {"alt": "iso_next_group"},
+    "grp:lctrl_toggle": {"ctrl": "iso_next_group"},
+    "grp:lshift_toggle": {"shift": "iso_next_group"},
+    "grp:lswitch": {"alt": "iso_group_shift"},
+    "grp:lwin_switch": {"logo": "iso_group_shift"},
+    "grp:lwin_toggle": {"logo": "iso_next_group"},
+    "grp:win_menu_select": {"logo": "iso_first_group"},
+    "grp:win_switch": {"logo": "iso_group_shift"},
+    "lv3:alt_switch": {"alt": "iso_level3_shift"},
+    "lv3:lalt_switch": {"alt": "iso_level3_shift"},
+    "lv3:lwin_switch": {"logo": "iso_level3_shift"},
+    "lv3:win_switch": {"logo": "iso_level3_shift"},
+    "lv5:lwin_switch_lock": {"logo": "iso_level5_shift"},
+}
+
+# The other names a bind can give a key an option makes: Hyprland's sided
+# ctrl, and the two other names of ISO_Group_Shift.
+_KEY_ALIASES = {"control_l": ("ctrl_l",), "iso_group_shift": ("mode_switch", "script_switch")}
+
+# What a keymap file in input:kb_file can make a held key, as far as a bind
+# can tell: any modifier, lock, group or compose key, on either side.
+_ANY_MOD_KEY_NAMES = frozenset({
+    "shift_l", "shift_r", "control_l", "control_r", "ctrl_l", "ctrl_r",
+    "alt_l", "alt_r", "super_l", "super_r", "meta_l", "meta_r", "hyper_l", "hyper_r",
+    "caps_lock", "shift_lock", "multi_key", "iso_next_group", "iso_prev_group",
+    "iso_first_group", "iso_last_group", "iso_group_shift", "mode_switch",
+    "script_switch", "iso_level3_shift", "iso_level5_shift",
+})
+
+
+def _option_str(name: str) -> str:
+    """A string Hyprland option, "" when it is empty or cannot be read
+    (getoption reports an empty string as [[EMPTY]])."""
+    try:
+        reply = hyprctl.query(f"getoption {name}")
+    except Exception:
+        return ""
+    value = reply.get("str") if isinstance(reply, dict) else None
+    return "" if not isinstance(value, str) or value == "[[EMPTY]]" else value.strip()
+
+
+def _binds_by_sym() -> bool:
+    """Whether input:resolve_binds_by_sym is on; off when it cannot be read.
+    hyprland.conf reports it as "int", the Lua config manager as "bool"."""
+    try:
+        reply = hyprctl.query("getoption input:resolve_binds_by_sym")
+    except Exception:
+        return False
+    value = reply.get("int", reply.get("bool")) if isinstance(reply, dict) else None
+    return isinstance(value, int | bool) and bool(value)
+
+
+def _moved_keys() -> dict[str, tuple[frozenset[str], str]]:
+    """For each modifier whose left key the global keymap makes another key
+    in Hyprland's bind lookup: the names a bind can give it there, and what
+    makes it so, as the start of a sentence ending in the key. Empty when
+    nothing moves one, or when binds are resolved on hypruse's own keymap."""
+    moved: dict[str, tuple[frozenset[str], str]] = {}
+    kb_file = _option_str("input:kb_file")
+    if kb_file:
+        why = f"the keymap in input:kb_file ({kb_file}) can make"
+        moved = {m: (_ANY_MOD_KEY_NAMES, why) for m in _MOD_BIT}
+    else:
+        options = [o.strip() for o in _option_str("input:kb_options").split(",")]
+        for m in _MOD_BIT:
+            by = [o for o in options if m in _OPTION_KEYS.get(o, {})]
+            if by:
+                syms = {_OPTION_KEYS[o][m] for o in by}
+                names = frozenset(syms.union(*(_KEY_ALIASES.get(s, ()) for s in syms)))
+                moved[m] = (names, f"input:kb_options {', '.join(by)} makes")
+    if moved and _binds_by_sym():
+        return {}
+    return moved
+
+
 def parse_mods(mods: str) -> list[str]:
     """'ctrl+shift' -> ['ctrl', 'shift']: the modifier keys a click, drag or
     scroll holds, in the order given, each once."""
@@ -399,7 +502,10 @@ def check_mods(
     tap of SUPER_L, say) would run as the key goes down or up around the
     click. Such a bind is refused whatever its modmask, since keys pressed in
     turn pass through other masks, and even when it passes the key on, since
-    its action runs all the same."""
+    its action runs all the same. That counts a bind on the key an XKB
+    option or a keymap file makes the held key in Hyprland's bind lookup
+    (altwin:swap_lalt_lwin makes the left alt Super_L); the options are read
+    only when a bind names a modifier key."""
     names = parse_mods(mods)
     if not names:
         return []
@@ -426,15 +532,27 @@ def check_mods(
                 f"{mods_label(names)}+{what} is bound in the Hyprland config ({does}), so "
                 "Hyprland would take it and the app would not see it; nothing was done"
             )
+    moved: dict[str, tuple[frozenset[str], str]] | None = None
     for b in binds:
         for m in names:
+            does = b.get("description") or b.get("dispatcher") or "a bind"
+            key = b.get("key") or f"code:{b.get('keycode')}"
             if _binds_held_key(b, m):
-                does = b.get("description") or b.get("dispatcher") or "a bind"
-                key = b.get("key") or f"code:{b.get('keycode')}"
                 raise InputError(
                     f"holding {mods_label([m])} presses its left key, and the Hyprland "
                     f"config binds {key} ({does}), so that bind would run as the key goes "
                     f"down or up around the {what}; nothing was done"
+                )
+            if str(key).lower() not in _ANY_MOD_KEY_NAMES:
+                continue
+            if moved is None:
+                moved = _moved_keys()
+            if m in moved and str(key).lower() in moved[m][0]:
+                raise InputError(
+                    f"holding {mods_label([m])} presses its left key, which {moved[m][1]} "
+                    f"{key} for Hyprland's binds, and the Hyprland config binds it ({does}), "
+                    f"so that bind would run as the key goes down or up around the {what}; "
+                    "nothing was done"
                 )
     return names
 

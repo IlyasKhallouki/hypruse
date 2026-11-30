@@ -313,7 +313,9 @@ def seat(monkeypatch):
     """A fake pointer, a scripted compositor, and no hold left over."""
     events = []
     queries = []
-    s = {"events": events, "queries": queries, "monitors": ONE, "binds": BINDS}
+    s = {"events": events, "queries": queries, "monitors": ONE, "binds": BINDS,
+         "options": {"input:kb_options": "[[EMPTY]]", "input:kb_file": "[[EMPTY]]",
+                     "input:resolve_binds_by_sym": False}}
     monkeypatch.setattr(hinput, "_vp", FakeVP(events))
     for name in ("_down", "_held_button", "_held_mods", "_layout"):
         monkeypatch.setattr(hinput, name, None)
@@ -322,6 +324,12 @@ def seat(monkeypatch):
 
     def query(what):
         queries.append(what)
+        if what.startswith("getoption "):
+            # as 0.57.1 answers: an empty string is [[EMPTY]], a flag a bool
+            name = what.split(" ", 1)[1]
+            value = s["options"][name]
+            field = "bool" if isinstance(value, bool) else "str"
+            return {"option": name, field: value, "set": value not in ("[[EMPTY]]", False)}
         return {"monitors": s["monitors"], "binds": s["binds"]}[what]
 
     monkeypatch.setattr(hinput.hyprctl, "query", query)
@@ -660,6 +668,75 @@ def test_a_bind_on_a_modifier_that_is_not_held_lets_the_click_through(seat):
     assert hinput.check_mods("ctrl", "click") == ["ctrl"]
 
 
+# Hyprland 0.57.1 looks a key bind up on the global kb_layout, kb_options and
+# kb_file, not on hypruse's keymap, so an XKB option that moves a left key
+# makes the held code another key there. Each case is what xkbcli gives that
+# code under the option, on the owner's fr layout.
+@pytest.mark.parametrize(("options", "mods", "key"), [
+    ("altwin:swap_lalt_lwin", "alt", "SUPER_L"),  # the Mac-keyboard setup
+    ("ctrl:swap_lwin_lctl", "ctrl", "Super_L"),
+    ("altwin:ctrl_win", "super", "Control_L"),
+    ("altwin:ctrl_win", "super", "CTRL_L"),
+    ("ctrl:swapcaps", "ctrl", "Caps_Lock"),
+    ("grp:alt_shift_toggle,grp:lalt_toggle", "alt", "ISO_Next_Group"),
+    (" ctrl:nocaps , ctrl:swap_lalt_lctl", "alt", "Control_L"),
+])
+def test_an_option_that_moves_a_held_key_refuses_the_bind_it_becomes(seat, options, mods, key):
+    seat["options"]["input:kb_options"] = options
+    seat["binds"] = [{**SUPER_TAP, "key": key}]
+    with pytest.raises(hinput.InputError,
+                       match=rf"kb_options {options.split(',')[-1].strip()} makes {key} "
+                             r"for Hyprland's binds.*nothing was done"):
+        hinput.check_mods(mods, "click")
+    assert seat["events"] == []
+
+
+def test_every_key_an_option_makes_is_one_that_reads_the_options():
+    # check_mods reads the options only for a bind on _ANY_MOD_KEY_NAMES
+    made = {k for keys in hinput._OPTION_KEYS.values() for k in keys.values()}
+    made |= {a for k in made for a in hinput._KEY_ALIASES.get(k, ())}
+    assert made <= hinput._ANY_MOD_KEY_NAMES
+
+
+@pytest.mark.parametrize("options", ["[[EMPTY]]", "grp:alt_shift_toggle", "ctrl:nocaps"])
+def test_with_no_option_that_moves_one_a_right_hand_bind_lets_ctrl_through(seat, options):
+    # the owner's CTRL+ALT, Control_R: no option touches the left keys
+    seat["options"]["input:kb_options"] = options
+    seat["binds"] = [CTRL_R]
+    assert hinput.check_mods("ctrl", "click") == ["ctrl"]
+    assert hinput.check_mods("ctrl+alt", "drag") == ["ctrl", "alt"]
+
+
+def test_an_option_counts_only_on_the_keys_it_moves(seat):
+    # swapcaps moves the left ctrl alone: the left alt is still Alt_L
+    seat["options"]["input:kb_options"] = "ctrl:swapcaps"
+    seat["binds"] = [SUPER_TAP]
+    assert hinput.check_mods("alt", "click") == ["alt"]
+    with pytest.raises(hinput.InputError, match="SUPER_L"):
+        hinput.check_mods("super", "click")
+
+
+def test_a_keymap_file_makes_any_modifier_bind_refuse(seat):
+    seat["options"]["input:kb_file"] = "/home/u/.config/xkb/mine.xkb"
+    seat["binds"] = [{**CTRL_R, "key": "Caps_Lock"}]
+    with pytest.raises(hinput.InputError,
+                       match=r"input:kb_file \(/home/u/\.config/xkb/mine\.xkb\) can make "
+                             r"Caps_Lock"):
+        hinput.check_mods("shift", "click")
+
+
+def test_binds_resolved_by_sym_read_hypruses_keymap_and_ignore_the_option(seat):
+    seat["options"]["input:kb_options"] = "altwin:swap_lalt_lwin"
+    seat["options"]["input:resolve_binds_by_sym"] = True
+    seat["binds"] = [SUPER_TAP]
+    assert hinput.check_mods("alt", "click") == ["alt"]
+
+
+def test_the_options_are_read_only_for_a_bind_on_a_modifier_key(seat):
+    assert hinput.check_mods("ctrl", "click") == ["ctrl"]
+    assert seat["queries"] == ["binds"]
+
+
 # --- the tool ---------------------------------------------------------------------
 
 
@@ -718,6 +795,23 @@ def test_a_bind_on_the_held_key_refuses_the_click_before_anything(tool, monkeypa
     monkeypatch.setattr(srv.hyprctl, "query", lambda what: {"binds": [SUPER_TAP]}[what])
     with pytest.raises(hinput.InputError, match="SUPER_L"):
         srv.pointer("click", x=1, y=2, mods="super")
+    assert tool["calls"] == []
+
+
+def test_a_bind_an_option_moves_onto_the_held_key_refuses_the_click(tool, monkeypatch):
+    # kb_options = altwin:swap_lalt_lwin makes the left alt Super_L to binds
+    replies = {
+        "binds": [SUPER_TAP],
+        "getoption input:kb_options": {"option": "input:kb_options",
+                                       "str": "altwin:swap_lalt_lwin", "set": True},
+        "getoption input:kb_file": {"option": "input:kb_file", "str": "[[EMPTY]]",
+                                    "set": False},
+        "getoption input:resolve_binds_by_sym": {"option": "input:resolve_binds_by_sym",
+                                                 "bool": False, "set": False},
+    }
+    monkeypatch.setattr(srv.hyprctl, "query", lambda what: replies[what])
+    with pytest.raises(hinput.InputError, match=r"altwin:swap_lalt_lwin makes SUPER_L"):
+        srv.pointer("click", x=1, y=2, mods="alt")
     assert tool["calls"] == []
 
 
