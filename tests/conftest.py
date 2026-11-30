@@ -34,6 +34,9 @@ def no_ambient_journal(monkeypatch):
     # and a verb switches the content blocks to the plain kind for the rest
     # of the process; the MCP-facing tests must keep seeing the real types
     monkeypatch.setattr(server, "_plain_blocks", False)
+    # a dry `down` rehearses its hold for the dry calls after it; a test that
+    # ran one must not leave the next dry run holding a button
+    monkeypatch.setattr(hinput, "_rehearsed", None)
 
 
 @pytest.fixture(autouse=True)

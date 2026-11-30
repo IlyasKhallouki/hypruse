@@ -726,6 +726,111 @@ def test_dry_run_plans_say_what_would_be_held(tool, monkeypatch):
     assert tool["calls"] == []
 
 
+# --- a hold, at its edges ----------------------------------------------------------
+
+
+def test_an_up_with_no_point_passes_the_strict_seat_guard(tool, monkeypatch):
+    # under HYPRUSE_STRICT the human's mouse moving during the hold made the
+    # seat guard refuse the up, and the button stayed down until a desktop read
+    srv.pointer("down", x=1, y=2)
+    monkeypatch.setenv("HYPRUSE_STRICT", "1")
+    monkeypatch.setattr(srv.trust, "_seat", {"cursor": (0, 0), "active": "0xw"})
+    monkeypatch.setattr(srv.hyprctl, "query",
+                        lambda what: {"binds": BINDS, "activewindow": {"address": "0xw"}}[what])
+    with pytest.raises(srv.trust.TrustError, match="seat moved"):
+        srv.pointer("up", x=3, y=4)  # a drop point is a target, guarded like any other
+    assert tool["down"] == "left"
+    assert srv.pointer("up").endswith("released the left button")
+
+
+def test_a_press_that_fails_leaves_nothing_held(seat, monkeypatch):
+    # set before the press, the hold outlived a press that never went out,
+    # and every later click and drag was refused until an up
+    def lost(name, state):
+        raise wire.WireError("compositor connection lost")
+
+    monkeypatch.setattr(hinput._vp, "button", lost)
+    with pytest.raises(wire.WireError):
+        hinput.button_down(10, 20)  # the reconnect fails too: conftest allows no display
+    assert hinput.held_down() is None and hinput._held_button is None
+    hinput.check_free()  # raises nothing
+
+
+def test_a_dry_run_rehearses_the_hold_a_down_makes(tool, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    srv.pointer("down", x=1, y=2)
+    for press in (lambda: srv.pointer("click", x=3, y=4),
+                  lambda: srv.pointer("drag", x=1, y=2, to_x=3, to_y=4),
+                  lambda: srv.pointer("down")):
+        with pytest.raises(hinput.InputError, match="held by pointer down"):
+            press()  # as the real run refuses it
+    assert srv.pointer("up") == (
+        "DRY RUN, nothing was delivered: would release the held button at the cursor")
+    assert srv.pointer("up", x=3, y=4) == (
+        "DRY RUN, nothing was delivered: would release nothing: no button is held by "
+        "pointer down")
+    assert tool["calls"] == []
+    assert hinput.held_down() is None
+
+
+def test_a_rehearsed_hold_is_no_hold_outside_the_dry_run(tool, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    srv.pointer("down", x=1, y=2)
+    monkeypatch.delenv("HYPRUSE_DRYRUN")
+    assert hinput.held_down() is None
+    assert srv.pointer("click", x=3, y=4) == "click ok; cursor now at (5, 5)"
+
+
+@pytest.fixture
+def held(monkeypatch):
+    """A `pointer down` holds the left button; every dispatch is recorded."""
+    sent = []
+    monkeypatch.setattr(hinput, "_down", "left")
+    monkeypatch.setattr(srv.safety, "touch", lambda *a: None)
+    monkeypatch.setattr(srv.hyprctl, "dispatch", lambda *a: sent.append(a))
+    monkeypatch.setattr(srv.events, "EventStream", lambda: (_ for _ in ()).throw(
+        srv.events.EventError("no socket in tests")))
+    monitors = [{"name": "DP-1", "activeWorkspace": {"id": 3, "name": "3"},
+                 "specialWorkspace": {"id": 0, "name": ""}}]
+    monkeypatch.setattr(srv.hyprctl, "query",
+                        lambda what: {"monitors": monitors, "clients": []}[what])
+    return sent
+
+
+def test_use_bind_is_refused_while_a_down_holds_a_button(held, monkeypatch):
+    monkeypatch.setattr(srv.hyprctl, "find_bind", lambda combo: {
+        "combo": "SUPER+2", "action": "workspace", "arg": "2"})
+    with pytest.raises(hinput.InputError, match="held by pointer down"):
+        srv.use_bind("SUPER+2")
+    assert held == []
+
+
+def test_toggle_special_is_refused_while_a_down_holds_a_button(held, monkeypatch):
+    monkeypatch.setattr(srv, "_special_state", lambda name: f"special:{name} is shown")
+    with pytest.raises(hinput.InputError, match="held by pointer down"):
+        srv.hypr("toggle_special", workspace="special:term")
+    assert held == []
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"workspace": "3"}],
+                         ids=["the human's workspace", "a workspace on screen"])
+def test_a_launch_that_opens_on_screen_is_refused_while_a_down_holds_a_button(held, kwargs):
+    # its window opens under the cursor and takes the focus
+    with pytest.raises(hinput.InputError, match="held by pointer down"):
+        srv.launch("foot", **kwargs)
+    assert held == []
+
+
+@pytest.mark.parametrize("background, kwargs", [("0", {"workspace": "2"}), ("", {})],
+                         ids=["a workspace off screen", "the next agent workspace"])
+def test_a_launch_that_opens_off_screen_still_runs_during_a_hold(held, monkeypatch,
+                                                                background, kwargs):
+    monkeypatch.setenv("HYPRUSE_BACKGROUND", background)
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")  # the plan, rather than the wait for a window
+    assert srv.launch("foot", **kwargs).startswith(
+        "DRY RUN, nothing was delivered: would run [workspace ")
+
+
 def test_the_schema_offers_down_up_triple_and_mods():
     app = srv.build_app()
     tools = {t.name: t.model_dump(by_alias=True)["inputSchema"]

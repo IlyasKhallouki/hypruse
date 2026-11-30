@@ -175,6 +175,20 @@ def test_sequence_says_so_in_its_summary(dry):
     assert dry == []
 
 
+def test_a_sequence_rehearses_a_hold_and_its_release(dry):
+    # the real run refuses a click while its down holds the button, and then
+    # releases the hold it made; a rehearsal that held nothing ran both steps
+    steps = [{"op": "pointer", "action": "down", "x": 1, "y": 2},
+             {"op": "pointer", "action": "click", "x": 3, "y": 4}]
+    head = plan(srv.sequence(steps, stop_on_change=False, then="none")).splitlines()[0]
+    assert head.startswith("sequence (DRY RUN, nothing was delivered): stopped after 2/2 "
+                           "steps, step 1 raised: the left button is held by pointer down")
+    assert head.endswith("; would release the left button a down step held, where the "
+                         "cursor stopped")
+    assert hinput.held_down() is None
+    assert dry == []
+
+
 # --- the guards are the point: a rehearsal that skips them proves nothing ----
 
 

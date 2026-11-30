@@ -80,6 +80,24 @@ All notable changes to this project are documented here. The format follows
 - A dry run of `launch` with a NUL byte in the command, or of `hypr`
   `workspace` with one in the name, showed a plan, while the real call is
   refused. The dry run now refuses it too.
+- While a `pointer down` held a button, `use_bind`, `hypr`
+  `toggle_special` and a `launch` that opens its window on your screen
+  still ran, and the change under the cursor could drag what the button
+  held. They are now refused until the `up`, like the calls 0.16.0
+  already refused during a hold: a click, drag or second `down`,
+  `click_ui` and `keyboard` with `window=` in the foreground, and `hypr`
+  `workspace`, `focus_window`, `fullscreen` and `maximize`.
+- Under `HYPRUSE_STRICT`, moving your mouse during a `pointer down` hold
+  made the seat guard refuse the `up`, so the button stayed down until
+  the agent read the desktop again. An `up` with no point is no longer
+  checked by that guard.
+- When the press of a `pointer down` failed, hypruse still recorded the
+  button as held and refused every later click and drag until an `up`.
+  The hold is now recorded only once the press went out.
+- A dry run of `pointer down` held nothing, so a rehearsed click after it
+  passed where the real one is refused, and a rehearsed `up` said it
+  would release a button that was never held. A dry `down` now rehearses
+  its hold until a dry `up`, and a dry `up` with nothing held says so.
 
 ## [0.16.0] - 2026-11-30
 

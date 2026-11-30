@@ -935,10 +935,12 @@ def pointer(
     `background=false`."""
     _check_then(then)
     safety.touch(f"pointer:{action}")
-    trust.guard_seat()
     # an up with no point only ends a hold hypruse made, where the cursor
-    # already is, so no guard or policy may refuse it: a hold must be endable
+    # already is, so no guard or policy may refuse it: a hold must be endable,
+    # and under HYPRUSE_STRICT the human's own mouse moves the seat meanwhile
     ending = action == "up" and x is None and y is None
+    if not ending:
+        trust.guard_seat()
     if action in get_args(PointerAction) and not ending:  # else the ValueError below
         _pointer_policy(action, x, y, to_x, to_y, background)
     # HYPRUSE_DRYRUN runs every check below and then delivers nothing, so
@@ -1009,7 +1011,9 @@ def pointer(
         plan = f"press and hold {button} at {_at(x, y)}"
         after = (f"; the {button} button stays held until action='up', or until "
                  "this hypruse process ends")
-        if not dry:
+        if dry:  # the rehearsal holds it too, so what follows refuses alike
+            hinput.rehearse_down(button)
+        else:
             hinput.button_down(x, y, button=button)
     elif action == "up":
         hinput.check_xy(x, y)
@@ -1017,6 +1021,8 @@ def pointer(
             trust.guard_pointer(x, y, allow_auth)
             note = note or _layer_note(x, y)
         plan = f"release the held button at {_at(x, y)}"
+        if dry and hinput.rehearse_up() is None:
+            return _acted(f"{_DRY} release nothing: no button is held by pointer down", then)
         if not dry:
             released = hinput.button_up(x, y)
             if released is None:
@@ -1920,6 +1926,7 @@ _HYPR_MOVES_CURSOR = {
     "focus_window": "focusing a window warps the cursor into it",
     "fullscreen": "toggling fullscreen changes what is under the cursor",
     "maximize": "toggling maximize changes what is under the cursor",
+    "toggle_special": "showing or hiding a scratchpad changes what is under the cursor",
 }
 
 # Whom each action acts on: one named window (a target is required), the
@@ -2458,6 +2465,11 @@ def launch(
                    else "; pass background=false to open it on the human's workspace")
             )
     rule = f"[workspace {_workspace(workspace)} silent] " if workspace else ""
+    if hinput.held_down() and (not rule or any(
+        bg.matches(workspace, ws) for ws in _shown_workspaces(hyprctl.query("monitors"))
+    )):
+        _refuse_while_held("the app's window would open on the human's screen and take "
+                           "the focus")
     spawn = _with_a11y_env(command)
     if journal.dry_run():
         return f"{_DRY} run {rule + spawn} and wait up to {wait_s:.0f}s for its window"
@@ -2648,6 +2660,8 @@ def use_bind(combo: str, then: Then = "none") -> list[Any] | str:
         )
     action, arg = bind["action"], bind.get("arg", "")
     hyprctl.refuse_argument(arg)  # a rehearsal must refuse what the real call would
+    _refuse_while_held("a keybind runs a compositor action, which can move the focus or "
+                       "switch the workspace")
     if journal.dry_run():
         return _acted(f"{_DRY} run {bind['combo']}: {action} {arg}".rstrip(), then)
     hyprctl.dispatch(action, *([arg] if arg else []))
@@ -3035,6 +3049,9 @@ def _end_cut_hold() -> str:
     mouse would drag what the button holds until something released it; a
     drag that fails on its path releases the same way (input.drag)."""
     held = hinput.held_down()
+    if journal.dry_run():
+        hinput.rehearse_up()
+        return f"; would release the {held} button a down step held, where the cursor stopped"
     try:
         hinput.button_up()
     except Exception as exc:

@@ -191,6 +191,10 @@ _down: str | None = None
 # Modifier keys held through a click, drag or scroll, and the pointer
 # connection whose keyboard holds them.
 _held_mods: tuple[VirtualPointer, list[str]] | None = None
+# The button a dry-run `down` rehearsed holding. A rehearsal refuses what the
+# real run would, so a press after a rehearsed down is refused and a
+# rehearsed up releases it; nothing was pressed, so there is nothing to send.
+_rehearsed: str | None = None
 
 
 def release_held() -> None:
@@ -205,11 +209,11 @@ def release_held() -> None:
     and the kill switch must not end the process mid-hold. Hyprland drops a
     dead virtual keyboard without releasing its keys, so the modifiers are
     released here rather than left to the process exit."""
-    global _held_button, _down, _held_mods
+    global _held_button, _down, _held_mods, _rehearsed
     if _held_button and _vp is not None:
         with contextlib.suppress(Exception):
             _vp.button(_held_button, RELEASED)
-    _held_button = _down = None
+    _held_button = _down = _rehearsed = None
     held, _held_mods = _held_mods, None
     if held is not None:
         with contextlib.suppress(Exception):
@@ -217,8 +221,27 @@ def release_held() -> None:
 
 
 def held_down() -> str | None:
-    """The button a `pointer down` left held for its `up`, if any."""
+    """The button a `pointer down` left held for its `up`, if any; in a dry
+    run, also the one a dry `down` rehearsed holding."""
+    if _down is None and journal.dry_run():
+        return _rehearsed
     return _down
+
+
+def rehearse_down(button: str) -> None:
+    """Dry run: record the hold a real `down` would make, so the rehearsal
+    of the calls after it refuses what the real run would."""
+    global _rehearsed
+    check_free()
+    _rehearsed = button
+
+
+def rehearse_up() -> str | None:
+    """Dry run: end the rehearsed hold, as a real `up` would. Returns the
+    button that was held, or None when nothing is."""
+    global _rehearsed
+    button, _rehearsed = held_down(), None
+    return button
 
 
 def _with_keyboard(fn: Callable[[VirtualKeyboard], Any]) -> Any:
@@ -291,9 +314,10 @@ def check_free() -> None:
     """Refuse a press while a `pointer down` holds a button. Hyprland ends
     every hold of a button on a device when that device releases it, so a
     click's release would end the down's hold too, behind its back."""
-    if _down:
+    held = held_down()
+    if held:
         raise InputError(
-            f"the {_down} button is held by pointer down; end the hold with "
+            f"the {held} button is held by pointer down; end the hold with "
             "action='up' first (a move while it is held drags)"
         )
 
@@ -481,8 +505,15 @@ def button_down(x: float | None = None, y: float | None = None, button: str = "l
 
         def press(p: VirtualPointer) -> None:
             global _held_button, _down
-            _held_button = _down = button  # before the press: see drag
-            p.button(button, PRESSED)
+            _held_button = button  # before the press: see drag
+            try:
+                p.button(button, PRESSED)
+            except Exception:
+                _held_button = None
+                raise
+            # only a press that went out holds the button for an up: set
+            # before it, a failed press left every later click refused
+            _down = button
 
         _with_pointer(press)
 

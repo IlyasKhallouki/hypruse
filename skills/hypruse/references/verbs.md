@@ -334,6 +334,12 @@ hypruse sequence '[{"op":"pointer","action":"down","x":400,"y":300},
   {"op":"pointer","action":"move","x":600,"y":300},{"op":"pointer","action":"up"}]'
 ```
 
+Until the `up`, a step that would press a button or change what is under
+the cursor is refused: a click, drag or second `down`, `click_ui` or
+`keyboard --window` in the foreground, `use_bind`, a `launch` that opens on
+screen, and `hypr` workspace, focus_window, fullscreen, maximize and
+toggle_special. A sequence stopped before its `up` releases the hold it made.
+
 Plus `--background` / `--foreground`, `--then`, `--dry-run`, `--json`. Coordinates are global logical pixels.
 `click` and `scroll` without a point act at the current cursor. `DY > 0`
 scrolls content down (discrete wheel notches).
