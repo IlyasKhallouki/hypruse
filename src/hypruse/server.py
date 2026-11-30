@@ -533,21 +533,32 @@ def _ui_read(
     cut = (f"it stopped after reading {a11y.WALK_BUDGET} elements of a large tree, so "
            f"{'a match' if name else 'more controls'} may lie beyond them")
     nxt = f"call ui again with offset={offset + UI_PAGE}"
+    # the page is counted before the window-rect filter, so a page can list
+    # fewer than it spans, or none: say why, or the next page reads as the end
+    dropped = len(page) - len(out)
+    outside = "lie outside the window (scrolled out of view, or never laid out)"
     if not out:
         what = f"matching {name!r}" if name else "actionable"
         where = f" from offset {offset}" if offset else ""
-        tail = f" ({cut})" if truncated else ""
+        tail = (f": all {dropped} elements there ({offset} to {offset + dropped - 1}) {outside}"
+                if dropped else "")
+        tail += f" ({cut})" if truncated else ""
         if more:
-            tail += f"; more follow, {nxt}"
+            tail += (f"; more follow and may still have controls, {nxt}" if dropped
+                     else f"; more follow, {nxt}")
         return f"no {what} elements in {cls}{where}{tail}"
+    left_out = f", {dropped} of them left out because they {outside}" if dropped else ""
     if exact is None and not handles:
         out.append({"note": "these controls may be another window's: "
                             + _UNSURE.format(addr=client["address"], cls=cls)})
     if truncated and not handles:
         out.append({"note": cut})
     if more and not handles:
-        out.append({"note": f"showing elements {offset} to {offset + len(page) - 1}; "
-                            f"more follow, {nxt}"})
+        out.append({"note": f"showing elements {offset} to {offset + len(page) - 1}"
+                            f"{left_out}; more follow, {nxt}"})
+    elif dropped and not handles:
+        out.append({"note": f"elements {offset} to {offset + len(page) - 1}"
+                            f"{left_out}"})
     return out
 
 

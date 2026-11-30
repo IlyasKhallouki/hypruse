@@ -96,7 +96,9 @@ def test_ui_drops_elements_outside_the_window(wired):
         ),
     )
     out = srv.ui(window="0xw")  # window is at (100,200) size 400x200
-    assert [e["name"] for e in out] == ["Inside"]
+    assert [e["name"] for e in out if "name" in e] == ["Inside"]
+    assert out[-1] == {"note": "elements 0 to 1, 1 of them left out because they lie outside "
+                               "the window (scrolled out of view, or never laid out)"}
 
 
 def test_ui_truncation_is_surfaced(wired):
@@ -195,6 +197,42 @@ def test_ui_past_the_last_element_says_so(tree):
     tree["size"] = 10
     out = srv.ui(window="0xw", offset=srv.UI_PAGE)
     assert out == f"no actionable elements in yad from offset {srv.UI_PAGE}"
+
+
+@pytest.fixture
+def half_outside(wired):
+    """A form taller than its 400x200 window: of 200 fields in walk order,
+    the odd ones are scrolled out below it, and 120 on are all out."""
+    wired.setattr(srv.a11y, "app_for_pid", lambda *a: ("a", "/root"))
+
+    def field(i):
+        y = 20 if i % 2 == 0 and i < 120 else 900
+        return {"role": "text", "name": f"F{i}", "extent": (10, y, 8, 8), "clickable": True}
+
+    def find(*a, max_results, **k):
+        return [field(i) for i in range(min(200, max_results))], False
+
+    wired.setattr(srv.a11y, "find_elements", find)
+
+
+def test_a_page_says_how_many_it_left_out_for_lying_outside_the_window(half_outside):
+    out = srv.ui(window="0xw")
+    assert len([e for e in out if "name" in e]) == srv.UI_PAGE // 2
+    assert out[-1] == {"note": f"showing elements 0 to {srv.UI_PAGE - 1}, {srv.UI_PAGE // 2} "
+                               "of them left out because they lie outside the window "
+                               "(scrolled out of view, or never laid out); more follow, call "
+                               f"ui again with offset={srv.UI_PAGE}"}
+
+
+def test_an_empty_page_says_its_elements_lay_outside_and_more_may_have_controls(half_outside):
+    # the page after "more follow" used to read as the end of the controls
+    out = srv.ui(window="0xw", offset=2 * srv.UI_PAGE)
+    assert out == (
+        f"no actionable elements in yad from offset {2 * srv.UI_PAGE}: all {srv.UI_PAGE} "
+        f"elements there ({2 * srv.UI_PAGE} to {3 * srv.UI_PAGE - 1}) lie outside the window "
+        "(scrolled out of view, or never laid out); more follow and may still have controls, "
+        f"call ui again with offset={3 * srv.UI_PAGE}"
+    )
 
 
 def test_ui_refuses_a_negative_offset(tree):

@@ -182,6 +182,12 @@ All notable changes to this project are documented here. The format follows
   asked. Hyprland names that workspace `special:special`, and launch did
   not know the two names for one workspace. It now knows a workspace by
   every name hypruse accepts for it.
+- `ui` pages count elements before it leaves out those lying outside the
+  window, so a page said "showing elements 0 to 59" over 30 controls, and
+  a later page said there were no actionable elements right after the one
+  before said more follow. A page now says how many it left out for lying
+  outside the window (scrolled out of view, or never laid out), and an
+  empty page says more may still have controls when more follow.
 - Docs: the README said a window `launch` opens is left as Hyprland made
   it with `background=false`, and the 0.16.0 entry below said every window
   `launch` opens on an agent workspace gets `focus_on_activate` off. Both
