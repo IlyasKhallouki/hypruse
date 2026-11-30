@@ -1931,6 +1931,15 @@ _HYPR_NEEDS_TARGET = frozenset({
 _HYPR_ACTIVE_DEFAULT = frozenset({"fullscreen", "maximize", "toggle_floating", "toggle_pin"})
 _HYPR_NO_WINDOW = frozenset({"workspace", "toggle_special"})
 
+# why each _HYPR_NO_WINDOW action refuses a target, and what to pass instead
+_HYPR_NO_TARGET = {
+    "workspace": "workspace takes no target: it switches to workspace='{workspace}'. To go "
+                 "to a window, use hypr(action='focus_window', target=...)",
+    "toggle_special": "toggle_special takes no target: it shows or hides the scratchpad "
+                      "named by workspace='{workspace}' on the focused monitor; leave "
+                      "target out",
+}
+
 # Hyprland pins, moves, resizes and centers only a floating window that is
 # not fullscreen (pinWindow, move, resize and center in its ConfigActions).
 # Checking that here, before the dispatch, keeps a dry run refusing what the
@@ -2076,6 +2085,10 @@ def hypr(
     _check_geometry_args(action, {"x": x, "y": y, "width": width, "height": height})
     if workspace:
         _workspace(workspace)
+    if target and action in _HYPR_NO_WINDOW:
+        # dropped without a word, a target left the agent believing it had
+        # acted on that window when Hyprland acted on none
+        raise ValueError(_HYPR_NO_TARGET[action].format(workspace=workspace or "<name>"))
     if action in _HYPR_NEEDS_TARGET or (target and action in _HYPR_ACTIVE_DEFAULT):
         _addr(target)  # the shape; that the window exists is checked below
     if bg.mode() == bg.GUARANTEE:

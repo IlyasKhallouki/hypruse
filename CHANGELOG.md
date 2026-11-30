@@ -46,6 +46,10 @@ All notable changes to this project are documented here. The format follows
   which window that was, it skipped the confinement and floating checks
   and sent the action anyway. It now stops with the error and sends
   nothing, in a dry run too.
+- `hypr` `toggle_special` given a `target` dropped it without a word and
+  toggled the focused monitor's scratchpad. It now refuses a target and
+  says to name the scratchpad with `workspace`. The `workspace` action
+  refuses a target the same way, and points to `focus_window`.
 
 ## [0.16.0] - 2026-11-30
 

@@ -189,6 +189,24 @@ def test_toggle_special_says_only_what_it_sent_when_it_cannot_read_back(desk, mo
     assert srv.hypr("toggle_special", workspace="term") == "toggled special:term"
 
 
+@pytest.mark.parametrize("dry", [False, True])
+@pytest.mark.parametrize(("action", "kwargs", "instead"), [
+    ("toggle_special", {"workspace": "term"}, "workspace='term'"),
+    ("toggle_special", {}, "workspace='<name>'"),
+    ("workspace", {"workspace": "3"}, "focus_window"),
+])
+def test_an_action_on_no_window_refuses_a_target_rather_than_drop_it(
+    desk, monkeypatch, action, kwargs, instead, dry
+):
+    # toggle_special used to drop the target without a word and toggle the
+    # focused monitor's scratchpad, and the reply never said so
+    if dry:
+        monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    with pytest.raises(ValueError, match=rf"{action} takes no target.*{instead}"):
+        srv.hypr(action, target="0xabc", **kwargs)
+    assert desk["dispatch"] == []
+
+
 def test_a_scratchpad_name_cannot_carry_code(desk):
     with pytest.raises(ValueError, match="is not a workspace"):
         srv.hypr("toggle_special", workspace='x") os.execute("id')
