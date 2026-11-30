@@ -37,10 +37,10 @@ All notable changes to this project are documented here. The format follows
   mapped on the first keyboard layout and sent with sendshortcut, like the
   background path. Text the layout cannot type, and any key but a bare
   modifier tap while the keyboard is on another layout, is refused before
-  the window is focused (#16, thanks to @ultrakorne). Such a refusal is
-  exit 3, like the same refusal in the background, which no longer tells
-  you to pass background=false for an XWayland window, where that would
-  refuse the same keys.
+  the window is focused (#16, thanks to @ultrakorne). Such a refusal
+  exits with code 3, as it does in the background. In the background it
+  no longer tells you to pass background=false for an XWayland window,
+  where that would refuse the same keys.
 
 ## [0.16.0] - 2026-11-30
 
