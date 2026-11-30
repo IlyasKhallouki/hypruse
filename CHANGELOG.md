@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-11-30
+
 ### Fixed
 
 - The PyPI source package shipped the tests but not `uv.lock` or the
