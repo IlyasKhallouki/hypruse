@@ -163,14 +163,17 @@ def test_ui_roundtrip_reads_a11y_tree():
     hyprctl.forget_provider()
     hyprctl.dispatch(
         "exec",
-        "[float; center] yad --title=hypruse-mcp-test --button=Approve:0 "
+        # on an agent workspace, silent: a dialog popping up in front of the
+        # owner can be clicked or closed mid-test, which reads as a lookup bug
+        "[workspace 99 silent; float] yad --title=hypruse-mcp-test --button=Approve:0 "
         "--button=Deny:1 --width=400 --height=200",
     )
     try:
         win = None
         for _ in range(20):
             time.sleep(0.2)
-            win = next((c for c in hyprctl.query("clients") if c.get("class") == "yad"), None)
+            win = next((c for c in hyprctl.query("clients")
+                        if c.get("title") == "hypruse-mcp-test"), None)
             if win:
                 break
         assert win, "yad did not launch"
@@ -201,4 +204,4 @@ def test_ui_roundtrip_reads_a11y_tree():
         # suppressed: dispatch raises where the old shell-out swallowed, and
         # a cleanup failure here would mask the assertion that got us here
         with contextlib.suppress(hyprctl.HyprctlError):
-            hyprctl.dispatch("closewindow", "class:yad")
+            hyprctl.dispatch("closewindow", "title:hypruse-mcp-test")
