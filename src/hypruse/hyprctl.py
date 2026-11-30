@@ -691,6 +691,17 @@ def active_layout() -> tuple[str, str, str]:
     return "us", "", ""
 
 
+def lock_state() -> tuple[bool, bool, int] | None:
+    """(Caps Lock, Num Lock, layout index) of the main keyboard, the seat's
+    keyboard whose state the focused app gets; None if unknown. Hyprland
+    reports the locks as its Lock and Mod2 modifiers."""
+    with contextlib.suppress(Exception):
+        kb = next(k for k in query("devices")["keyboards"] if k.get("main"))
+        return (bool(kb.get("capsLock")), bool(kb.get("numLock")),
+                int(kb.get("active_layout_index") or 0))
+    return None
+
+
 def layout_group() -> tuple[int, int]:
     """(index, count) of the main keyboard's active layout; (0, 1) if unknown.
     sendshortcut needs the first: Hyprland finds a key on the layout in use

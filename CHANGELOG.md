@@ -67,6 +67,18 @@ All notable changes to this project are documented here. The format follows
   The refusal names the keycode and the bind. It is also refused while a
   `pointer down` holds a button, since Hyprland reads wtype's first key
   as Escape and that ends the drag.
+- After `keyboard` typed into an XWayland app on your screen, the app
+  read Num Lock and Caps Lock as off while your keyboard and its lights
+  said on, until you pressed a modifier or moved the focus: the keypad
+  gave arrows, and with Caps Lock on your next letters came out in lower
+  case. Hyprland's sendshortcut clears the locked modifiers after each
+  key and, for the focused window, never sends the real ones back.
+  wtype's keyboard leaves the same cleared state, and Wayland apps got it
+  too. hypruse now hands the app the real Num Lock, Caps Lock and layout
+  after the keys, through a virtual keyboard that carries the seat's own
+  keymap, so the app gets no new keymap. The keys themselves are typed as
+  asked whatever the locks are. If that cannot be done, the reply says
+  so.
 - `hypr` `toggle_pin`, `maximize`, `fullscreen` and `toggle_floating`
   with no target act on the focused window. When hypruse could not read
   which window that was, it skipped the confinement and floating checks

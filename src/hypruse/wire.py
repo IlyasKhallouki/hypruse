@@ -37,6 +37,9 @@ PTR_AXIS_SOURCE, PTR_AXIS_STOP, PTR_AXIS_DISCRETE, PTR_DESTROY = 5, 6, 7, 8
 MANAGER_INTERFACE = "zwlr_virtual_pointer_manager_v1"
 SEAT_INTERFACE    = "wl_seat"
 SEAT_EV_NAME      = 1
+SEAT_GET_KEYBOARD = 1  # wl_seat request
+KB_EV_KEYMAP      = 0  # wl_keyboard event: format, fd, size
+KB_RELEASE        = 0  # wl_keyboard request, since wl_seat version 3
 
 # Multi-seat: when HYPRUSE_SEAT names a seat, the virtual pointer is created ON
 # that seat instead of the compositor default. Requires a compositor that
@@ -281,11 +284,14 @@ class VirtualPointer:
         done_cb = self._new_id()
         self._send(DISPLAY_ID, REQ_SYNC, struct.pack("<I", done_cb))
         globals_seen: list[tuple[int, str, int]] = []
+        fds: list[int] = self.__dict__.setdefault("_fds", [])
         while True:
             try:
-                chunk = self._sock.recv(65536)
+                # a keymap event carries its file descriptor alongside
+                chunk, got, _flags, _addr = socket.recv_fds(self._sock, 65536, 8)
             except TimeoutError as exc:
                 raise WireError("compositor did not answer sync") from exc
+            fds.extend(got)
             if not chunk:
                 raise WireError("compositor closed the connection")
             self._buf += chunk
@@ -300,7 +306,12 @@ class VirtualPointer:
                 if names is not None and obj in names and opcode == SEAT_EV_NAME:
                     slen = struct.unpack_from("<I", body, 0)[0]
                     names[obj] = body[4 : 4 + slen - 1].decode(errors="replace")
+                if obj == getattr(self, "_keymap_reader", None) and opcode == KB_EV_KEYMAP:
+                    self._keymap = _read_keymap(body, fds.pop(0) if fds else None)
                 if obj == done_cb and opcode == 0:  # wl_callback.done
+                    # every event before it has been read, with its descriptor
+                    while fds:
+                        os.close(fds.pop())
                     return globals_seen
 
     # -- pointer actions --
@@ -500,6 +511,22 @@ XKB_KEYMAP_FORMAT_V1 = 1
 KEYCODE_BASE = 8  # evdev offset: xkb keycode = evdev + 8
 
 
+def _read_keymap(body: bytes, fd: int | None) -> bytes | str:
+    """The text of a wl_keyboard.keymap event (format, then size; the
+    descriptor travels beside the bytes), or what is wrong with it."""
+    fmt, size = struct.unpack_from("<II", body)
+    if fd is None:
+        return "no file descriptor"
+    try:
+        if fmt != XKB_KEYMAP_FORMAT_V1:
+            return f"format {fmt}"
+        return os.pread(fd, size, 0)
+    except OSError as exc:
+        return str(exc)
+    finally:
+        os.close(fd)
+
+
 def _keymap_for(chars: list[str]) -> bytes:
     """An XKB keymap whose Nth key produces the Nth character."""
     keycodes, symbols = [], []
@@ -676,6 +703,61 @@ class VirtualKeyboard(VirtualPointer):
             for state in (PRESSED, RELEASED):
                 self._send(kb, VK_KEY, struct.pack("<III", _now_ms(), code, state))
             self._roundtrip()
+
+    def seat_keymap(self) -> bytes:
+        """The keymap the seat hands every app, byte for byte: what a new
+        wl_keyboard gets first (the seat keyboard's XKB text, with its NUL).
+        The keyboard is released at once, in the same round."""
+        seat = getattr(self, "_reader_seat", None)
+        if seat is None:
+            seats = [(n, v) for n, i, v in self._globals_cache if i == SEAT_INTERFACE]
+            if not seats:
+                raise WireError(f"compositor does not advertise {SEAT_INTERFACE}")
+            name, version = seats[0]
+            seat, self._reader_version = self._new_id(), min(version, 3)
+            self._send(
+                self._registry,
+                0,
+                struct.pack("<I", name) + wl_string(SEAT_INTERFACE)
+                + struct.pack("<II", self._reader_version, seat),
+            )
+            self._reader_seat = seat
+        kb = self._new_id()
+        self._keymap_reader, self._keymap = kb, None
+        self._send(seat, SEAT_GET_KEYBOARD, struct.pack("<I", kb))
+        if self._reader_version >= 3:
+            # Hyprland sends the keymap as it makes the keyboard, before
+            # it reads the release
+            self._send(kb, KB_RELEASE)
+        try:
+            self._roundtrip()
+        finally:
+            self._keymap_reader = None
+        keymap, self._keymap = self._keymap, None
+        if not isinstance(keymap, bytes):
+            raise WireError(f"the seat gave no XKB keymap ({keymap or 'no keymap event'})")
+        return keymap
+
+    def restore_locks(self, locked: int, group: int) -> None:
+        """Tell the focused app the lock state is `locked` (an XKB mask) on
+        layout `group`, through a virtual keyboard's modifiers request, then
+        destroy the keyboard.
+
+        The keyboard carries the seat's own keymap, byte for byte. Hyprland
+        makes a new virtual keyboard the seat's keyboard, and sends its
+        keymap to the app only when the text differs from the last one it
+        sent (CWLKeyboardResource::sendKeymap); an app that gets a keymap
+        starts over from a cleared state, and when the keyboard is destroyed
+        the seat falls back to another one, whose keymap would then arrive
+        with no modifiers after it. With the same text neither happens, and
+        the app gets one modifiers event: Hyprland adds the modifiers held on
+        every keyboard to the depressed ones (CInputManager::onKeyboardMod)."""
+        keymap = self.seat_keymap()
+        kb = self._new_keyboard()
+        self._upload_keymap(kb, keymap)
+        self._send(kb, VK_MODIFIERS, struct.pack("<IIII", 0, 0, locked, group))
+        self._send(kb, VK_DESTROY)
+        self._roundtrip()
 
     def key_combo(self, mods: list[str], key: str | None) -> None:
         """Press a combo on this seat.

@@ -178,6 +178,41 @@ def key_combo(combo: str) -> None:
         _wtype(combo_to_wtype_args(mods, key))
 
 
+# The XKB masks of the Lock and Mod2 modifiers, which Hyprland reports as
+# Caps Lock and Num Lock: libxkbcommon gives the eight real modifiers the
+# same indices in every keymap (Shift 0, Lock 1, Control 2, Mod1 3, Mod2 4).
+_CAPS_LOCK, _NUM_LOCK = 1 << 1, 1 << 4
+
+
+def restore_locks() -> None:
+    """Hand the focused app the real Caps Lock, Num Lock and layout again,
+    after keys on the human's screen.
+
+    Hyprland's sendshortcut (Actions::pass, src/config/shared/actions/
+    ConfigActions.cpp:1583-1640 in 0.57.1) sends the key's modifiers, the
+    key, then modifiers 0, 0, 0, 0, and re-enters the focused surface only
+    when it moved the focus, so the app is left reading the locks as off
+    while the keyboard and its LEDs say on. An XWayland app kept that until
+    a modifier press or a focus change. wtype's keyboard leaves a cleared
+    state behind it too. A virtual keyboard's modifiers request reaches the
+    focused surface, with the depressed modifiers of every keyboard added
+    (CInputManager::onKeyboardMod); see VirtualKeyboard.restore_locks for
+    why its keymap is the seat's own. Nothing is sent when no lock is on and
+    the first layout is in use, where 0, 0, 0, 0 is the real state, or when
+    Hyprland cannot say what the state is. Raises WireError when it could
+    not be sent."""
+    journal.refuse_if_dry("restore_locks")
+    state = hyprctl.lock_state()
+    if state is None:
+        return
+    caps, num, group = state
+    locked = (_CAPS_LOCK if caps else 0) | (_NUM_LOCK if num else 0)
+    if not locked and not group:
+        return
+    with _seat_lock:
+        _with_keyboard(lambda k: k.restore_locks(locked, group))
+
+
 @contextlib.contextmanager
 def seat_held() -> Iterator[None]:
     """Hold the seat for input that goes another way than this module's:

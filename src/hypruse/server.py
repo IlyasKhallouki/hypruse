@@ -1214,10 +1214,24 @@ def keyboard(
         hinput.type_text(text)
     else:
         hinput.key_combo(keys)
+    note += _give_locks_back()
     trust.remember_seat()
     if action == "type":
         return _acted(f"typed {len(text)} characters{into}{how}{note}", then)
     return _acted(f"pressed {keys}{into}{how}{note}", then)
+
+
+def _give_locks_back() -> str:
+    """After keys on the human's screen, hand the focused app the real Num
+    Lock, Caps Lock and layout again: sendshortcut and wtype's keyboard
+    both leave it reading them as off (hinput.restore_locks). Returns a
+    note for the reply when that could not be done."""
+    try:
+        hinput.restore_locks()
+    except hinput.WireError as exc:
+        return ("; the app may read Num Lock and Caps Lock as off until a modifier press "
+                f"or a focus change, since hypruse could not hand it the lock state back ({exc})")
+    return ""
 
 
 class _NoKey(Exception):
