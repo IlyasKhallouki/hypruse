@@ -645,11 +645,14 @@ Notes: pure IPC, milliseconds, no image; the first choice for anything
 window- or workspace-shaped. `move_window` is silent (the workspace does not
 switch). `focus_window` on a window that lives on another workspace switches
 to that workspace, visibly. `fullscreen` and `maximize` with `ADDR` toggle
-that window and leave the focus alone on a Lua config. On a hyprlang config
-Hyprland can only toggle the focused window, so they focus `ADDR` first, in
-the same request as the toggle; in automatic background mode they refuse
-(exit 3) a window the human is not in, since focusing it would pull the
-human to its workspace. Window-targeted actions are refused outside
+that window on a Lua config; in automatic background mode they refuse
+(exit 3) a window the human is not in whose workspace is on screen, since
+Hyprland takes the human's keyboard focus when another window there goes
+fullscreen or maximized. On a hyprlang config Hyprland can only toggle the
+focused window, so they focus `ADDR` first, in the same request as the
+toggle; in automatic background mode they refuse (exit 3) any window the
+human is not in, since focusing it would pull the human to its workspace.
+Window-targeted actions are refused outside
 HYPRUSE_CONFINE (exit 3); `workspace` and `toggle_special` are never
 confined. `toggle_special` acts on the focused monitor. Under
 HYPRUSE_BACKGROUND=1, `workspace`, `focus_window`, `fullscreen`,

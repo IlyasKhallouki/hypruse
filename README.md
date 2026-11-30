@@ -200,6 +200,7 @@ It is on by default, in automatic mode. An action on the window you are in runs 
 - `keyboard` with `window=` types into the window's focused text field (or its only one) through the accessibility interface. Otherwise it sends the keys to that window alone with Hyprland's `sendshortcut`, one key at a time on your keyboard layout. Newlines, tabs and backspaces are always sent as keys. Keys go to the control the app itself has focused, which is not necessarily the field text went into, so the agent focuses a field with `click_ui` before sending keys to it.
 - `launch` with no workspace opens the app on one of the agent's own workspaces, out of your sight.
 - The pointer is your real cursor, so it cannot work in the background. It is refused where its input would land on a window other than yours, and the refusal points the agent at `click_ui`.
+- `hypr` `fullscreen` and `maximize` on another window run only while its workspace is out of sight. On a workspace on screen they are refused, because Hyprland takes your keyboard focus when another window there goes fullscreen or maximized. On a hyprlang config Hyprland toggles only the focused window, so they are refused on any window you are not in.
 
 What the background cannot do is refused with the reason and what to do instead. `background=false` on a call (`--foreground` on the CLI) does it on your screen.
 

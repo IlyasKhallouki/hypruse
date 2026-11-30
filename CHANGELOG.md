@@ -170,6 +170,13 @@ All notable changes to this project are documented here. The format follows
   `HYPRUSE_STRICT` seat baseline of your session, so the strict seat
   guard let the next verb through without a check. Each instance now has
   its own file, `$XDG_RUNTIME_DIR/hypruse/cli-state-<instance>.json`.
+- In automatic background mode on a Lua config, `hypr` `fullscreen` or
+  `maximize` on a window you were not in, on a workspace on screen, took
+  your keyboard focus: Hyprland unfocuses your window when another window
+  there goes fullscreen or maximized, and the focus stayed gone after the
+  toggle back. The reply was only "maximize toggled". Such a window is now
+  refused, saying why, as on a hyprlang config. A window on a hidden
+  workspace, such as an agent workspace, still toggles in the background.
 - Docs: the README said a window `launch` opens is left as Hyprland made
   it with `background=false`, and the 0.16.0 entry below said every window
   `launch` opens on an agent workspace gets `focus_on_activate` off. Both

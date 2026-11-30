@@ -2105,6 +2105,28 @@ def _refuse_pulling_the_human(action: str, target: str) -> None:
     )
 
 
+def _refuse_toggling_on_screen(action: str, target: str, client: dict[str, Any] | None) -> None:
+    """In automatic background mode on the Lua config manager, refuse
+    fullscreen or maximize on a window the human is not in when its
+    workspace is on screen. Hyprland 0.57 takes the keyboard focus from the
+    human's window when another window on a shown workspace goes fullscreen
+    or maximized, and does not give it back on the toggle back; on another
+    monitor the window covers what the human is looking at. A window on a
+    hidden workspace toggles out of sight. Unreadable state fails closed:
+    the error propagates."""
+    if (hyprctl.query("activewindow") or {}).get("address") == target:
+        return  # the human is in it, so it runs on their screen as asked
+    ws = hyprctl.workspace_ref((client or {}).get("workspace"))
+    if ws is None or ws not in hyprctl.visible_workspaces(hyprctl.query("monitors")):
+        return
+    raise trust.TrustError(
+        f"{action} on {target} would change the human's screen: its workspace {ws} is on "
+        "screen, and Hyprland takes the keyboard focus from the human's window when another "
+        "window there goes fullscreen or maximized. Ask the human, or with their go-ahead "
+        f"call hypr(action='focus_window', target='{target}') and then {action}"
+    )
+
+
 def _floating_rect(
     action: str,
     client: dict[str, Any],
@@ -2229,9 +2251,11 @@ def hypr(
     height) | 'center_window' (target) | 'toggle_special' (workspace: the
     scratchpad's name, default 'special'; shows or hides it on the focused
     monitor). Pin, place, resize and center need a floating
-    window; place, resize and center reply with where Hyprland put it. On a
-    hyprlang config, fullscreen and maximize focus their target first, so
-    automatic background mode refuses one the human is not in. `then`
+    window; place, resize and center reply with where Hyprland put it.
+    Automatic background mode refuses fullscreen and maximize on a target
+    the human is not in when its workspace is on screen (Hyprland takes the
+    human's focus then), and on a hyprlang config, where they focus their
+    target first, on any target the human is not in. `then`
     ('desktop'|'screenshot'|'ui'|'none') appends the result to this call.
     While the background guarantee is on (HYPRUSE_BACKGROUND=1), workspace,
     focus_window, fullscreen, maximize, toggle_pin and toggle_special are
@@ -2306,8 +2330,11 @@ def hypr(
     by_window = False
     if target and action in ("fullscreen", "maximize"):
         by_window = hyprctl.provider() == hyprctl.LUA
-        if not by_window and bg.mode() == bg.AUTO:
-            _refuse_pulling_the_human(action, target)
+        if bg.mode() == bg.AUTO:
+            if not by_window:
+                _refuse_pulling_the_human(action, target)
+            else:
+                _refuse_toggling_on_screen(action, target, client)
     if action in _HYPR_MOVES_CURSOR:
         _refuse_while_held(_HYPR_MOVES_CURSOR[action])
     special = workspace.removeprefix("special:") or "special"

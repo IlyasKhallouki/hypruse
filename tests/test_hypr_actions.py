@@ -170,8 +170,79 @@ def test_under_lua_a_targeted_toggle_names_its_window_and_focuses_nothing(
     monkeypatch.setattr(srv.hyprctl, "_provider", srv.hyprctl.LUA)
     monkeypatch.delenv("HYPRUSE_BACKGROUND")  # automatic
     desk["active"] = "0xdef"
+    desk["clients"][0]["workspace"] = {"id": 99, "name": "99"}  # an agent workspace, hidden
     assert srv.hypr(action, target="0xabc") == f"{action} toggled"
     assert desk["dispatch"] == [("fullscreen", mode, "address:0xabc")]
+
+
+def _on_another_monitor(desk):
+    desk["monitors"].append(dict(MON, id=1, name="DP-1", x=1920,
+                                 activeWorkspace={"id": 5, "name": "5"}))
+    desk["clients"][0].update(monitor=1, workspace={"id": 5, "name": "5"})
+
+
+def _in_a_shown_scratchpad(desk):
+    desk["monitors"][0]["specialWorkspace"] = {"id": -98, "name": "special:term"}
+    desk["clients"][0]["workspace"] = {"id": -98, "name": "special:term"}
+
+
+@pytest.mark.parametrize("dry", [False, True])
+@pytest.mark.parametrize("action", ["fullscreen", "maximize"])
+@pytest.mark.parametrize("where", [
+    lambda desk: None,  # beside the human's window, on their workspace
+    _on_another_monitor,
+    _in_a_shown_scratchpad,
+])
+def test_under_lua_automatic_mode_refuses_a_window_on_screen_the_human_is_not_in(
+    desk, monkeypatch, action, dry, where
+):
+    # Hyprland 0.57 takes the keyboard focus from the human's window when
+    # another window on a shown workspace goes fullscreen or maximized, and
+    # it stays gone after the toggle back; on another monitor the window
+    # covers what the human sees there. Neither is background work.
+    monkeypatch.setattr(srv.hyprctl, "_provider", srv.hyprctl.LUA)
+    monkeypatch.delenv("HYPRUSE_BACKGROUND")
+    desk["active"] = "0xdef"
+    where(desk)
+    if dry:
+        monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    with pytest.raises(srv.trust.TrustError,
+                       match=rf"{action} on 0xabc .*on screen.*focus_window', target='0xabc'"):
+        srv.hypr(action, target="0xabc")
+    assert desk["dispatch"] == []
+
+
+@pytest.mark.parametrize(("background", "active"), [
+    ("", "0xabc"),  # automatic, and the human is in the window
+    ("0", "0xdef"),  # foreground: changing the human's screen is expected
+])
+def test_under_lua_an_on_screen_toggle_runs_where_the_human_expects_it(
+    desk, monkeypatch, background, active
+):
+    monkeypatch.setattr(srv.hyprctl, "_provider", srv.hyprctl.LUA)
+    monkeypatch.setenv("HYPRUSE_BACKGROUND", background)
+    desk["active"] = active
+    assert srv.hypr("maximize", target="0xabc") == "maximize toggled"
+    assert desk["dispatch"] == [("fullscreen", "1", "address:0xabc")]
+
+
+def test_under_lua_automatic_mode_fails_closed_when_the_monitors_cannot_be_read(
+    desk, monkeypatch
+):
+    monkeypatch.setattr(srv.hyprctl, "_provider", srv.hyprctl.LUA)
+    monkeypatch.delenv("HYPRUSE_BACKGROUND")
+    desk["active"] = "0xdef"
+    live = srv.hyprctl.query
+
+    def query(cmd):
+        if cmd == "monitors":
+            raise srv.hyprctl.HyprctlError("compositor went quiet")
+        return live(cmd)
+
+    monkeypatch.setattr(srv.hyprctl, "query", query)
+    with pytest.raises(srv.hyprctl.HyprctlError, match="went quiet"):
+        srv.hypr("fullscreen", target="0xabc")
+    assert desk["dispatch"] == []
 
 
 @pytest.mark.parametrize("dry", [False, True])
