@@ -124,12 +124,16 @@ def test_a_triple_click_is_three_presses_each_in_its_own_frame(monkeypatch):
     assert [op for _, op, _ in p.sent].count(wire.PTR_FRAME) == 6
 
 
-def test_modifiers_press_in_order_and_release_in_reverse_on_one_keyboard():
+def _keyboards(p):
+    """The virtual keyboards a pointer created, in order."""
+    return [struct.unpack("<II", body)[1] for body in _creates(p)]
+
+
+def test_modifiers_press_in_order_and_release_in_reverse_on_their_keyboard():
     p = WirePointer()
     p.mod_keys(["ctrl", "shift"], wire.PRESSED)
-    p.mod_keys(["ctrl", "shift"], wire.RELEASED)
-    p.mod_keys(["alt"], wire.PRESSED)
     kb = p._mod_kb
+    p.mod_keys(["ctrl", "shift"], wire.RELEASED)
     # one keyboard, on the wl_seat bound for it: create_virtual_keyboard's
     # seat cannot be null, so on the default seat it is never 0
     seats = [(name, oid) for name, iface, oid in _binds(p) if iface == wire.SEAT_INTERFACE]
@@ -144,8 +148,7 @@ def test_modifiers_press_in_order_and_release_in_reverse_on_one_keyboard():
             if obj == kb and op == wire.VK_KEY]
     # shift is key 1, ctrl 2, alt 3, super 4 (wire.MOD_KEYS)
     assert keys == [(2, wire.PRESSED), (1, wire.PRESSED),
-                    (1, wire.RELEASED), (2, wire.RELEASED),
-                    (3, wire.PRESSED)]
+                    (1, wire.RELEASED), (2, wire.RELEASED)]
 
 
 def test_held_modifiers_are_announced_in_the_modifiers_event_after_their_keys():
@@ -156,13 +159,70 @@ def test_held_modifiers_are_announced_in_the_modifiers_event_after_their_keys():
     p.mod_keys(["ctrl", "shift"], wire.PRESSED)
     p.mod_keys(["ctrl", "shift"], wire.RELEASED)
     p.mod_keys(["alt", "logo"], wire.PRESSED)
-    on_kb = [(op, body) for obj, op, body in p.sent if obj == p._mod_kb]
-    assert [op for op, _ in on_kb] == [wire.VK_KEY, wire.VK_KEY, wire.VK_MODIFIERS] * 3
+    kbs = set(_keyboards(p))
+    on_kb = [(op, body) for obj, op, body in p.sent if obj in kbs]
+    assert [op for op, _ in on_kb] == [
+        wire.VK_KEY, wire.VK_KEY, wire.VK_MODIFIERS,
+        wire.VK_KEY, wire.VK_KEY, wire.VK_MODIFIERS, wire.VK_DESTROY,
+        wire.VK_KEY, wire.VK_KEY, wire.VK_MODIFIERS]
     # depressed, latched, locked, group; the masks of the keymap's real
     # modifiers: Shift 1, Control 4, Mod1 (alt) 8, Mod4 (super) 64
     assert [struct.unpack("<IIII", body) for op, body in on_kb if op == wire.VK_MODIFIERS] == [
         (5, 0, 0, 0), (0, 0, 0, 0), (72, 0, 0, 0)]
-    assert p.roundtrips == 4  # the keyboard's creation, then one per call
+    assert p.roundtrips == 5  # each keyboard's creation, then one per call
+
+
+def test_a_release_destroys_the_keyboard_after_its_keys_and_modifiers():
+    # Hyprland makes the newest keyboard the seat's, falls back to the newest
+    # one left when a keyboard goes, and looks sendshortcut's key names up
+    # in the seat keyboard's keymap. A modifier keyboard kept after the hold
+    # became that fallback after every wtype run, and its keymap has only
+    # the four modifiers, so every background key was then "not found".
+    p = WirePointer()
+    p.mod_keys(["ctrl"], wire.PRESSED)
+    kb = p._mod_kb
+    p.mod_keys(["ctrl"], wire.RELEASED)
+    on_kb = [(op, body) for obj, op, body in p.sent if obj == kb]
+    assert [op for op, _ in on_kb] == [wire.VK_KEY, wire.VK_MODIFIERS,
+                                       wire.VK_KEY, wire.VK_MODIFIERS, wire.VK_DESTROY]
+    assert struct.unpack("<III", on_kb[2][1])[1:] == (2, wire.RELEASED)
+    assert on_kb[3][1] == struct.pack("<IIII", 0, 0, 0, 0)
+    assert p.sent[-1] == (kb, wire.VK_DESTROY, b"")
+    assert p._mod_kb is None
+    # the next hold gets a keyboard of its own, with the keymap uploaded again
+    p.mod_keys(["shift"], wire.PRESSED)
+    assert p._mod_kb not in (None, kb)
+    assert _keyboards(p) == [kb, p._mod_kb]
+    assert [k for k, _ in p.keymaps] == [kb, p._mod_kb]
+
+
+def test_a_modifier_click_ends_with_its_keyboard_destroyed(monkeypatch):
+    # through input._holding, on the wire: keys, button, keys, then destroy
+    monkeypatch.setattr(wire.time, "sleep", lambda s: None)
+    p = WirePointer()
+    monkeypatch.setattr(hinput, "_vp", p)
+    for name in ("_down", "_held_button", "_held_mods"):
+        monkeypatch.setattr(hinput, name, None)
+    hinput.click(mods=["ctrl"])
+    (kb,) = _keyboards(p)
+    assert [(obj, op) for obj, op, _ in p.sent][-7:] == [
+        (40, wire.PTR_BUTTON), (40, wire.PTR_FRAME), (40, wire.PTR_BUTTON), (40, wire.PTR_FRAME),
+        (kb, wire.VK_KEY), (kb, wire.VK_MODIFIERS), (kb, wire.VK_DESTROY)]
+    assert p._mod_kb is None and hinput._held_mods is None
+
+
+def test_the_shutdown_path_destroys_the_modifier_keyboard(monkeypatch):
+    # release_held, as if killed inside a modifier click
+    p = WirePointer()
+    monkeypatch.setattr(hinput, "_vp", p)
+    for name in ("_down", "_held_button"):
+        monkeypatch.setattr(hinput, name, None)
+    p.mod_keys(["alt"], wire.PRESSED)
+    kb = p._mod_kb
+    monkeypatch.setattr(hinput, "_held_mods", (p, ["alt"]))
+    hinput.release_held()
+    assert p.sent[-1] == (kb, wire.VK_DESTROY, b"")
+    assert p._mod_kb is None and hinput._held_mods is None
 
 
 def test_a_keyboard_on_a_named_seat_goes_on_that_seat_and_binds_no_other():

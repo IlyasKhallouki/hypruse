@@ -203,8 +203,8 @@ class VirtualPointer:
         self._seat = self._resolve_seat(globals_seen)
         # tracked cursor position, established lazily by move_to()
         self._pos: tuple[float, float] | None = None
-        # the keyboard that holds modifiers through a pointer action, made
-        # on first use (mod_keys)
+        # the keyboard that holds modifiers through a pointer action, there
+        # only while it holds them (mod_keys)
         self._mod_kb: int | None = None
 
         self._pointer = self._new_id()
@@ -427,9 +427,18 @@ class VirtualPointer:
     def mod_keys(self, mods: list[str], state: int) -> None:
         """Press (in the order given) or release (in reverse) modifier keys,
         to hold them through a click, drag or scroll. They live on a virtual
-        keyboard of this same connection, made once with every modifier in
-        MOD_KEYS, so the keys and the button reach the compositor in the
-        order sent and no keyboard is made or destroyed per click.
+        keyboard of this same connection, so the keys and the button reach
+        the compositor in the order sent. The keyboard is made with every
+        modifier in MOD_KEYS when the keys go down, and destroyed once they
+        are up, as wtype destroys its own.
+
+        It must not outlive the hold. Hyprland makes the newest keyboard the
+        seat's keyboard, falls back to the newest one left when a keyboard
+        is destroyed (every wtype run destroys one), and looks sendshortcut's
+        key names up in the seat keyboard's keymap. A modifier keyboard kept
+        for the connection's life became that fallback, and its keymap has
+        only the four modifiers, so every background key after it was
+        refused as not found.
 
         The keys alone do not hold anything. Hyprland's virtual keyboard
         records a key event as a pressed key and leaves its modifier state
@@ -445,6 +454,11 @@ class VirtualPointer:
             self._send(self._mod_kb, VK_KEY, body)
         depressed = mod_mask(mods) if state == PRESSED else 0
         self._send(self._mod_kb, VK_MODIFIERS, struct.pack("<IIII", depressed, 0, 0, 0))
+        if state == RELEASED:
+            # after the release: Hyprland drops a dead keyboard's keys
+            # without releasing them
+            self._send(self._mod_kb, VK_DESTROY)
+            self._mod_kb = None
         self._roundtrip()
 
     def close(self) -> None:
@@ -471,7 +485,7 @@ class VirtualPointer:
 
 VK_INTERFACE = "zwp_virtual_keyboard_manager_v1"
 VK_CREATE = 0
-VK_KEYMAP, VK_KEY, VK_MODIFIERS = 0, 1, 2
+VK_KEYMAP, VK_KEY, VK_MODIFIERS, VK_DESTROY = 0, 1, 2, 3
 XKB_KEYMAP_FORMAT_V1 = 1
 KEYCODE_BASE = 8  # evdev offset: xkb keycode = evdev + 8
 
