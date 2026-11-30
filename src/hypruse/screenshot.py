@@ -388,7 +388,8 @@ def _grab_toplevel(
     if not toplevel:
         raise _NoToplevel("this Hyprland gives no window id to capture it by")
     w, h = c["size"]
-    start = scale or _cap_scale(max(w, h) * own_scale, max_edge)
+    cap = _cap_scale(max(w, h) * own_scale, max_edge)
+    start = min(scale, cap) if scale else cap
     try:
         data, fmt, applied = _grab_fitting(["-T", str(toplevel)], start, max_bytes, lossless, 1.0)
     except ScreenshotError as exc:
@@ -474,8 +475,10 @@ def capture(
         base_scale = float(m.get("scale", 1.0))
         physical_long = max(m["width"], m["height"])
 
-    # explicit scale wins; otherwise fit the long edge to keep the mapping honest
-    start_scale = scale or _cap_scale(physical_long, max_edge)
+    # fit the long edge to keep the mapping honest; an explicit scale may zoom
+    # out further, never past the cap the client would otherwise enforce
+    cap = _cap_scale(physical_long, max_edge)
+    start_scale = min(scale, cap) if scale else cap
     grabbed = None
     # cropping the window's rect returns whatever the screen shows there,
     # another workspace's windows when its own is hidden (#4); but an

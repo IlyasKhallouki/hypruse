@@ -223,6 +223,18 @@ def test_hidpi_explicit_downscale(monkeypatch):
     assert (meta["image"], meta["scale"]) == ([1000, 600], 1.0)
 
 
+def test_an_explicit_scale_cannot_lift_an_inline_image_past_the_edge_cap(monkeypatch):
+    # the client would shrink a 2000 px image itself, under the coordinate
+    # metadata; a deliberate zoom-out below the cap is still honoured
+    calls = _hidpi_grim(monkeypatch, [WIDE_HIDDEN])
+    _, meta = screenshot.capture(window="0xh", scale=1.0, max_edge=1568)
+    assert calls[-1][calls[-1].index("-s") + 1] == "0.784"
+    assert meta["image"] == [1568, 941]
+    _, meta = screenshot.capture(window="0xh", scale=0.5, max_edge=1568)
+    assert calls[-1][calls[-1].index("-s") + 1] == "0.5"
+    assert meta["image"] == [1000, 600]
+
+
 def test_hidpi_full_resolution(monkeypatch):
     calls = _hidpi_grim(monkeypatch, [WIDE_HIDDEN])
     _, meta = screenshot.capture(window="0xh")

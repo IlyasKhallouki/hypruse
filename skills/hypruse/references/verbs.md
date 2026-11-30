@@ -766,7 +766,7 @@ Output, one line per check, then a verdict:
 [ok]   pointer      virtual-pointer handshake ok
 [ok]   screenshot   grim capture ok (412 bytes)
 [ok]   window shots grim -T: a window screenshot is the window itself, even hidden or covered
-[ok]   mode         screenshots: file mode
+[ok]   mode         screenshots: image mode
 [ok]   skill        agent skill installed at /home/you/.agents/skills/hypruse
 
 All checks passed. hypruse is ready.

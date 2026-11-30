@@ -356,9 +356,9 @@ def screenshot(
     optional deliberate downscale, usually leave unset. `stable=true`
     waits (up to 2s) until two consecutive frames match, so a capture
     right after an action is not taken mid-animation; metadata gains
-    `stable`. Captures are fast JPEG by default; `lossless=true` returns
-    PNG for pixel-exact work. Before clicking a small control, follow with
-    `zoom` at the estimated point."""
+    `stable`. Captures are fast JPEG by default; `lossless=true` asks for
+    PNG (an inline image is still capped at its long-edge limit). Before
+    clicking a small control, follow with `zoom` at the estimated point."""
     safety.touch("screenshot")
     return _deliver_capture(window, region, scale=scale, stable=stable, lossless=lossless)
 
@@ -3007,9 +3007,9 @@ _READONLY_DOCS = {
     optional deliberate downscale, usually leave unset. `stable=true`
     waits (up to 2s) until two consecutive frames match, so a capture
     right after a change is not taken mid-animation; metadata gains
-    `stable`. Captures are fast JPEG by default; `lossless=true` returns
-    PNG for pixel-exact work. To inspect a small control closely, follow
-    with `zoom` at the estimated point.""",
+    `stable`. Captures are fast JPEG by default; `lossless=true` asks for
+    PNG (an inline image is still capped at its long-edge limit). To inspect
+    a small control closely, follow with `zoom` at the estimated point.""",
     "zoom": """Native-resolution re-capture around a point: the precision step of
     the coarse-to-fine loop. Screenshot first, estimate the target's global
     x,y, zoom there, and read the fine detail on the zoomed image (scale
