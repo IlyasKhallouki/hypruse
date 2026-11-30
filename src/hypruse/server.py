@@ -1069,10 +1069,11 @@ def keyboard(
     allow_auth: bool = False,
     background: bool | None = None,
 ) -> list[Any] | str:
-    """Keyboard to an app. action='type' (text, unicode-safe) |
-    'key' (keys combo: 'ctrl+shift+t', 'esc', 'F5'; aliases
-    enter/esc/tab/backspace/pgup/pgdn/arrows, else XKB keysyms). Pass
-    `window` (an address from desktop) so keystrokes land in the intended
+    """Keyboard to an app. action='type' (text, unicode-safe except into
+    an XWayland window, which gets only the characters the first keyboard
+    layout has keys for) | 'key' (keys combo: 'ctrl+shift+t', 'esc',
+    'F5'; aliases enter/esc/tab/backspace/pgup/pgdn/arrows, else XKB
+    keysyms). Pass `window` (an address from desktop) so keystrokes land in the intended
     app rather than whatever currently holds focus. The window the human
     is in is focused and typed into on their screen. Any other window gets
     the keys in the background, with the human's focus left alone: text
@@ -1083,8 +1084,8 @@ def keyboard(
     field text went into through accessibility: focus a field first with
     click_ui. On the human's screen an XWayland window gets its keys
     through sendshortcut too, with the same layout limits. Without
-    `window`, keys go to the focused window. `background` true or false forces one way. This
-    drives shortcuts the focused application handles
+    `window`, keys go to the focused window. `background` true or false
+    forces one way. This drives shortcuts the focused application handles
     (ctrl+t, ctrl+l). It does NOT trigger Hyprland's own keybinds
     (super+...): those go through `use_bind`, and workspace/window actions
     through `hypr`. `then` ('desktop'|'screenshot'|'ui'|'none') appends the

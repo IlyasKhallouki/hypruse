@@ -220,10 +220,10 @@ ask the human.
   keyboard focus to the target, sends the key and restores focus inside
   one event-loop step, so the human's own keys cannot interleave, but it
   delivers to the focused window when both windows are XWayland, which is
-  why an XWayland target is refused. It also finds the keycode on the
-  layout in use but sends it with layout group 0, so the keys are mapped
-  on the first layout and refused while the keyboard is on another
-  (`hyprctl.layout_group()`). A key name finds the LAST key whose plain
+  why an XWayland target is refused in the background. It also finds the
+  keycode on the layout in use but sends it with layout group 0, so the
+  keys are mapped on the first layout and refused while the keyboard is on
+  another (`hyprctl.layout_group()`). A key name finds the LAST key whose plain
   symbol has that name, so a chord names its key only when that lookup
   lands on the same key, and otherwise sends the keycode as `code:N`. On
   AZERTY the keypad's parenthesis key also has the plain symbol

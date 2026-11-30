@@ -1,11 +1,14 @@
 """keyboard(window=...) focuses the target window before typing, so
 keystrokes never land in whatever happens to hold focus."""
 
+import re
 import threading
+from pathlib import Path
 
 import pytest
 
 from hypruse import server as srv
+from hypruse import skill
 
 
 @pytest.fixture
@@ -394,3 +397,22 @@ def test_xwayland_keys_go_out_under_the_seat_lock(xwayland, monkeypatch):
     assert free["send"] == [False]
     assert free["check"][-1] is False  # the last focus check, right before the keys
     assert _seat_free_elsewhere()  # and released after
+
+
+def _doc(where: str) -> str:
+    if where == "keyboard":
+        return srv.keyboard.__doc__ or ""
+    if where == "verbs.md":
+        return (skill.packaged_dir() / "references" / "verbs.md").read_text()
+    return (Path(__file__).resolve().parent.parent / where).read_text()
+
+
+@pytest.mark.parametrize("where", ["README.md", "verbs.md", "keyboard"])
+def test_no_promise_of_unicode_typing_leaves_out_xwayland_windows(where):
+    # an XWayland window gets only what the first keyboard layout has keys
+    # for, so each place that calls typing unicode-safe says so right there
+    flat = " ".join(_doc(where).split())
+    promises = [m.start() for m in re.finditer(r"unicode-safe", flat)]
+    assert promises
+    for at in promises:
+        assert "XWayland" in flat[at:at + 160], flat[max(0, at - 80):at + 160]

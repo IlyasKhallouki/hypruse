@@ -379,7 +379,9 @@ hypruse keyboard key COMBO [--window ADDR] [--allow-auth]
 ```
 
 Plus `--background` / `--foreground`, `--then`, `--dry-run`, `--json`.
-`TEXT` is literal and unicode-safe; `-` reads it from stdin. `COMBO` is
+`TEXT` is literal and unicode-safe, except into an XWayland window, which
+gets only the characters the first keyboard layout has keys for (see below);
+`-` reads it from stdin. `COMBO` is
 `ctrl+shift+t`, `esc`, `F5`, `enter`, `tab`, `backspace`, `pgup`, `pgdn`,
 `up`/`down`/`left`/`right`, or any XKB keysym. `--window` says where the
 keys go. The window the human is in is focused first (50 ms settle) and
@@ -393,6 +395,7 @@ Output, on the human's window:
 ```
 typed 5 characters into 0x55a447938f40
 pressed ctrl+l into 0x55a447938f40
+typed 5 characters into 0x55a4479a1c20 with sendshortcut (an XWayland window)
 ```
 
 In the background:
