@@ -193,6 +193,13 @@ All notable changes to this project are documented here. The format follows
   as the process exited, wherever the cursor was. Such a sequence is now
   refused before any step runs (exit 2), saying to end it with an `up`
   step.
+- `hypruse screenshot --out shot.png` wrote JPEG bytes under the `.png`
+  name, since a capture is JPEG unless `--lossless` is passed. A `.png`
+  name now captures PNG. A capture whose format is still not the one its
+  name says (a PNG too large for the budget comes back JPEG, and `marks`
+  is JPEG) stays where it is, with an error that says so, and a JPEG name
+  with `--lossless`, or a name of another image format, is refused before
+  anything is captured.
 - Docs: the README said a window `launch` opens is left as Hyprland made
   it with `background=false`, and the 0.16.0 entry below said every window
   `launch` opens on an agent workspace gets `focus_on_activate` off. Both

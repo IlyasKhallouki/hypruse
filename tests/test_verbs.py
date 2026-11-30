@@ -192,10 +192,10 @@ def test_every_hypr_action_has_a_cli_action(action):
 
 
 def test_shell_side_options_are_split_from_tool_arguments():
-    verb, ns = parse("zoom", "1", "2", "--size", "300x200", "--out", "/tmp/z.png", "--json")
+    verb, ns = parse("zoom", "1", "2", "--size", "300x200", "--out", "/tmp/z.jpg", "--json")
     kw, opts = verbs.normalize(verb, ns)
     assert kw == {"x": 1.0, "y": 2.0, "size": "300x200"}
-    assert opts == {"json_out": True, "out_path": "/tmp/z.png", "dry_run": False}
+    assert opts == {"json_out": True, "out_path": "/tmp/z.jpg", "dry_run": False}
     verb, ns = parse("hypr", "workspace", "3", "--dry-run")
     kw, opts = verbs.normalize(verb, ns)
     assert kw == {"action": "workspace", "workspace": "3"} and opts["dry_run"] is True
@@ -480,6 +480,70 @@ def test_a_capture_prints_its_path_and_metadata_and_honors_out(monkeypatch, tmp_
     captured = capsys.readouterr()
     assert captured.out.splitlines()[0] == str(shot) and shot.exists()
     assert captured.err.startswith("hypruse: error: cannot move the capture")
+
+
+@pytest.fixture
+def capture(monkeypatch, tmp_path):
+    """screenshot and marks stand-ins that write a fresh capture each call,
+    PNG when asked for lossless (unless st["png_fits"] is False, as when a
+    PNG blows the byte budget) and JPEG otherwise."""
+    st = {"calls": [], "png_fits": True}
+
+    def make(tool):
+        def fake(**kw):
+            st["calls"].append((tool, kw))
+            fmt = "png" if kw.get("lossless") and st["png_fits"] else "jpeg"
+            shot = tmp_path / f"shot-1.{'png' if fmt == 'png' else 'jpg'}"
+            shot.write_bytes(fmt.encode())
+            st["shot"] = shot
+            meta = {"geometry": [0, 0, 64, 48], "scale": 1.0, "image": [64, 48],
+                    "format": fmt, "path": str(shot)}
+            head = f"screenshot saved, read this file to view the screen: {shot}"
+            return [TextContent(type="text", text=head),
+                    TextContent(type="text", text=json.dumps(meta))]
+        monkeypatch.setattr(srv, tool, fake)
+
+    make("screenshot")
+    make("zoom")
+    make("marks")
+    return st
+
+
+def test_out_with_a_png_name_captures_png(capture, tmp_path, capsys):
+    dest = tmp_path / "x.png"
+    assert verbs.main(["screenshot", "--out", str(dest)]) == 0
+    assert capture["calls"] == [("screenshot", {"lossless": True})]
+    assert dest.read_bytes() == b"png"
+    assert json.loads(capsys.readouterr().out.splitlines()[1])["format"] == "png"
+    assert verbs.main(["zoom", "5", "6", "--out", str(tmp_path / "z.PNG")]) == 0
+    assert capture["calls"][-1] == ("zoom", {"x": 5.0, "y": 6.0, "lossless": True})
+
+
+def test_out_never_puts_one_format_under_another_formats_name(capture, tmp_path, capsys):
+    # a PNG over the byte budget comes back JPEG: it is not moved to x.png
+    capture["png_fits"] = False
+    dest = tmp_path / "x.png"
+    assert verbs.main(["screenshot", "--out", str(dest)]) == verbs.EXIT_ERROR
+    captured = capsys.readouterr()
+    assert not dest.exists() and capture["shot"].exists()
+    assert captured.out.splitlines()[0].endswith(str(capture["shot"]))
+    assert "the capture is JPEG" in captured.err and "x.png" in captured.err
+    # marks has no lossless: its JPEG is not moved to a .png name either
+    assert verbs.main(["marks", "--out", str(dest)]) == verbs.EXIT_ERROR
+    assert not dest.exists() and "the capture is JPEG" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("argv", "name", "error"), [
+    (["screenshot", "--lossless"], "x.jpg", "--lossless captures PNG"),
+    (["zoom", "1", "2", "--lossless"], "x.JPEG", "--lossless captures PNG"),
+    (["screenshot"], "x.webp", "PNG or JPEG"),
+])
+def test_out_names_a_format_the_capture_cannot_have(capture, tmp_path, capsys, argv, name,
+                                                     error):
+    dest = tmp_path / name
+    assert verbs.main([*argv, "--out", str(dest)]) == verbs.EXIT_USAGE
+    assert error in capsys.readouterr().err
+    assert capture["calls"] == [] and not dest.exists()
 
 
 def test_then_observations_render_in_their_own_shape(stub, capsys):

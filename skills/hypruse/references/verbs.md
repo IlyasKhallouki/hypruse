@@ -39,7 +39,10 @@ compact JSON.
 **Captures** (`screenshot`, `zoom`, `marks`) never print bytes. Line 1 is the
 saved file path, line 2 the coordinate metadata as compact JSON: `geometry`
 [x, y, w, h] in global logical pixels, `scale`, `image` [w, h], `format`,
-`path`. `--out PATH` moves the file there. Read the file to see it. Files land
+`path`. `--out PATH` moves the file there; a `.png` name captures PNG (as
+`--lossless`), and a capture whose format is not the one its name says (a
+PNG too large for the budget comes back JPEG, `marks` is JPEG) stays where
+it is, exit 1. Read the file to see it. Files land
 in `$XDG_RUNTIME_DIR/hypruse/` (tmpfs, newest 20 kept). The map back is
 `global = geometry[:2] + image_pixel / scale`.
 

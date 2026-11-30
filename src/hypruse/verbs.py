@@ -24,6 +24,7 @@ import argparse
 import contextlib
 import fcntl
 import json
+import mimetypes
 import os
 import re
 import shlex
@@ -107,7 +108,8 @@ def build_parser() -> argparse.ArgumentParser:
         v.add_argument("--stable", action="store_true", default=_S,
                        help="wait for the frame to settle first")
         v.add_argument("--lossless", action="store_true", default=_S, help="PNG instead of JPEG")
-        v.add_argument("--out", default=_S, metavar="PATH", help="move the capture to PATH")
+        v.add_argument("--out", default=_S, metavar="PATH",
+                       help="move the capture to PATH (a .png name captures PNG)")
 
     verb("desktop", "monitors, workspaces, windows, active window, cursor, layers")
 
@@ -318,6 +320,22 @@ def _steps(arg: str) -> list[dict[str, Any]]:
     return steps
 
 
+# the image format a capture file name asks for, by its suffix
+_FORMAT_OF = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg"}
+
+
+def _out_format(out_path: str) -> str | None:
+    """The format an --out name asks for: png or jpeg, "" for a name of
+    another image format, None for a directory or a name that is not an
+    image's."""
+    dest = Path(out_path).expanduser()
+    if dest.is_dir():
+        return None
+    if dest.suffix.lower() in _FORMAT_OF:
+        return _FORMAT_OF[dest.suffix.lower()]
+    return "" if (mimetypes.guess_type(dest.name)[0] or "").startswith("image/") else None
+
+
 def _held_at_end(steps: list[dict[str, Any]]) -> str | None:
     """The button a sequence's pointer down steps leave held once every
     step has run, or None. A run cut short releases its own hold (the
@@ -343,6 +361,18 @@ def normalize(verb: str, ns: argparse.Namespace) -> tuple[dict[str, Any], dict[s
         "out_path": d.pop("out", None),
         "dry_run": bool(d.pop("dry_run", False)),
     }
+    if opts["out_path"] and verb in ("screenshot", "zoom", "marks"):
+        # a file's name says its format, so a capture never lands under
+        # another format's name (_move_capture checks what came back)
+        want = _out_format(opts["out_path"])
+        if want == "":
+            raise Usage(f"--out {opts['out_path']}: a capture is PNG or JPEG, so name the "
+                        "file .png or .jpg")
+        if want == "jpeg" and d.get("lossless"):
+            raise Usage("--lossless captures PNG, and --out names a JPEG file: drop "
+                        "--lossless, or name the file .png")
+        if want == "png" and verb != "marks":
+            d["lossless"] = True  # the name asks for PNG, so capture PNG
     if verb == "ui":
         if d.pop("all", False):
             d["actionable"] = False
@@ -542,6 +572,10 @@ def _plain(result: Any) -> Any:
     return result
 
 
+class _FormatMismatch(Exception):
+    """The capture's format is not the one its --out name says."""
+
+
 def _move_capture(result: Any, out_path: str) -> Any:
     """Honor --out: the capture block's file moves and its metadata follows."""
     if not (isinstance(result, list) and result and _is_block(result[0])):
@@ -556,6 +590,15 @@ def _move_capture(result: Any, out_path: str) -> Any:
                 dest = Path(out_path).expanduser()
                 if dest.is_dir():
                     dest = dest / Path(meta["path"]).name
+                want, got = _FORMAT_OF.get(dest.suffix.lower()), meta.get("format")
+                if want and want != got:
+                    # a lossless capture falls back to JPEG when a PNG would
+                    # not fit, and marks captures JPEG
+                    raise _FormatMismatch(
+                        f"the capture is {str(got).upper()}, not the {want.upper()} the name "
+                        f"{dest.name} says, so it stays where it is; name the file "
+                        f".{'jpg' if got == 'jpeg' else got}"
+                    )
                 shutil.move(meta["path"], dest)
                 meta["path"] = str(dest)
                 block.text = json.dumps(meta)
@@ -601,7 +644,7 @@ def emit(tool: str, result: Any, *, json_out: bool = False, out_path: str | None
     if out_path:
         try:
             result = _move_capture(result, out_path)
-        except OSError as exc:
+        except (OSError, _FormatMismatch) as exc:
             # the capture itself succeeded and still sits in the runtime dir
             print(render(tool, result))
             return _fail("error", f"cannot move the capture to {out_path}: {exc}", EXIT_ERROR)
