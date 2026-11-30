@@ -27,6 +27,13 @@ def stub(monkeypatch):
     monkeypatch.setattr(srv.hinput, "type_text", lambda t: calls["typed"].append(t))
     monkeypatch.setattr(srv.hinput, "key_combo", lambda k: calls["keys"].append(k))
     monkeypatch.setattr(srv.time, "sleep", lambda s: calls["slept"].append(s))
+
+    def no_hyprctl(*args):
+        # conftest only hides the socket, and _run then falls back to the
+        # hyprctl binary, which is the live compositor on a developer's desktop
+        raise AssertionError("a request reached hyprctl._run, which no test may do")
+
+    monkeypatch.setattr(srv.hyprctl, "_run", no_hyprctl)
     return calls
 
 
@@ -246,8 +253,13 @@ def xwayland(stub, monkeypatch):
                         lambda: {"address": "0xabc", "class": "Bambu", "xwayland": True})
     monkeypatch.setattr(srv.hyprctl, "active_layout", lambda: ("us", "", ""))
     monkeypatch.setattr(srv.hyprctl, "layout_group", lambda: (0, 1))
-    monkeypatch.setattr(srv.hyprctl, "send_shortcut",
-                        lambda mods, key, addr: stub["shortcuts"].append((mods, key, addr)))
+
+    def one_key(mods, key, addr):
+        raise AssertionError("a key went out as a request of its own, not in a batch")
+
+    monkeypatch.setattr(srv.hyprctl, "send_shortcut", one_key)
+    monkeypatch.setattr(srv.hyprctl, "send_shortcuts", lambda chords, addr: stub[
+        "shortcuts"].extend((mods, key, addr) for mods, key in chords))
     return stub
 
 
