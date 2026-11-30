@@ -151,6 +151,19 @@ def test_modifiers_press_in_order_and_release_in_reverse_on_their_keyboard():
                     (1, wire.RELEASED), (2, wire.RELEASED)]
 
 
+def test_repeated_modifier_holds_bind_the_manager_and_the_seat_once():
+    # the keyboard manager has no destructor and a version 1 wl_seat cannot
+    # be released: binding them per click would leak two objects each time
+    p = WirePointer()
+    for _ in range(3):
+        p.mod_keys(["ctrl"], wire.PRESSED)
+        p.mod_keys(["ctrl"], wire.RELEASED)
+    ifaces = [iface for _, iface, _ in _binds(p)]
+    assert ifaces.count(wire.VK_INTERFACE) == 1
+    assert ifaces.count(wire.SEAT_INTERFACE) == 1
+    assert len(_keyboards(p)) == 3  # each hold still gets a fresh keyboard
+
+
 def test_held_modifiers_are_announced_in_the_modifiers_event_after_their_keys():
     # Hyprland's virtual keyboard turns key events into pressed keys only;
     # the modifier state that mouse binds and native clients read comes from

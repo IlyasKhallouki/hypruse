@@ -374,16 +374,26 @@ class VirtualPointer:
         vk = [(n, v) for n, i, v in self._globals_cache if i == VK_INTERFACE]
         if not vk:
             raise WireError(f"compositor does not advertise {VK_INTERFACE}")
-        seat = self._seat or self._bind_default_seat()
-        name, version = vk[0]
-        mgr = self._new_id()
-        self._send(
-            self._registry,
-            0,
-            struct.pack("<I", name)
-            + wl_string(VK_INTERFACE)
-            + struct.pack("<II", min(version, 1), mgr),
-        )
+        # The manager has no destructor and a version 1 wl_seat cannot be
+        # released, so both are bound once per connection and reused: binding
+        # them for every modifier click would leak two compositor objects
+        # each time over a long server life.
+        seat = self._seat
+        if not seat:
+            seat = getattr(self, "_kb_seat", None) or self._bind_default_seat()
+            self._kb_seat = seat
+        mgr = getattr(self, "_vk_mgr", None)
+        if mgr is None:
+            name, version = vk[0]
+            mgr = self._new_id()
+            self._send(
+                self._registry,
+                0,
+                struct.pack("<I", name)
+                + wl_string(VK_INTERFACE)
+                + struct.pack("<II", min(version, 1), mgr),
+            )
+            self._vk_mgr = mgr
         kb = self._new_id()
         self._send(mgr, VK_CREATE, struct.pack("<II", seat, kb))
         self._roundtrip()
