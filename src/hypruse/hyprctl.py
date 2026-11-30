@@ -36,6 +36,14 @@ class HyprctlError(RuntimeError):
     """hyprctl failed, returned an error, or is unreachable."""
 
 
+class RequestRefused(HyprctlError):
+    """hypruse refused to send a request, so nothing reached hyprctl. Still a
+    HyprctlError, so every handler of a failed call catches it as before; it
+    is told apart where that matters: dispatch() does not re-probe the
+    config manager over it, the CLI exits 3 (refused) instead of 1, and the
+    journal records it as refused."""
+
+
 # Released hyprctl (through 0.57.2) routes a request by searching the whole
 # joined command line for "/--batch", and runs a request that has it as
 # ';'-separated commands, so an argument carrying it can smuggle in a second
@@ -52,7 +60,7 @@ _BATCH_TOKEN = "/--batch"
 def refuse_batch_token(text: str) -> None:
     """Refuse an argument released hyprctl would split into a second command."""
     if _BATCH_TOKEN in text:
-        raise HyprctlError(
+        raise RequestRefused(
             f"refusing to send {_BATCH_TOKEN!r} inside a hyprctl argument: released "
             "hyprctl (through 0.57.2) would run the text after it as separate commands"
         )
@@ -157,7 +165,7 @@ def _run(*args: str) -> str:
     batch = bool(args) and args[0] == "--batch"
     refuse_batch_token(" ".join(args[1:] if batch else args))
     if any("\0" in a for a in args):
-        raise HyprctlError("a NUL byte cannot be sent to Hyprland")
+        raise RequestRefused("a NUL byte cannot be sent to Hyprland")
     request = _wire_request(args)
     path = _socket_path()
     if path is not None:
@@ -296,7 +304,7 @@ def lua_str(text: str) -> str:
     newline, rewrite CRLF, and end early on a closing bracket in the
     content, which turns the rest of the payload into code."""
     if "\0" in text:
-        raise HyprctlError("a NUL byte cannot be sent to hyprctl")
+        raise RequestRefused("a NUL byte cannot be sent to hyprctl")
     body = "".join(
         chr(b) if b in _LUA_LITERAL else f"\\{b:03d}" for b in text.encode("utf-8")
     )
@@ -493,6 +501,8 @@ def dispatch(name: str, *args: str) -> None:
     was = provider()
     try:
         _dispatch_as(was, name, args)
+    except RequestRefused:
+        raise  # nothing was sent, so there is no manager change to look for
     except HyprctlError:
         # the failure may be that the session changed manager under us
         if not _provider_moved(was):
@@ -568,6 +578,8 @@ def _key_answers(prov: str, chunk: list[tuple[str, str]], address: str) -> list[
     spec = _batch_spec([_shortcut_command(prov, mods, key, address) for mods, key in chunk])
     try:
         out = _run("--batch", spec)
+    except RequestRefused:
+        raise  # hypruse sent nothing, so no key arrived; the message names no key
     except HyprctlError:  # its message holds the request, which names typed keys
         return None
     return [a.strip() for a in out.split(_BATCH_REPLY_SEP)] if out else []

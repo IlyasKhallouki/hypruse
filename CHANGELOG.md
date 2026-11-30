@@ -160,6 +160,13 @@ All notable changes to this project are documented here. The format follows
   values that step accepts. A step's own `then` is still ignored, as
   before. Thanks to @Alelau18, whose fork showed every sequence step
   checked before the first one runs.
+- The shell verbs reported hypruse's refusal to pass `/--batch` inside a
+  `hyprctl` argument (a `launch` command, a workspace name, a bind's
+  argument) as an error, exit 1, which reads as "fix the call and try
+  again". It is now a refusal: exit 3 with `hypruse: refused:`, and the
+  journal records it as refused. A NUL byte in such an argument is refused
+  the same way. Such a refusal also no longer makes hypruse probe the
+  config manager again, since nothing reached the compositor.
 
 ## [0.15.3] - 2026-11-29
 

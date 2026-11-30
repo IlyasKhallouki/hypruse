@@ -92,3 +92,32 @@ def test_refuse_batch_token_names_the_token_and_the_reason():
 )
 def test_refuse_batch_token_passes_text_without_the_token(text):
     assert hyprctl.refuse_batch_token(text) is None
+
+
+def test_the_refusal_has_its_own_class_and_is_still_a_hyprctl_error():
+    with pytest.raises(hyprctl.RequestRefused) as exc:
+        hyprctl.refuse_batch_token("foot /--batch;exec true")
+    assert isinstance(exc.value, hyprctl.HyprctlError)  # every existing handler still catches it
+
+
+def test_dispatch_does_not_re_probe_the_config_manager_after_a_refusal(no_process):
+    # nothing was sent, so a config manager change cannot explain the failure
+    with pytest.raises(hyprctl.HyprctlError, match="refusing"):
+        hyprctl.dispatch("exec", "foot /--batch;dispatch exec true")
+    assert no_process == []  # not even `hyprctl -j status`
+    assert hyprctl._provider == hyprctl.HYPRLANG  # the cached probe is kept
+
+
+def test_a_nul_byte_is_a_refusal_on_both_config_managers(no_process):
+    # a launch command or a workspace name from the agent can carry one
+    with pytest.raises(hyprctl.RequestRefused, match="NUL"):
+        hyprctl._run("dispatch", "exec", "foot\0rm -rf ~")
+    with pytest.raises(hyprctl.RequestRefused, match="NUL"):
+        hyprctl.lua_str("foot\0rm -rf ~")  # the Lua path refuses it before _run
+    assert no_process == []
+
+
+def test_a_refused_batch_of_keys_is_a_refusal_not_keys_that_may_have_arrived(no_process):
+    with pytest.raises(hyprctl.RequestRefused):
+        hyprctl.send_shortcuts([("", "x/--batch")], "0xa")
+    assert no_process == []

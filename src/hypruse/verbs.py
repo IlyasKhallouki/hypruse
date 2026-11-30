@@ -437,7 +437,7 @@ def run(tool: str, kwargs: dict[str, Any], *, json_out: bool = False,
     if dry_run:
         os.environ["HYPRUSE_DRYRUN"] = "1"
 
-    from hypruse import cli, cli_state, journal, safety, server, session, trust
+    from hypruse import cli, cli_state, hyprctl, journal, safety, server, session, trust
     from hypruse import input as hinput
 
     session.ensure_session_env()
@@ -460,7 +460,7 @@ def run(tool: str, kwargs: dict[str, Any], *, json_out: bool = False,
         cli_state.set_flag("marking_installed", True)
     try:
         result = getattr(server, tool)(**kwargs)
-    except trust.TrustError as exc:
+    except (trust.TrustError, hyprctl.RequestRefused) as exc:
         return _fail("refused", str(exc), EXIT_REFUSED)
     except (ValueError, TypeError) as exc:
         return _fail("error", str(exc), EXIT_ERROR)

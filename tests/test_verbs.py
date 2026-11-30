@@ -311,6 +311,19 @@ def test_a_trust_refusal_is_exit_three_with_the_guards_reason(stub, capsys):
     )
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [["hypr", "workspace", "notes/--batch"], ["launch", "foot /--batch;dispatch exec true"]],
+    ids=["hypr", "launch"],
+)
+def test_a_batch_token_refusal_is_exit_three(argv, capsys):
+    # through the real tools, which refuse before hyprctl is asked anything
+    assert verbs.main(argv) == verbs.EXIT_REFUSED
+    assert capsys.readouterr().err.startswith(
+        "hypruse: refused: refusing to send '/--batch' inside a hyprctl argument"
+    )
+
+
 def test_errors_are_one_line_on_stderr(stub, capsys):
     stub("hypr", ValueError("unknown action 'x'"))
     assert verbs.main(["hypr", "workspace", "3"]) == verbs.EXIT_ERROR

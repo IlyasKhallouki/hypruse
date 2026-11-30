@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from hypruse import journal
+from hypruse import hyprctl, journal
 from hypruse import server as srv
 from hypruse.trust import TrustError
 
@@ -98,6 +98,19 @@ def test_refusal_is_recorded_as_refused(journal_file):
     (entry,) = entries(journal_file)
     assert entry["outcome"] == "refused"
     assert "confinement scope" in entry["error"]
+
+
+def test_a_hyprctl_argument_refusal_is_recorded_as_refused(journal_file):
+    @journal.journaled("act")
+    def smuggles() -> str:
+        hyprctl.refuse_batch_token("foot /--batch;exec true")
+        return "sent"
+
+    with pytest.raises(hyprctl.HyprctlError):
+        smuggles()
+    (entry,) = entries(journal_file)
+    assert entry["outcome"] == "refused"
+    assert "/--batch" in entry["error"]
 
 
 def test_other_failures_are_recorded_as_errors(journal_file):

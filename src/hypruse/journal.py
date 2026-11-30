@@ -452,9 +452,11 @@ def journaled(
 
 
 def _is_refusal(exc: BaseException) -> bool:
-    """A trust layer's no, told apart from a crash without importing
-    `trust` (which imports `hyprctl`, which imports this module)."""
-    return type(exc).__name__ == "TrustError"
+    """A trust layer's no, or a hyprctl argument hypruse would not send,
+    told apart from a crash by class name: importing `trust` or `hyprctl`
+    here would be circular (trust imports hyprctl, which imports this
+    module)."""
+    return type(exc).__name__ in ("TrustError", "RequestRefused")
 
 
 def _push_parent(seq: int) -> Any:
