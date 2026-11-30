@@ -1038,6 +1038,21 @@ def pointer(
     return _acted(f"{action} ok; cursor now at {pos}{note}", then)
 
 
+def _refuse_while_held(what: str) -> None:
+    """Refuse a call that moves the cursor, or what is under it, while a
+    `pointer down` holds a button: Hyprland warps the cursor into a window
+    it focuses (its focus action and switchToWindow), and a cursor that
+    moves with the button held drags what the button holds. The hold lasts
+    across calls, so this runs before anything is dispatched, and a dry run
+    refuses the same."""
+    held = hinput.held_down()
+    if held:
+        raise hinput.InputError(
+            f"the {held} button is held by pointer down, and {what}, which would drag "
+            "what the button holds; end the hold with pointer(action='up') first"
+        )
+
+
 @journal.journaled("act")
 def keyboard(
     action: KeyboardAction,
@@ -1091,6 +1106,7 @@ def keyboard(
         target_client = _resolve_window(window)
         if bg.decide(target_client["address"] == _active_address(), background):
             return _keyboard_in_background(target_client, action, text, keys, then, allow_auth)
+        _refuse_while_held("focusing the window for the keys warps the cursor into it")
     elif bg.decide(True, background):
         bg.refuse("keyboard needs window= on one of the agent's workspaces to type there")
     # a locked session eats all input, and a mapped launcher layer holds
@@ -1264,6 +1280,10 @@ def click_ui(
             kind = "double click" if double else f"{button} click"
             bg.refuse(f"a {kind} has no accessibility action, only a left click does")
         return _click_in_background(client, control, desc, then, allow_auth)
+    # a click is a press, and the focus dispatch below warps the cursor into
+    # the window: while a `pointer down` holds a button, the warp would drag
+    # what it holds before the click itself was refused
+    hinput.check_free()
     trust.guard_client(client)  # confinement
     trust.guard_auth_client(client, allow_auth)
     # a locked session, or a layer over the point, would swallow the click
@@ -1806,6 +1826,14 @@ _HYPR_TAKES_VIEW = {
     "toggle_special": "a scratchpad shows over, or hides from, the human's screen",
 }
 
+# The actions refused while a `pointer down` holds a button (_refuse_while_held)
+_HYPR_MOVES_CURSOR = {
+    "workspace": "switching the workspace changes what is under the cursor",
+    "focus_window": "focusing a window warps the cursor into it",
+    "fullscreen": "toggling fullscreen changes what is under the cursor",
+    "maximize": "toggling maximize changes what is under the cursor",
+}
+
 # Whom each action acts on: one named window (a target is required), the
 # focused window unless a target is given, or no window at all.
 _HYPR_NEEDS_TARGET = frozenset({
@@ -2000,6 +2028,8 @@ def hypr(
         _require_floating(action, client)
     if client is not None and action in ("place_window", "resize_window", "center_window"):
         x, y, width, height = _floating_rect(action, client, x, y, width, height)
+    if action in _HYPR_MOVES_CURSOR:
+        _refuse_while_held(_HYPR_MOVES_CURSOR[action])
     special = workspace.removeprefix("special:") or "special"
     if journal.dry_run():
         return _acted(

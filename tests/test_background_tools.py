@@ -172,6 +172,30 @@ def test_background_false_forces_the_old_path(wired_bg):
     assert wired_bg["clicks"] and not wired_bg["actions"]
 
 
+@pytest.mark.parametrize("dry", [False, True])
+@pytest.mark.parametrize(("active", "background"), [("0xa", None), ("0xhuman", False)])
+def test_a_click_on_the_humans_screen_is_refused_while_a_down_holds_a_button(
+    wired_bg, monkeypatch, dry, active, background
+):
+    # the focus dispatch warps the cursor into the window, and a cursor that
+    # moves with the button held drags what it holds: the click used to be
+    # refused only after that, inside the input layer
+    monkeypatch.setattr(srv.hinput, "_down", "left")
+    if dry:
+        monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    wired_bg["active"] = active
+    with pytest.raises(srv.hinput.InputError, match="held by pointer down"):
+        srv.click_ui(name="Save", window="0xa", background=background)
+    assert wired_bg["dispatch"] == [] and wired_bg["clicks"] == []
+
+
+def test_a_background_press_runs_while_a_down_holds_a_button(wired_bg, monkeypatch):
+    # the accessibility action moves no cursor, so the hold is not touched
+    monkeypatch.setattr(srv.hinput, "_down", "left")
+    srv.click_ui(name="Save", window="0xa")
+    assert wired_bg["actions"] == [("svc", "/save")] and wired_bg["dispatch"] == []
+
+
 def test_a_text_field_gets_the_apps_own_focus(wired_bg):
     wired_bg["role"] = "text"
     srv.click_ui(name="Name", window="0xa")
@@ -332,6 +356,28 @@ def test_the_guarantee_requires_a_window(wired_bg, monkeypatch):
     monkeypatch.setenv("HYPRUSE_BACKGROUND", "1")
     with pytest.raises(srv.trust.TrustError, match="window="):
         srv.keyboard("type", text="x")
+
+
+@pytest.mark.parametrize("dry", [False, True])
+def test_keys_that_focus_a_window_are_refused_while_a_down_holds_a_button(
+    wired_bg, monkeypatch, dry
+):
+    # keyboard(window=) on the human's screen focuses the window first, and
+    # Hyprland warps the cursor into a window it focuses
+    monkeypatch.setattr(srv.hinput, "_down", "left")
+    if dry:
+        monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    wired_bg["active"] = "0xa"
+    with pytest.raises(srv.hinput.InputError, match="held by pointer down"):
+        srv.keyboard("type", text="hi", window="0xa")
+    assert wired_bg["dispatch"] == [] and wired_bg["typed"] == []
+
+
+def test_keys_with_no_window_still_go_while_a_down_holds_a_button(wired_bg, monkeypatch):
+    # nothing is focused first, so the cursor stays where the hold put it
+    monkeypatch.setattr(srv.hinput, "_down", "left")
+    srv.keyboard("type", text="x")
+    assert wired_bg["typed"] == ["x"] and wired_bg["dispatch"] == []
 
 
 

@@ -198,6 +198,26 @@ def test_the_guarantee_refuses_what_changes_the_humans_view(desk, monkeypatch, a
     assert desk["dispatch"] == []
 
 
+@pytest.mark.parametrize("dry", [False, True])
+@pytest.mark.parametrize(("action", "kwargs"), [
+    ("workspace", {"workspace": "2"}),
+    ("focus_window", {"target": "0xabc"}),
+    ("fullscreen", {}),
+    ("maximize", {"target": "0xabc"}),
+])
+def test_what_moves_the_cursor_is_refused_while_a_down_holds_a_button(
+    desk, monkeypatch, action, kwargs, dry
+):
+    # Hyprland warps the cursor into a window it focuses, and these change
+    # what is under it: with the button held, that drags what it holds
+    monkeypatch.setattr(srv.hinput, "_down", "left")
+    if dry:
+        monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    with pytest.raises(srv.hinput.InputError, match="held by pointer down"):
+        srv.hypr(action, **kwargs)
+    assert desk["dispatch"] == []
+
+
 def test_the_guarantee_lets_the_agent_arrange_its_own_floating_window(desk, monkeypatch):
     monkeypatch.setenv("HYPRUSE_BACKGROUND", "1")
     desk["clients"][0]["workspace"] = {"id": 99, "name": "99"}
