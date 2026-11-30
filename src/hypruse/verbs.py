@@ -10,8 +10,9 @@ tools this way). What this module adds is the shell contract:
              raw result as one line; a capture prints its file path and its
              coordinate metadata, never bytes
     stderr   one line on failure: `hypruse: error|refused|usage: <message>`
-    exit     0 delivered, 1 error, 2 usage, 3 refused by a trust layer or a
-             mode gate, 4 ran but produced no result (a timeout, no
+    exit     0 delivered, 1 error, 2 usage, 3 refused (a trust layer,
+             background mode, a mode gate, or an argument hypruse will not
+             send to Hyprland), 4 ran but produced no result (a timeout, no
              accessibility tree, an ambiguous name, a sequence that stopped)
 
 and the state a fresh process would otherwise lose (see cli_state).

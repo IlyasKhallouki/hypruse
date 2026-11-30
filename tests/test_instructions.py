@@ -65,6 +65,35 @@ def test_the_rules_that_used_to_fall_off_the_end_arrive(reload_with):
     assert "Read a hidden window's" in guarantee
 
 
+def test_the_guarantee_names_every_action_it_refuses(reload_with):
+    # maximize, toggle_pin and toggle_special were refused and not named, so
+    # an agent learned of them only from the refusal
+    mod = reload_with({"HYPRUSE_BACKGROUND": "1"})
+    text = " ".join(mod._instructions.split())
+    guarantee = text[text.index("GUARANTEED"):]
+    for action in ("pointer", "use_bind", *mod._HYPR_TAKES_VIEW,
+                   "toggle_floating with no target"):
+        assert action in guarantee, action
+
+
+def test_instructions_stay_under_3000_characters_in_every_mode(reload_with):
+    # what the 0.15.3 changelog promised, with the longest workspace list
+    longest = 0
+    for readonly in (None, "1"):
+        for background in (None, "1", "0"):
+            for dryrun in (None, "1"):
+                for shots in (None, "file"):
+                    env = {"HYPRUSE_AGENT_WORKSPACES": LONG_WORKSPACES}
+                    for var, value in (("HYPRUSE_READONLY", readonly),
+                                       ("HYPRUSE_BACKGROUND", background),
+                                       ("HYPRUSE_DRYRUN", dryrun),
+                                       ("HYPRUSE_SCREENSHOT_MODE", shots)):
+                        if value:
+                            env[var] = value
+                    longest = max(longest, len(reload_with(env)._instructions))
+    assert longest <= 3000, f"{longest} characters"
+
+
 def test_a_long_workspace_list_is_shortened(reload_with):
     text = reload_with({"HYPRUSE_AGENT_WORKSPACES": LONG_WORKSPACES})._instructions
     assert LONG_WORKSPACES not in text

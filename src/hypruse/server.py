@@ -101,18 +101,18 @@ stale: read its state with `ui`. background=false takes over the human's
 screen, so pass it only when they expect it."""
 
 BACKGROUND_GUARANTEE = """
-Background mode is GUARANTEED for this session (HYPRUSE_BACKGROUND=1).
-Work only on windows on the agent workspaces ({workspaces}), and never
-move the human's cursor, focus or workspace. `launch` opens apps there,
+Background mode is GUARANTEED (HYPRUSE_BACKGROUND=1): work only on
+windows on the agent workspaces ({workspaces}), and never move the
+human's cursor, focus or workspace. `launch` opens apps there,
 `click_ui` presses controls through accessibility, and `keyboard` needs
-window=. The pointer, workspace switches, focus_window, fullscreen and
-use_bind are refused, and background=false cannot override that.
-`launch` runs its command as given, so never launch a command that
-drives the desktop. An app that is already running (a browser) opens
-on the human's screen first: start a separate instance. A WARNING means
-the human's focus moved: stop and tell them. Read a hidden window's
-state with `ui`, not a screenshot. When something cannot be done, ask
-the human."""
+window=. Refused even with background=false: the pointer, use_bind, and
+hypr workspace, focus_window, fullscreen, maximize, toggle_pin,
+toggle_special and toggle_floating with no target. `launch` runs its
+command as given: never launch one that drives the desktop. A running
+app (a browser) opens on the human's screen first: start a separate
+instance. A WARNING means the human's focus moved: stop and tell them.
+Read a hidden window's state with `ui`, not a screenshot. If something
+cannot be done, ask the human."""
 
 BACKGROUND_OFF = """
 Background mode is off for this session (HYPRUSE_BACKGROUND=0): every

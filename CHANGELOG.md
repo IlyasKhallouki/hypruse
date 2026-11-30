@@ -110,6 +110,18 @@ All notable changes to this project are documented here. The format follows
   window appeared", even when the shell could not run the command.
   Hyprland does not report that, so the reply now says no window appeared
   and that the command may not have run.
+- Docs: the README said a window `launch` opens is left as Hyprland made
+  it with `background=false`, and the 0.16.0 entry below said every window
+  `launch` opens on an agent workspace gets `focus_on_activate` off. Both
+  were wrong: with `HYPRUSE_BACKGROUND=0` hypruse leaves the window alone
+  unless the call passes `background=true`, and otherwise it sets both
+  properties on an agent workspace, `background=false` or not. The 0.16.0
+  entry is corrected. The server instructions under
+  `HYPRUSE_BACKGROUND=1` now name every action it refuses (`maximize`,
+  `toggle_pin`, `toggle_special` and `toggle_floating` with no target were
+  missing), the Hermes provider's README no longer says hypruse's pointer
+  cannot hold modifiers or triple click, and exit code 3 is described as
+  any refusal, including an argument hypruse will not send to Hyprland.
 
 ## [0.16.0] - 2026-11-30
 
@@ -149,7 +161,8 @@ All notable changes to this project are documented here. The format follows
   reading them back.
 - A window `launch` opens on an agent workspace gets Hyprland's
   `focus_on_activate` off and `render_unfocused` on, set on that window
-  alone, and the tag `hypruse-agent`. An app there that asks for focus,
+  alone, and the tag `hypruse-agent` (with `HYPRUSE_BACKGROUND=0`, only
+  when the call passes `background=true`). An app there that asks for focus,
   such as Chromium focusing a field, no longer pulls you to the agent's
   workspace, and focusing a GTK 3 field there is no longer refused. These
   are the two settings the first public guide had to add by hand. Whether

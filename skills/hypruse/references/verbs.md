@@ -33,7 +33,7 @@ compact JSON.
 | 0 | delivered (acting verbs) or observed (observation verbs) |
 | 1 | runtime error: IPC down, window address gone, grim or wtype failed, no such bind, Lua bind |
 | 2 | usage: bad flag, missing argument, malformed JSON |
-| 3 | refused by a trust layer (confinement scope, authentication dialog, password field, locked session, launcher keyboard grab, strict-mode seat contention), by background mode (something the background cannot do, with what works instead), or a mode gate (HYPRUSE_READONLY for acting verbs, HYPRUSE_CLIPBOARD unset for clipboard) |
+| 3 | refused by a trust layer (confinement scope, authentication dialog, password field, locked session, launcher keyboard grab, strict-mode seat contention), by background mode (something the background cannot do, with what works instead), by a mode gate (HYPRUSE_READONLY for acting verbs, HYPRUSE_CLIPBOARD unset for clipboard), or by hypruse itself when an argument cannot go to Hyprland as given (`/--batch` or a NUL byte in it) |
 | 4 | ran but produced no result: wait_for timeout, launch saw no window, ui or marks found no accessibility tree or no elements, click_ui ambiguous or no tree, sequence stopped early |
 
 **Captures** (`screenshot`, `zoom`, `marks`) never print bytes. Line 1 is the

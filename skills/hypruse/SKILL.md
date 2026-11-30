@@ -130,7 +130,7 @@ multi-monitor layouts and fractional scale; never convert by hand from
 | 0 | delivered, or observed | verify the effect |
 | 1 | runtime error, `hypruse: error: ...` on stderr | fix the call or the environment |
 | 2 | usage, `hypruse: usage: ...` | read `hypruse <verb> --help` |
-| 3 | refused by a trust layer, `hypruse: refused: ...` | report the reason; never retry or work around it |
+| 3 | refused by a trust layer, background mode, a mode gate, or an argument hypruse will not send to Hyprland, `hypruse: refused: ...` | report the reason; never retry or work around it |
 | 4 | ran, no result (timeout, no tree, ambiguous name, sequence stopped early) | re-observe, then pick another channel |
 
 ## Safety, every time
