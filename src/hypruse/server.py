@@ -2002,6 +2002,23 @@ def _require_floating(action: str, client: dict[str, Any] | None) -> None:
         )
 
 
+def _refuse_pulling_the_human(action: str, target: str) -> None:
+    """In automatic background mode, refuse fullscreen or maximize on a
+    named window the human is not in, when the session runs the hyprlang
+    config manager: its fullscreen works only on the focused window, so
+    the call would take the human's focus and pull them to the window's
+    workspace, which automatic mode never does unasked. A focused window
+    that cannot be read fails closed: the error propagates."""
+    if (hyprctl.query("activewindow") or {}).get("address") == target:
+        return  # the human is in it, so it runs on their screen as asked
+    raise trust.TrustError(
+        f"{action} on {target} would have to focus it first, which takes the human's focus "
+        "and pulls them to its workspace: on this session's hyprlang config, Hyprland's "
+        "fullscreen works only on the focused window. Ask the human, or with their "
+        f"go-ahead call hypr(action='focus_window', target='{target}') and then {action}"
+    )
+
+
 def _floating_rect(
     action: str,
     client: dict[str, Any],
@@ -2115,7 +2132,9 @@ def hypr(
     height, at least 20x20) | 'center_window' (target) | 'toggle_special'
     (workspace: the scratchpad's name, default 'special'; shows or hides it
     on the focused monitor). Pin, place, resize and center need a floating
-    window; place, resize and center reply with where Hyprland put it. `then`
+    window; place, resize and center reply with where Hyprland put it. On a
+    hyprlang config, fullscreen and maximize focus their target first, so
+    automatic background mode refuses one the human is not in. `then`
     ('desktop'|'screenshot'|'ui'|'none') appends the result to this call.
     While the background guarantee is on (HYPRUSE_BACKGROUND=1), workspace,
     focus_window, fullscreen, maximize, toggle_pin and toggle_special are
@@ -2183,6 +2202,15 @@ def hypr(
         _require_floating(action, client)
     if client is not None and action in ("place_window", "resize_window", "center_window"):
         x, y, width, height = _floating_rect(action, client, x, y, width, height)
+    # fullscreen and maximize on a named window: the Lua config manager's
+    # dispatcher takes the window and focuses nothing. The hyprlang one
+    # acts only on the focused window, so the window has to take the
+    # human's focus first, and with it their workspace.
+    by_window = False
+    if target and action in ("fullscreen", "maximize"):
+        by_window = hyprctl.provider() == hyprctl.LUA
+        if not by_window and bg.mode() == bg.AUTO:
+            _refuse_pulling_the_human(action, target)
     if action in _HYPR_MOVES_CURSOR:
         _refuse_while_held(_HYPR_MOVES_CURSOR[action])
     special = workspace.removeprefix("special:") or "special"
@@ -2207,10 +2235,15 @@ def hypr(
     elif action == "close_window":
         msg = _close_and_confirm(target)
     elif action in ("fullscreen", "maximize"):
-        # both work on the focused window on every Hyprland hypruse speaks
-        if target:
-            hyprctl.dispatch("focuswindow", _addr(target))
-        hyprctl.dispatch("fullscreen", "0" if action == "fullscreen" else "1")
+        mode = "0" if action == "fullscreen" else "1"
+        if not target:
+            hyprctl.dispatch("fullscreen", mode)
+        elif by_window:
+            hyprctl.dispatch("fullscreen", mode, _addr(target))
+        else:
+            # one batch, so no focus change can land between the two and
+            # turn the toggle onto the human's window
+            hyprctl.focus_and_fullscreen(_addr(target), mode)
         msg = f"{action} toggled"
     elif action == "toggle_floating":
         hyprctl.dispatch("togglefloating", *((_addr(target),) if target else ()))

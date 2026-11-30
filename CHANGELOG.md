@@ -59,6 +59,14 @@ All notable changes to this project are documented here. The format follows
   reply says so. A resize keeps the window's middle, so the reply shows
   its new top-left too. A size under 20x20, which Hyprland would not
   keep, is refused before anything is sent.
+- `hypr` `fullscreen` and `maximize` with a `target` focused the window,
+  then sent the toggle as a second request. In automatic background mode,
+  maximizing a window on the agent's workspace pulled you there without a
+  warning, and a focus change between the two requests could maximize
+  your window instead. On a Lua config the toggle now names the window
+  and moves no focus. On a hyprlang config, where Hyprland can only
+  toggle the focused window, the focus and the toggle go in one request,
+  and automatic mode refuses a window you are not in, saying why.
 
 ## [0.16.0] - 2026-11-30
 

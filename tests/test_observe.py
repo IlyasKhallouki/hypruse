@@ -111,6 +111,8 @@ def test_hypr_targetless_fullscreen_honors_seat_guard(monkeypatch):
     # would hit the wrong window, so the seat guard must refuse
     monkeypatch.setenv("HYPRUSE_STRICT", "1")
     monkeypatch.setattr(srv.hyprctl, "dispatch", lambda *a: None)
+    # a targeted fullscreen on hyprlang focuses and toggles in one batch
+    monkeypatch.setattr(srv.hyprctl, "focus_and_fullscreen", lambda *a: None)
     monkeypatch.setattr(srv.safety, "touch", lambda *a: None)
     # seat baseline says cursor (1,1)/active 0xa; now it reads (9,9)/0xb -> moved
     srv.trust._seat.update(cursor=(1, 1), active="0xa")

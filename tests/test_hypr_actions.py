@@ -54,6 +54,8 @@ def desk(monkeypatch):
 
     monkeypatch.setattr(srv.hyprctl, "query", query)
     monkeypatch.setattr(srv.hyprctl, "dispatch", dispatch)
+    monkeypatch.setattr(srv.hyprctl, "focus_and_fullscreen",
+                        lambda *a: seen["dispatch"].append(("focus_and_fullscreen", *a)))
     return seen
 
 
@@ -70,8 +72,9 @@ def desk(monkeypatch):
      "centered 0xabc at (560, 240); Hyprland reports it at (560, 240), 800x600"),
     ("toggle_pin", {"target": "0xabc"}, [("pin", "address:0xabc")], "pin toggled"),
     ("toggle_pin", {}, [("pin",)], "pin toggled"),
+    # hyprlang: the focus and the toggle go together in one batch
     ("maximize", {"target": "0xabc"},
-     [("focuswindow", "address:0xabc"), ("fullscreen", "1")], "maximize toggled"),
+     [("focus_and_fullscreen", "address:0xabc", "1")], "maximize toggled"),
     ("maximize", {}, [("fullscreen", "1")], "maximize toggled"),
 ])
 def test_each_action_sends_its_dispatcher(desk, action, kwargs, sent, reply):
@@ -137,6 +140,69 @@ def test_a_targetless_action_fails_closed_when_the_focused_window_cannot_be_read
         monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
     with pytest.raises(srv.hyprctl.HyprctlError, match="went quiet"):
         srv.hypr(action)
+    assert desk["dispatch"] == []
+
+
+@pytest.mark.parametrize(("action", "mode"), [("fullscreen", "0"), ("maximize", "1")])
+def test_under_lua_a_targeted_toggle_names_its_window_and_focuses_nothing(
+    desk, monkeypatch, action, mode
+):
+    # hl.dsp.window.fullscreen takes window=, so maximizing an agent window
+    # leaves the human, in another window, where they are
+    monkeypatch.setattr(srv.hyprctl, "_provider", srv.hyprctl.LUA)
+    monkeypatch.delenv("HYPRUSE_BACKGROUND")  # automatic
+    desk["active"] = "0xdef"
+    assert srv.hypr(action, target="0xabc") == f"{action} toggled"
+    assert desk["dispatch"] == [("fullscreen", mode, "address:0xabc")]
+
+
+@pytest.mark.parametrize("dry", [False, True])
+@pytest.mark.parametrize("action", ["fullscreen", "maximize"])
+def test_under_hyprlang_automatic_mode_refuses_to_pull_the_human_to_the_window(
+    desk, monkeypatch, action, dry
+):
+    # the legacy fullscreen dispatcher works only on the focused window, so
+    # the window would take the human's focus, and with it their workspace
+    monkeypatch.delenv("HYPRUSE_BACKGROUND")
+    desk["active"] = "0xdef"
+    if dry:
+        monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    with pytest.raises(srv.trust.TrustError,
+                       match=rf"{action} on 0xabc .*focus_window', target='0xabc'"):
+        srv.hypr(action, target="0xabc")
+    assert desk["dispatch"] == []
+
+
+@pytest.mark.parametrize(("background", "active"), [
+    ("", "0xabc"),  # automatic, and the human is in the window
+    ("0", "0xdef"),  # foreground: taking the human's focus is expected
+    ("0", "0xabc"),
+])
+def test_under_hyprlang_the_focus_and_the_toggle_go_in_one_batch(
+    desk, monkeypatch, background, active
+):
+    # two dispatches let a focus change between them turn the toggle onto
+    # whatever window the human moved to; one batch runs inside one
+    # event-loop step, where nothing of theirs can land
+    monkeypatch.setenv("HYPRUSE_BACKGROUND", background)
+    desk["active"] = active
+    assert srv.hypr("maximize", target="0xabc") == "maximize toggled"
+    assert desk["dispatch"] == [("focus_and_fullscreen", "address:0xabc", "1")]
+
+
+def test_under_hyprlang_automatic_mode_fails_closed_when_focus_cannot_be_read(desk,
+                                                                              monkeypatch):
+    monkeypatch.delenv("HYPRUSE_BACKGROUND")
+    live = srv.hyprctl.query
+
+    def query(cmd):
+        if cmd == "activewindow":
+            raise srv.hyprctl.HyprctlError("compositor went quiet")
+        return live(cmd)
+
+    monkeypatch.setattr(srv.hyprctl, "query", query)
+    with pytest.raises(srv.hyprctl.HyprctlError, match="went quiet"):
+        srv.hypr("maximize", target="0xabc")
     assert desk["dispatch"] == []
 
 

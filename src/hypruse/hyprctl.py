@@ -351,11 +351,15 @@ def _lua_movetoworkspacesilent(arg: str) -> str:
 _LUA_FULLSCREEN_MODES = {"0": "fullscreen", "1": "maximized"}
 
 
-def _lua_fullscreen(mode: str = "0") -> str:
+def _lua_fullscreen(mode: str = "0", window: str = "") -> str:
+    # window= toggles that window without focusing it: hlWindowFullscreen
+    # hands it to the dispatcher as the window to act on (0.56 and 0.57).
+    # The legacy dispatcher has no such argument; see _legacy_request.
     name = _LUA_FULLSCREEN_MODES.get(mode)
     if name is None:
         raise HyprctlError(f"fullscreen {mode}: expected 0 (fullscreen) or 1 (maximized)")
-    return f'hl.dsp.window.fullscreen({{ mode = "{name}", action = "toggle" }})'
+    target = f", window = {lua_str(window)}" if window else ""
+    return f'hl.dsp.window.fullscreen({{ mode = "{name}", action = "toggle"{target} }})'
 
 
 def _lua_togglefloating(window: str = "") -> str:
@@ -481,8 +485,24 @@ def eval_lua(code: str) -> None:
 # --- acting -----------------------------------------------------------------
 
 
+def _legacy_request(name: str, args: tuple[str, ...]) -> tuple[str, ...]:
+    """The argv of a legacy dispatcher call. The hyprlang `fullscreen` takes
+    only a mode and set or unset, and acts on the focused window: it reads
+    a window in the second word as neither, does nothing, and answers "ok"
+    (DispatcherTranslator.cpp in 0.56). So a window for it is refused here,
+    where both the first attempt and the retry after a config manager
+    change pass, rather than sent to be ignored while the reply claims the
+    toggle."""
+    if name == "fullscreen" and len(args) > 1:
+        raise RequestRefused(
+            "the hyprlang config manager's fullscreen dispatcher works only on the "
+            "focused window and has no way to name another"
+        )
+    return (name, *args)
+
+
 def _dispatch_as(prov: str, name: str, args: tuple[str, ...]) -> None:
-    request = (lua_dispatch(name, args),) if prov == LUA else (name, *args)
+    request = (lua_dispatch(name, args),) if prov == LUA else _legacy_request(name, args)
     out = _run("dispatch", *request)
     if out != "ok":
         raise HyprctlError(f"dispatch {name} {' '.join(args)}: {out}")
@@ -508,6 +528,36 @@ def dispatch(name: str, *args: str) -> None:
         if not _provider_moved(was):
             raise
         _dispatch_as(provider(), name, args)
+
+
+def focus_and_fullscreen(window: str, mode: str) -> None:
+    """Focus a window and toggle fullscreen (mode "0") or maximize ("1") on
+    it, in ONE batch request. For the hyprlang config manager, whose
+    fullscreen dispatcher acts only on the focused window: as two requests,
+    a focus change of the human's between them would turn the toggle onto
+    their window. Hyprland runs a batch inside one event-loop step, where
+    nothing of theirs can land. It also runs every command of a batch, so
+    a focus that failed leaves the toggle on whatever window had the focus,
+    and the error says so. Raises unless both answers are "ok"."""
+    journal.refuse_if_dry("dispatch fullscreen")
+    prov = provider()
+    calls = (("focuswindow", (window,)), ("fullscreen", (mode,)))
+    spec = _batch_spec([
+        "dispatch " + (lua_dispatch(n, a) if prov == LUA else " ".join(_legacy_request(n, a)))
+        for n, a in calls
+    ])
+    out = _run("--batch", spec)
+    answers = [a.strip() for a in out.split(_BATCH_REPLY_SEP)] if out else []
+    if answers == ["ok", "ok"]:
+        return
+    if len(answers) == 2 and answers[0] != "ok" and answers[1] == "ok":
+        raise HyprctlError(
+            f"Hyprland did not focus {window} ({answers[0]}), and its fullscreen toggle went "
+            "to the focused window"
+        )
+    raise HyprctlError(
+        f"focuswindow {window}, then fullscreen {mode}: {' | '.join(answers) or 'no answer'}"
+    )
 
 
 def _provider_moved(was: str) -> bool:

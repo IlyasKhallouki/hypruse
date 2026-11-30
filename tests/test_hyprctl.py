@@ -299,6 +299,14 @@ LUA_FORMS = [
      'hl.dsp.window.tag({ tag = "+hypruse-owned", window = "address:0xabc" })'),
     (("fullscreen", "1"),
      'hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" })'),
+    # window= toggles that window and focuses nothing (hlWindowFullscreen
+    # reads it into the dispatcher's window upvalue, 0.56 and 0.57 alike)
+    (("fullscreen", "1", "address:0xabc"),
+     'hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle", '
+     'window = "address:0xabc" })'),
+    (("fullscreen", "0", "address:0xabc"),
+     'hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle", '
+     'window = "address:0xabc" })'),
     (("pin", "address:0xabc"),
      'hl.dsp.window.pin({ action = "toggle", window = "address:0xabc" })'),
     (("pin",),
@@ -339,6 +347,64 @@ def test_move_to_workspace_without_a_window_targets_the_focused_one(monkeypatch)
     seen = _argv(monkeypatch, hyprctl.LUA)
     hyprctl.dispatch("movetoworkspacesilent", "3")
     assert seen == [('dispatch', 'hl.dsp.window.move({ workspace = "3", follow = false })')]
+
+
+def test_a_window_is_never_sent_to_the_legacy_fullscreen(monkeypatch):
+    # the hyprlang fullscreen dispatcher has no window argument: it reads
+    # the second word as set or unset, does nothing on anything else, and
+    # answers ok (DispatcherTranslator.cpp), so the toggle would be claimed
+    seen = _argv(monkeypatch, hyprctl.HYPRLANG)
+    with pytest.raises(hyprctl.RequestRefused, match="focused window"):
+        hyprctl.dispatch("fullscreen", "1", "address:0xabc")
+    assert seen == []
+
+
+def test_a_manager_change_does_not_carry_a_window_into_the_legacy_fullscreen(monkeypatch):
+    seen = []
+    monkeypatch.setattr(hyprctl, "_provider", hyprctl.LUA)
+
+    def run(*args):
+        seen.append(args)
+        if args == ("-j", "status"):
+            return STATUS_HYPRLANG
+        raise hyprctl.HyprctlError("error: unexpected symbol near 'hl'")
+
+    monkeypatch.setattr(hyprctl, "_run", run)
+    with pytest.raises(hyprctl.RequestRefused):
+        hyprctl.dispatch("fullscreen", "1", "address:0xabc")
+    assert seen == [
+        ("dispatch", 'hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle", '
+                     'window = "address:0xabc" })'),
+        ("-j", "status"),
+    ]  # the retry in the legacy language was refused, not sent
+
+
+@pytest.mark.parametrize(("provider", "spec"), [
+    (hyprctl.HYPRLANG, "dispatch focuswindow address:0xabc ; dispatch fullscreen 1"),
+    (hyprctl.LUA, 'dispatch hl.dsp.focus({ window = "address:0xabc" }) ; '
+                  'dispatch hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" })'),
+])
+def test_focus_and_fullscreen_is_one_batch(monkeypatch, provider, spec):
+    # one request, run inside one event-loop step: the human's own input
+    # cannot land between the focus and the toggle
+    seen = []
+    monkeypatch.setattr(hyprctl, "_provider", provider)
+    monkeypatch.setattr(hyprctl, "_run", lambda *a: seen.append(a) or "ok\n\n\nok")
+    hyprctl.focus_and_fullscreen("address:0xabc", "1")
+    assert seen == [("--batch", spec)]
+
+
+@pytest.mark.parametrize(("reply", "error"), [
+    # a batch runs every command: an unfocused target leaves the toggle on
+    # whatever window has the focus, and the error has to say so
+    ("Window not found\n\n\nok", "did not focus address:0xabc.*the focused window"),
+    ("ok\n\n\nerror: no window", "error: no window"),
+    ("", "no answer"),
+])
+def test_focus_and_fullscreen_raises_unless_both_answers_are_ok(monkeypatch, reply, error):
+    monkeypatch.setattr(hyprctl, "_run", lambda *a: reply)
+    with pytest.raises(hyprctl.HyprctlError, match=error):
+        hyprctl.focus_and_fullscreen("address:0xabc", "1")
 
 
 def test_lua_dispatch_refuses_a_dispatcher_it_cannot_translate():
