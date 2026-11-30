@@ -541,14 +541,21 @@ def dispatch(name: str, *args: str) -> None:
 
 def focus_and_fullscreen(window: str, mode: str) -> None:
     """Focus a window and toggle fullscreen (mode "0") or maximize ("1") on
-    it, in ONE batch request. For the hyprlang config manager, whose
-    fullscreen dispatcher acts only on the focused window: as two requests,
-    a focus change of the human's between them would turn the toggle onto
-    their window. Hyprland runs a batch inside one event-loop step, where
-    nothing of theirs can land. It also runs every command of a batch, so
-    a focus that failed leaves the toggle on whatever window had the focus,
-    and the error says so. Raises unless both answers are "ok"."""
+    it, the toggle in ONE batch request with a focus. For the hyprlang
+    config manager, whose fullscreen dispatcher acts only on the focused
+    window: as two requests, a focus change of the human's between them
+    would turn the toggle onto their window. Hyprland runs a batch inside
+    one event-loop step, where nothing of theirs can land.
+
+    Hyprland also runs every command of a batch, so a focus that failed
+    there would leave the toggle on whatever window had the focus. The
+    window is therefore focused on its own first, and when that fails (it
+    closed in between, say) this raises and toggles nothing, as 0.16.0's
+    two requests did. Only a window that closes between that focus and the
+    batch can still leave the toggle on the focused window, and the error
+    says so. Raises unless every answer is "ok"."""
     journal.refuse_if_dry("dispatch fullscreen")
+    dispatch("focuswindow", window)
     prov = provider()
     calls = (("focuswindow", (window,)), ("fullscreen", (mode,)))
     spec = _batch_spec([

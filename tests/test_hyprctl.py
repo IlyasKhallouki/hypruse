@@ -379,19 +379,40 @@ def test_a_manager_change_does_not_carry_a_window_into_the_legacy_fullscreen(mon
     ]  # the retry in the legacy language was refused, not sent
 
 
-@pytest.mark.parametrize(("provider", "spec"), [
-    (hyprctl.HYPRLANG, "dispatch focuswindow address:0xabc ; dispatch fullscreen 1"),
-    (hyprctl.LUA, 'dispatch hl.dsp.focus({ window = "address:0xabc" }) ; '
-                  'dispatch hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" })'),
+@pytest.mark.parametrize(("provider", "focus", "spec"), [
+    (hyprctl.HYPRLANG, ("dispatch", "focuswindow", "address:0xabc"),
+     "dispatch focuswindow address:0xabc ; dispatch fullscreen 1"),
+    (hyprctl.LUA, ("dispatch", 'hl.dsp.focus({ window = "address:0xabc" })'),
+     'dispatch hl.dsp.focus({ window = "address:0xabc" }) ; '
+     'dispatch hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" })'),
 ])
-def test_focus_and_fullscreen_is_one_batch(monkeypatch, provider, spec):
-    # one request, run inside one event-loop step: the human's own input
-    # cannot land between the focus and the toggle
+def test_focus_and_fullscreen_is_one_batch(monkeypatch, provider, focus, spec):
+    # the toggle and its focus go in one request, run inside one event-loop
+    # step: the human's own input cannot land between them. A focus of its
+    # own goes first, so a window that cannot be focused stops the call
     seen = []
     monkeypatch.setattr(hyprctl, "_provider", provider)
-    monkeypatch.setattr(hyprctl, "_run", lambda *a: seen.append(a) or "ok\n\n\nok")
+    monkeypatch.setattr(hyprctl, "_run",
+                        lambda *a: seen.append(a) or ("ok" if a[0] == "dispatch" else "ok\n\n\nok"))
     hyprctl.focus_and_fullscreen("address:0xabc", "1")
-    assert seen == [("--batch", spec)]
+    assert seen == [focus, ("--batch", spec)]
+
+
+def test_focus_and_fullscreen_toggles_nothing_when_the_focus_fails(monkeypatch):
+    # a batch runs every command, so a target closed in between would have
+    # left the toggle on the human's focused window, as 0.16.0's two
+    # requests never did
+    seen = []
+
+    def run(*a):
+        seen.append(a)
+        return "No such window found" if a[0] == "dispatch" else "{}"
+
+    monkeypatch.setattr(hyprctl, "_run", run)
+    with pytest.raises(hyprctl.HyprctlError, match="focuswindow address:0xabc: No such window"):
+        hyprctl.focus_and_fullscreen("address:0xabc", "1")
+    assert seen[0] == ("dispatch", "focuswindow", "address:0xabc")
+    assert not [a for a in seen if a[0] == "--batch" or "fullscreen" in " ".join(a)]
 
 
 @pytest.mark.parametrize(("reply", "error"), [
@@ -402,7 +423,7 @@ def test_focus_and_fullscreen_is_one_batch(monkeypatch, provider, spec):
     ("", "no answer"),
 ])
 def test_focus_and_fullscreen_raises_unless_both_answers_are_ok(monkeypatch, reply, error):
-    monkeypatch.setattr(hyprctl, "_run", lambda *a: reply)
+    monkeypatch.setattr(hyprctl, "_run", lambda *a: "ok" if a[0] == "dispatch" else reply)
     with pytest.raises(hyprctl.HyprctlError, match=error):
         hyprctl.focus_and_fullscreen("address:0xabc", "1")
 
