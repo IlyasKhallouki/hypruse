@@ -634,8 +634,9 @@ HYPRUSE_CONFINE (exit 3); `workspace` and `toggle_special` are never
 confined. `toggle_special` acts on the focused monitor. Under
 HYPRUSE_BACKGROUND=1, `workspace`, `focus_window`, `fullscreen`,
 `maximize`, `toggle_pin` and `toggle_special` are refused because they
-change the human's view, `move_window` takes only the
-agent's workspaces, and window actions work only on windows there. Closing
+change the human's view, as is `toggle_floating` with no `ADDR`, which acts
+on the human's focused window; `move_window` takes only the agent's
+workspaces, and window actions work only on windows there. Closing
 a window can discard unsaved work: confirm first.
 
 ## launch

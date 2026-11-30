@@ -6,6 +6,7 @@ import importlib
 import pytest
 
 from hypruse import server as srv
+from hypruse import skill
 
 BUDGET = 3500
 _VARS = (
@@ -74,6 +75,32 @@ def test_the_guarantee_names_every_action_it_refuses(reload_with):
     for action in ("pointer", "use_bind", *mod._HYPR_TAKES_VIEW,
                    "toggle_floating with no target"):
         assert action in guarantee, action
+
+
+def _hypr_guarantee(text: str) -> str:
+    flat = " ".join(text.split())
+    return flat[flat.index("HYPRUSE_BACKGROUND=1"):]
+
+
+def test_the_hypr_docs_name_every_action_the_guarantee_refuses():
+    # toggle_floating with no target was refused and named in the
+    # instructions, but not in the tool's docstring or verbs.md
+    verbs = (skill.packaged_dir() / "references" / "verbs.md").read_text()
+    hypr_notes = verbs[verbs.index("## hypr\n"):verbs.index("## launch\n")]
+    for doc in (srv.hypr.__doc__ or "", hypr_notes):
+        guarantee = _hypr_guarantee(doc)
+        for action in srv._HYPR_TAKES_VIEW:
+            assert action in guarantee, action
+        assert "toggle_floating" in guarantee
+        assert "no target" in guarantee or "no `ADDR`" in guarantee
+
+
+@pytest.mark.parametrize("action", ["fullscreen", "maximize"])
+def test_the_guarantee_says_when_fullscreen_takes_the_focus(action):
+    # on a Lua config a named window is toggled without any focus, so the
+    # focus is taken only with no target, or for a named one on hyprlang
+    reason = srv._HYPR_TAKES_VIEW[action]
+    assert "no target" in reason and "hyprlang" in reason
 
 
 def test_instructions_stay_under_3000_characters_in_every_mode(reload_with):

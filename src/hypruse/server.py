@@ -1918,8 +1918,10 @@ _HYPR_PLANS = {
 _HYPR_TAKES_VIEW = {
     "workspace": "switching the workspace changes what the human sees",
     "focus_window": "focusing a window takes the human's keyboard focus",
-    "fullscreen": "fullscreen works on the focused window, so it takes the human's focus first",
-    "maximize": "maximize works on the focused window, so it takes the human's focus first",
+    "fullscreen": "fullscreen with no target toggles the human's focused window, and on a "
+                  "hyprlang config it takes their focus to toggle a named one",
+    "maximize": "maximize with no target toggles the human's focused window, and on a "
+                "hyprlang config it takes their focus to toggle a named one",
     "toggle_pin": "Hyprland moves a pinned window to the workspace on screen and shows it on "
                   "every workspace there, in the human's sight",
     "toggle_special": "a scratchpad shows over, or hides from, the human's screen",
@@ -2173,8 +2175,9 @@ def hypr(
     ('desktop'|'screenshot'|'ui'|'none') appends the result to this call.
     While the background guarantee is on (HYPRUSE_BACKGROUND=1), workspace,
     focus_window, fullscreen, maximize, toggle_pin and toggle_special are
-    refused because they change the human's view, and move_window moves
-    only to the agent's own workspaces."""
+    refused because they change the human's view, as is toggle_floating
+    with no target, which acts on the human's focused window, and
+    move_window moves only to the agent's own workspaces."""
     _check_then(then)
     safety.touch(f"hypr:{action}")
     workspace = workspace.strip()
