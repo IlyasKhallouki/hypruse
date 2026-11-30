@@ -200,6 +200,18 @@ def test_doctor_reads_each_installed_browsers_flags_file(home, monkeypatch):
     assert "brave" not in detail
 
 
+@pytest.mark.parametrize("switch", [False, True, None])
+def test_doctor_names_the_switch_only_when_it_is_off(home, monkeypatch, switch):
+    from hypruse import a11y
+
+    monkeypatch.setattr(cli.shutil, "which",
+                        lambda cmd: "/usr/bin/chromium" if cmd == "chromium" else None)
+    (home / ".config" / "chromium-flags.conf").write_text("--force-renderer-accessibility\n")
+    monkeypatch.setattr(a11y, "session_switch", lambda: switch)
+    _, detail = cli._chromium_note()
+    assert ("hypruse a11y on" in detail) is (switch is False)
+
+
 def test_doctor_says_when_no_chromium_browser_is_installed(home, monkeypatch):
     monkeypatch.setattr(cli.shutil, "which", lambda cmd: None)
     assert cli._chromium_note() == (True, "no Chromium-family browser found")

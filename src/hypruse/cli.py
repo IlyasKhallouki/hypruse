@@ -270,6 +270,12 @@ def _chromium_note() -> tuple[bool, str]:
         else:
             parts.append(f"{cmd}: {where} has no {_A11Y_FLAG}, so click by name falls back "
                          "to vision in it; add that line and restart it")
+    from hypruse import a11y
+
+    # the flag alone gives a Chromium app no tree while the switch is off
+    if a11y.session_switch() is False:
+        parts.append("the session accessibility switch is off, and Chromium apps need it "
+                     "as well as the flag: run `hypruse a11y on`")
     return True, "; ".join(parts)
 
 
