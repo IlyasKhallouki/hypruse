@@ -27,7 +27,10 @@ All notable changes to this project are documented here. The format follows
   after a drag and drop could cancel the drop, because Hyprland read it
   as Escape, and an X11 app such as xterm could miss the modifier. Each
   modifier now goes out on the keycode of the real left Shift, Ctrl, Alt
-  or Super key.
+  or Super key. Hyprland runs key binds on that key too, so when your
+  config binds the left key of a modifier in `mods` (a launcher on a tap
+  of SUPER_L, say), the click, drag or scroll is refused before anything
+  is pressed.
 - `keyboard` types the right characters into XWayland apps (Bambu Studio,
   or a GTK app run with `GDK_BACKEND=x11`) on your screen. wtype uploads a
   keymap where each new character takes the next keycode, and an XWayland

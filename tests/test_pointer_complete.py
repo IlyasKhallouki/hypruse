@@ -313,7 +313,7 @@ def seat(monkeypatch):
     """A fake pointer, a scripted compositor, and no hold left over."""
     events = []
     queries = []
-    s = {"events": events, "queries": queries, "monitors": ONE}
+    s = {"events": events, "queries": queries, "monitors": ONE, "binds": BINDS}
     monkeypatch.setattr(hinput, "_vp", FakeVP(events))
     for name in ("_down", "_held_button", "_held_mods", "_layout"):
         monkeypatch.setattr(hinput, name, None)
@@ -322,7 +322,7 @@ def seat(monkeypatch):
 
     def query(what):
         queries.append(what)
-        return {"monitors": s["monitors"], "binds": BINDS}[what]
+        return {"monitors": s["monitors"], "binds": s["binds"]}[what]
 
     monkeypatch.setattr(hinput.hyprctl, "query", query)
     return s
@@ -612,6 +612,54 @@ def test_no_mods_reads_no_binds(seat):
     assert seat["queries"] == []
 
 
+# Each held modifier is a real left key on hypruse's keyboard, and Hyprland
+# runs key binds on that keyboard too, so a bind on the key itself fires when
+# it goes down or up around the click. `bindr = SUPER, SUPER_L, exec, ...`
+# (a launcher on a tap of super) as 0.57.1 lists it, the key as written:
+SUPER_TAP = {"modmask": 64, "key": "SUPER_L", "keycode": 0, "release": True,
+             "mouse": False, "non_consuming": False,
+             "dispatcher": "HL.Dispatcher(exec_cmd)", "description": ""}
+# and the owner's own CTRL+ALT, Control_R, on the right key hypruse never holds
+CTRL_R = {"modmask": 12, "key": "Control_R", "keycode": 0, "release": False,
+          "mouse": False, "non_consuming": False,
+          "dispatcher": "HL.Dispatcher(exec_cmd)", "description": ""}
+
+
+def test_a_bind_on_a_held_modifier_key_refuses_before_anything(seat):
+    seat["binds"] = [SUPER_TAP]
+    with pytest.raises(hinput.InputError,
+                       match=r"binds SUPER_L \(HL\.Dispatcher\(exec_cmd\)\).*nothing was done"):
+        hinput.check_mods("super", "click")
+    assert seat["events"] == []
+
+
+def test_a_bind_on_the_right_hand_key_lets_the_left_one_through(seat):
+    seat["binds"] = [CTRL_R]
+    assert hinput.check_mods("ctrl", "click") == ["ctrl"]
+    assert hinput.check_mods("ctrl+alt", "drag") == ["ctrl", "alt"]
+
+
+@pytest.mark.parametrize(("mods", "key", "code"), [
+    ("shift", "Shift_L", 0), ("shift", "SHIFT_L", 0), ("shift", "", 50),
+    ("ctrl", "Control_L", 0), ("ctrl", "CTRL_L", 0), ("ctrl", "control_l", 0),
+    ("ctrl", "", 37), ("alt", "Alt_L", 0), ("alt", "ALT_L", 0), ("alt", "", 64),
+    ("alt", "Meta_L", 0), ("super", "Super_L", 0), ("super", "Meta_L", 0),
+    ("super", "", 133), ("super", "code:133", 0),
+])
+def test_every_spelling_of_a_held_key_refuses(seat, mods, key, code):
+    # whatever the modmask (keys pressed in turn pass through other masks)
+    # and even when the bind passes the key on (an exec still runs)
+    seat["binds"] = [{**SUPER_TAP, "key": key, "keycode": code, "modmask": 5,
+                      "non_consuming": True}]
+    with pytest.raises(hinput.InputError, match="nothing was done"):
+        hinput.check_mods(mods, "scroll", dy=1)
+
+
+def test_a_bind_on_a_modifier_that_is_not_held_lets_the_click_through(seat):
+    seat["binds"] = [{**SUPER_TAP, "key": "Shift_L"}, {**SUPER_TAP, "key": "", "keycode": 50}]
+    assert hinput.check_mods("ctrl", "click") == ["ctrl"]
+
+
 # --- the tool ---------------------------------------------------------------------
 
 
@@ -662,6 +710,13 @@ def test_a_triple_click_reaches_the_input_layer(tool):
 
 def test_a_bound_modifier_click_is_refused_before_anything(tool):
     with pytest.raises(hinput.InputError, match="hold to move window"):
+        srv.pointer("click", x=1, y=2, mods="super")
+    assert tool["calls"] == []
+
+
+def test_a_bind_on_the_held_key_refuses_the_click_before_anything(tool, monkeypatch):
+    monkeypatch.setattr(srv.hyprctl, "query", lambda what: {"binds": [SUPER_TAP]}[what])
+    with pytest.raises(hinput.InputError, match="SUPER_L"):
         srv.pointer("click", x=1, y=2, mods="super")
     assert tool["calls"] == []
 

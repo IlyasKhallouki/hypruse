@@ -25,7 +25,16 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 from hypruse import hyprctl, journal
-from hypruse.wire import BUTTONS, PRESSED, RELEASED, VirtualKeyboard, VirtualPointer, WireError
+from hypruse.wire import (
+    BUTTONS,
+    KEYCODE_BASE,
+    MOD_KEYS,
+    PRESSED,
+    RELEASED,
+    VirtualKeyboard,
+    VirtualPointer,
+    WireError,
+)
 
 
 class InputError(RuntimeError):
@@ -326,6 +335,30 @@ def check_free() -> None:
 # action can hold (the wire's MOD_KEYS).
 _MOD_BIT = {"shift": 1, "ctrl": 4, "alt": 8, "logo": 64}
 
+# The names a bind can give the left key that holds each modifier (MOD_KEYS),
+# lower case, since `binds` lists a key as the config wrote it: its keysym,
+# Hyprland 0.57's sided names (SIDED_MODIFIER_NAMES, src/keybinds/Bind.cpp),
+# and Meta_L, which an XKB option puts on the left alt or super key
+# (altwin:meta_alt, altwin:meta_win). A bind can also name the key by its
+# xkb code, code:N with N the evdev code plus 8.
+_MOD_KEY_NAMES = {
+    "shift": ("shift_l",),
+    "ctrl": ("control_l", "ctrl_l"),
+    "alt": ("alt_l", "meta_l"),
+    "logo": ("super_l", "meta_l"),
+}
+
+
+def _binds_held_key(bind: dict[str, Any], mod: str) -> bool:
+    """Whether a `binds` record is a bind on the left key that holds `mod`."""
+    key = str(bind.get("key") or "").lower()
+    code = MOD_KEYS[mod] + KEYCODE_BASE
+    try:
+        bound = int(bind.get("keycode") or 0)
+    except (TypeError, ValueError):
+        bound = 0
+    return key in _MOD_KEY_NAMES[mod] or key == f"code:{code}" or bound == code
+
 
 def parse_mods(mods: str) -> list[str]:
     """'ctrl+shift' -> ['ctrl', 'shift']: the modifier keys a click, drag or
@@ -359,7 +392,14 @@ def check_mods(
     click into a compositor bind (SUPER with the left button moves windows
     on most configs) and the app never sees it. A bind that does not pass
     the event on is therefore refused here, before anything moves. Binds in
-    every submap count, since hypruse cannot see which one is active."""
+    every submap count, since hypruse cannot see which one is active.
+
+    Each modifier is held on its real left key, and Hyprland runs key binds
+    on hypruse's keyboard too, so a bind on that key itself (a launcher on a
+    tap of SUPER_L, say) would run as the key goes down or up around the
+    click. Such a bind is refused whatever its modmask, since keys pressed in
+    turn pass through other masks, and even when it passes the key on, since
+    its action runs all the same."""
     names = parse_mods(mods)
     if not names:
         return []
@@ -377,7 +417,8 @@ def check_mods(
         keys = [f"mouse:{BUTTONS[button]}"]
         what = f"{button} click" if action == "click" else f"{button} drag"
     mask = sum(_MOD_BIT[m] for m in names)
-    for b in hyprctl.query("binds"):
+    binds = hyprctl.query("binds")
+    for b in binds:
         if (b.get("key") in keys and int(b.get("modmask", 0)) == mask
                 and not b.get("non_consuming")):
             does = b.get("description") or b.get("dispatcher") or "a bind"
@@ -385,6 +426,16 @@ def check_mods(
                 f"{mods_label(names)}+{what} is bound in the Hyprland config ({does}), so "
                 "Hyprland would take it and the app would not see it; nothing was done"
             )
+    for b in binds:
+        for m in names:
+            if _binds_held_key(b, m):
+                does = b.get("description") or b.get("dispatcher") or "a bind"
+                key = b.get("key") or f"code:{b.get('keycode')}"
+                raise InputError(
+                    f"holding {mods_label([m])} presses its left key, and the Hyprland "
+                    f"config binds {key} ({does}), so that bind would run as the key goes "
+                    f"down or up around the {what}; nothing was done"
+                )
     return names
 
 
