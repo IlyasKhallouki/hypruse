@@ -743,6 +743,26 @@ def test_an_up_with_no_point_passes_the_strict_seat_guard(tool, monkeypatch):
     assert srv.pointer("up").endswith("released the left button")
 
 
+def test_an_up_that_ends_a_hold_leaves_the_human_s_takeover_for_the_next_action(
+        tool, monkeypatch):
+    # the up re-baselined the strict seat to wherever the human left the
+    # cursor and focus during the hold, so the next action passed the guard
+    # and could land in the window the human had just focused
+    monkeypatch.setenv("HYPRUSE_STRICT", "1")
+    now = {"cursor": (5, 5), "active": "0xagent"}
+    monkeypatch.setattr(srv.trust, "_seat", {"cursor": None, "active": None})
+    monkeypatch.setattr(srv.hyprctl, "cursor_pos", lambda: now["cursor"])
+    monkeypatch.setattr(srv.hyprctl, "query", lambda what: {
+        "binds": BINDS, "activewindow": {"address": now["active"]}}[what])
+    srv.pointer("down", x=1, y=2)
+    assert srv.trust._seat == {"cursor": (5, 5), "active": "0xagent"}
+    now.update(cursor=(900, 900), active="0xhuman")  # the human takes the seat
+    assert srv.pointer("up").endswith("released the left button")
+    with pytest.raises(srv.trust.TrustError, match="seat moved"):
+        srv.pointer("click", x=3, y=4)
+    assert [call[0] for call in tool["calls"]] == ["down", "up"]
+
+
 def test_a_press_that_fails_leaves_nothing_held(seat, monkeypatch):
     # set before the press, the hold outlived a press that never went out,
     # and every later click and drag was refused until an up

@@ -90,7 +90,9 @@ All notable changes to this project are documented here. The format follows
 - Under `HYPRUSE_STRICT`, moving your mouse during a `pointer down` hold
   made the seat guard refuse the `up`, so the button stayed down until
   the agent read the desktop again. An `up` with no point is no longer
-  checked by that guard.
+  checked by that guard. It does not record where you left the cursor
+  and focus as the agent's either, so the agent's next action is still
+  refused until it reads the desktop again.
 - When the press of a `pointer down` failed, hypruse still recorded the
   button as held and refused every later click and drag until an `up`.
   The hold is now recorded only once the press went out.

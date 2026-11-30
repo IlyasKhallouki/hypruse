@@ -1033,7 +1033,12 @@ def pointer(
         raise ValueError(f"unknown action {action!r}: {'|'.join(get_args(PointerAction))}")
     if dry:
         return _acted(f"{_DRY} {plan}{note}", then)
-    trust.remember_seat()
+    if not ending:
+        # the release moves neither the cursor nor the focus, so the seat is
+        # still the baseline from before the hold, plus whatever the human
+        # did meanwhile: re-baselining here would hide that takeover from
+        # the next action's guard
+        trust.remember_seat()
     note = after + note
     pos = hyprctl.cursor_pos()
     if action == "drag":
