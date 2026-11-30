@@ -12,6 +12,15 @@ All notable changes to this project are documented here. The format follows
   Waybar script they read, so a package built from it failed four tests
   (#14, reported by @isrky for the flake, which 0.15.3 already fixed).
   Both files are in the source package now, and CI runs the tests from it.
+- Keys sent to a window in the background could arrive as other
+  characters on some keyboard layouts, and hypruse still reported
+  success. On French AZERTY, `5`, `[` and `]` arrived as `(`, `(` and
+  `)`. Hyprland finds a key by the name of its plain symbol and takes the
+  last key with that name, which here is the keypad's parenthesis key,
+  where Shift and AltGr change nothing. hypruse now sends such a key by
+  its keycode, which Hyprland uses as is. Belgian, Bépo, AFNOR and US
+  international had the same fault on a few symbols; US, German and the
+  other common layouts were not affected.
 
 ## [0.16.0] - 2026-11-30
 

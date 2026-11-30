@@ -219,7 +219,11 @@ ask the human.
   why an XWayland target is refused. It also finds the keycode on the
   layout in use but sends it with layout group 0, so the keys are mapped
   on the first layout and refused while the keyboard is on another
-  (`hyprctl.layout_group()`).
+  (`hyprctl.layout_group()`). A key name finds the LAST key whose plain
+  symbol has that name, so a chord names its key only when that lookup
+  lands on the same key, and otherwise sends the keycode as `code:N`. On
+  AZERTY the keypad's parenthesis key also has the plain symbol
+  `parenleft`, so the 5 key goes by its keycode.
 - `pointer` moves the real cursor and is never background.
   `_pointer_policy` asks `trust.other_window_at` where the input lands,
   with `check_click_point`'s hit-test order, and refuses it when that is a

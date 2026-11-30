@@ -313,6 +313,16 @@ def test_typing_follows_the_layout(wired_bg, monkeypatch):
     assert wired_bg["shortcuts"] == [("SHIFT", "ampersand", "0xa"), ("MOD5", "agrave", "0xa")]
 
 
+def test_a_key_whose_name_another_key_shares_goes_by_keycode(wired_bg, monkeypatch):
+    # on fr, Hyprland finds "parenleft" on the keypad's parenthesis key, not
+    # on the 5 key, so "5" and "]" sent by name would arrive as "(" and ")"
+    monkeypatch.setattr(srv.hyprctl, "active_layout", lambda: ("fr", "", ""))
+    srv.keyboard("type", text="5]", window="0xa")
+    assert wired_bg["shortcuts"] == [("SHIFT", "code:14", "0xa"), ("MOD5", "code:20", "0xa")]
+    srv.keyboard("key", keys="ctrl+5", window="0xa")
+    assert wired_bg["shortcuts"][-1] == ("CTRL SHIFT", "code:14", "0xa")
+
+
 def test_a_character_the_layout_lacks_is_refused_before_any_key(wired_bg):
     with pytest.raises(srv.trust.TrustError, match="no key"):
         srv.keyboard("type", text="ok \u4e0a", window="0xa")
