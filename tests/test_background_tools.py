@@ -350,6 +350,51 @@ def test_keys_to_an_xwayland_window_are_refused(wired_bg):
         srv.keyboard("key", keys="ctrl+s", window="0xa")
 
 
+def test_an_xwayland_window_that_can_take_the_keys_on_the_humans_screen_is_sent_there(
+    wired_bg,
+):
+    # on the human's screen a focused XWayland window gets keys mapped on
+    # the layout, so background=false is a way to type this text
+    wired_bg["xwayland"] = True
+    with pytest.raises(srv.trust.TrustError, match="XWayland") as err:
+        srv.keyboard("type", text="ok", window="0xa")
+    assert "background=false" in str(err.value)
+
+
+@pytest.mark.parametrize("kind", ["no key", "second layout"])
+def test_an_xwayland_window_is_not_sent_to_the_humans_screen_for_keys_refused_there(
+    wired_bg, monkeypatch, kind
+):
+    # the human's screen maps an XWayland window's keys the same way, so
+    # background=false would only refuse the same keys again
+    wired_bg["xwayland"] = True
+    text = "ok \u4e0a"
+    if kind == "second layout":
+        monkeypatch.setattr(srv.hyprctl, "layout_group", lambda: (1, 2))
+        text = "ok"
+    with pytest.raises(srv.trust.TrustError) as err:
+        srv.keyboard("type", text=text, window="0xa")
+    assert ("character 4" if kind == "no key" else "layout 2 of 2") in str(err.value)
+    assert "background=false" not in str(err.value)
+    assert "ask the human" in str(err.value)
+    assert wired_bg["shortcuts"] == [] and wired_bg["typed"] == []
+
+
+def test_a_wayland_window_still_offers_the_humans_screen_for_a_character_wtype_types(wired_bg):
+    # wtype types any character on the human's screen, so the hint stands
+    with pytest.raises(srv.trust.TrustError, match="character 4") as err:
+        srv.keyboard("type", text="ok \u4e0a", window="0xa")
+    assert "background=false" in str(err.value)
+
+
+def test_a_bare_modifier_for_an_xwayland_window_still_offers_the_humans_screen(wired_bg):
+    # a bare modifier tap goes through wtype on the human's screen
+    wired_bg["xwayland"] = True
+    with pytest.raises(srv.trust.TrustError, match="bare modifier") as err:
+        srv.keyboard("key", keys="shift", window="0xa")
+    assert "background=false" in str(err.value)
+
+
 def test_a_password_field_needs_allow_auth(wired_bg):
     wired_bg["focused_text"] = ("svc", "/pw", 40)
     with pytest.raises(srv.trust.TrustError, match="password"):

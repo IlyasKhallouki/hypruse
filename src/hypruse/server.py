@@ -1193,8 +1193,20 @@ def keyboard(
 
 
 def _cannot(what: str) -> NoReturn:
-    """A foreground refusal of keys that cannot arrive as themselves."""
-    raise ValueError(what)
+    """Refuse keys for an XWayland window on the human's screen that would
+    not arrive as themselves. The layout stops them, not the call, so this
+    is a refusal like the background's (TrustError: exit 3, journaled as
+    refused), and it offers no background: that maps keys the same way."""
+    raise trust.TrustError(f"{what}, so no key was sent: ask the human")
+
+
+def _cannot_anywhere(what: str) -> NoReturn:
+    """bg.refuse for keys an XWayland window cannot get in the background,
+    without its advice to pass background=false: on the human's screen an
+    XWayland window's keys are mapped the same way, and refused the same."""
+    raise trust.TrustError(
+        f"{what}, so it cannot be done in the background, nor on the human's screen, where "
+        "an XWayland window gets its keys mapped the same way: ask the human")
 
 
 @journal.journaled("act")
@@ -1512,8 +1524,13 @@ def _keyboard_in_background(
             why = f"{cls} has no accessibility text field to put it in"
     else:
         why = ""
-    chords = _layout_chords(action, text, keys, kmap, layout, bg.refuse, why)
-    _refuse_other_layout(bg.refuse)
+    # what an XWayland window cannot get here it cannot get on the human's
+    # screen either, so its refusal does not send the caller there; a bare
+    # modifier tap is the exception, which goes through wtype there
+    bare = action == "key" and hinput.parse_combo(keys)[1] is None
+    refuse = _cannot_anywhere if client.get("xwayland") and not bare else bg.refuse
+    chords = _layout_chords(action, text, keys, kmap, layout, refuse, why)
+    _refuse_other_layout(refuse)
     if client.get("xwayland"):
         bg.refuse(f"{cls} is an XWayland window, and Hyprland sends background keys between "
                   "two XWayland windows to the focused one instead")

@@ -301,16 +301,30 @@ def test_a_bare_modifier_for_an_xwayland_window_still_uses_wtype(xwayland):
 
 
 def test_xwayland_text_the_layout_lacks_refuses_before_focusing(xwayland):
-    with pytest.raises(ValueError, match="character 3 .* XWayland"):
+    # a refusal, as in the background: the layout stops it, not the call
+    with pytest.raises(srv.trust.TrustError, match="character 3 .* XWayland"):
         srv.keyboard("type", text="ok\u4e0a", window="0xabc")
     assert xwayland["dispatch"] == [] and xwayland["shortcuts"] == []
 
 
 def test_xwayland_on_a_second_layout_refuses_before_focusing(xwayland, monkeypatch):
     monkeypatch.setattr(srv.hyprctl, "layout_group", lambda: (1, 2))
-    with pytest.raises(ValueError, match="layout 2 of 2"):
+    with pytest.raises(srv.trust.TrustError, match="layout 2 of 2"):
         srv.keyboard("type", text="hi", window="0xabc")
     assert xwayland["dispatch"] == [] and xwayland["shortcuts"] == []
+
+
+@pytest.mark.parametrize("layouts", [(0, 1), (1, 2)], ids=["no key", "second layout"])
+def test_xwayland_layout_refusals_are_journaled_as_refused(xwayland, monkeypatch, tmp_path,
+                                                          layouts):
+    path = tmp_path / "journal.ndjson"
+    monkeypatch.setenv("HYPRUSE_JOURNAL", str(path))
+    monkeypatch.setattr(srv.hyprctl, "layout_group", lambda: layouts)
+    with pytest.raises(srv.trust.TrustError):
+        srv.keyboard("type", text="ok\u4e0a" if layouts == (0, 1) else "ok", window="0xabc")
+    (entry,) = list(srv.journal.read(path))
+    assert entry["outcome"] == "refused"
+    assert "background=false" not in entry["error"]  # the background maps keys the same way
 
 
 def test_xwayland_dry_run_names_sendshortcut(xwayland, monkeypatch):
