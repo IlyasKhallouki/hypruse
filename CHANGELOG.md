@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-11-30
+
 ### Added
 
 - `desktop` reports more of what Hyprland knows about each window: its
