@@ -200,6 +200,11 @@ All notable changes to this project are documented here. The format follows
   is JPEG) stays where it is, with an error that says so, and a JPEG name
   with `--lossless`, or a name of another image format, is refused before
   anything is captured.
+- Docs: the README Limits now say that `click_ui` with `text` cannot fill
+  a text field on a web page in Chrome or Chromium (hypruse refuses, and
+  `click_ui` then `keyboard --window` fills it), and that a paste shortcut
+  sent in the background usually pastes nothing into a Wayland app, which
+  reads the clipboard only while it has keyboard focus.
 - Docs: the README said a window `launch` opens is left as Hyprland made
   it with `background=false`, and the 0.16.0 entry below said every window
   `launch` opens on an agent workspace gets `focus_on_activate` off. Both
