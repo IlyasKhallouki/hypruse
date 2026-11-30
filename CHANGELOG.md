@@ -79,6 +79,16 @@ All notable changes to this project are documented here. The format follows
   keymap, so the app gets no new keymap. The keys themselves are typed as
   asked whatever the locks are. If that cannot be done, the reply says
   so.
+- On a machine with more than one keyboard device, which is most laptops
+  (the power button and the extra buttons are keyboards too), that lock
+  state came from whichever keyboard Hyprland had made the seat's. Every
+  wtype run and every lock restore ends with Hyprland making the last
+  keyboard in its list the seat's, a button device that never sees Caps
+  Lock, so after a second keyboard call (or the first that went through
+  wtype) the app read Caps Lock as off again while its light said on.
+  A lock now counts as on when any keyboard holds it, as Hyprland counts
+  it when it focuses a window, and the layout comes from a keyboard that
+  is not on the first one, if any is.
 - On a `hyprland.conf` session (Hyprland 0.56), keys sent in the
   background or to an XWayland window on your screen were refused while
   Caps Lock was on, and the reply said Hyprland refused a key. Hyprland

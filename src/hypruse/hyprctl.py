@@ -699,13 +699,25 @@ def active_layout() -> tuple[str, str, str]:
 
 
 def lock_state() -> tuple[bool, bool, int] | None:
-    """(Caps Lock, Num Lock, layout index) of the main keyboard, the seat's
-    keyboard whose state the focused app gets; None if unknown. Hyprland
-    reports the locks as its Lock and Mod2 modifiers."""
+    """(Caps Lock, Num Lock, layout index) of the keyboard the human types
+    on, for the focused app; None if unknown. Hyprland reports the locks
+    as its Lock and Mod2 modifiers.
+
+    Each keyboard keeps locks of its own, and `main` is only the one the
+    seat took last. Destroying a virtual keyboard, as every wtype run and
+    every lock restore does, makes the LAST keyboard in the list the
+    seat's (CInputManager::destroyKeyboard), on a laptop a button device
+    such as thinkpad-extra-buttons that never sees Caps Lock. So a lock is
+    on when any keyboard has it on, which is how Hyprland merges them when
+    it enters a surface (CSeatManager::setKeyboardFocus). The layout is
+    main's, unless main is on the first one and another keyboard is not:
+    a keyboard nobody switched stays on the first layout."""
     with contextlib.suppress(Exception):
-        kb = next(k for k in query("devices")["keyboards"] if k.get("main"))
-        return (bool(kb.get("capsLock")), bool(kb.get("numLock")),
-                int(kb.get("active_layout_index") or 0))
+        kbs = query("devices")["keyboards"]
+        main = next(k for k in kbs if k.get("main"))
+        groups = (int(k.get("active_layout_index") or 0) for k in [main, *kbs])
+        return (any(k.get("capsLock") for k in kbs), any(k.get("numLock") for k in kbs),
+                next((g for g in groups if g), 0))
     return None
 
 

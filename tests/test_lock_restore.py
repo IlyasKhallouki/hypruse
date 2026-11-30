@@ -173,6 +173,49 @@ def test_lock_state_reads_the_main_keyboard(monkeypatch):
     assert hyprctl.lock_state() == (True, True, 1)
 
 
+def _thinkpad(caps=True, num=True, typing_layout=0, main_layout=0):
+    """The owner's ThinkPad as `hyprctl -j devices` lists it after a first
+    keyboard call. Destroying a virtual keyboard (every wtype run and every
+    restore destroys one) makes the LAST keyboard the seat's, here a button
+    device that never sees Caps Lock, while the keyboard the human types on
+    holds it: Hyprland keeps each keyboard's locks apart, and ORs them when
+    it enters a surface (CSeatManager::setKeyboardFocus)."""
+    def kb(name, typing=False, main=False, layout=0):
+        return {"name": name, "main": main, "capsLock": caps and typing,
+                "numLock": num and typing, "active_layout_index": layout}
+
+    return {"keyboards": [
+        kb("video-bus"), kb("power-button"), kb("sleep-button"),
+        kb("at-translated-set-2-keyboard", typing=True, layout=typing_layout),
+        kb("thinkpad-extra-buttons", main=True, layout=main_layout)]}
+
+
+def test_a_lock_counts_when_any_keyboard_holds_it(monkeypatch):
+    monkeypatch.setattr(hyprctl, "query", lambda what: _thinkpad())
+    assert hyprctl.lock_state() == (True, True, 0)
+    monkeypatch.setattr(hyprctl, "query", lambda what: _thinkpad(caps=False))
+    assert hyprctl.lock_state() == (False, True, 0)
+
+
+def test_the_restored_mask_keeps_caps_lock_when_main_is_a_button_device(monkeypatch):
+    sent = []
+    monkeypatch.setattr(hyprctl, "query", lambda what: _thinkpad())
+    monkeypatch.setattr(hinput, "_with_keyboard", lambda fn: fn(
+        type("K", (), {"restore_locks": lambda self, m, g: sent.append((m, g))})()))
+    hinput.restore_locks()
+    assert sent == [(0x12, 0)]  # Lock and Mod2, whichever keyboard is main
+
+
+def test_the_layout_is_read_off_a_keyboard_that_left_the_first_one(monkeypatch):
+    # a keyboard nobody switched stays on the first layout, so a button
+    # device made main says nothing about the layout the human types on
+    monkeypatch.setattr(hyprctl, "query", lambda what: _thinkpad(typing_layout=1))
+    assert hyprctl.lock_state() == (True, True, 1)
+    monkeypatch.setattr(hyprctl, "query",
+                        lambda what: _thinkpad(typing_layout=1, main_layout=2))
+    assert hyprctl.lock_state() == (True, True, 2)  # main's own, when it left the first
+
+
 def test_lock_state_is_none_when_unknown(monkeypatch):
     def boom(what):
         raise hyprctl.HyprctlError("down")
