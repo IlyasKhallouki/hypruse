@@ -177,6 +177,11 @@ All notable changes to this project are documented here. The format follows
   toggle back. The reply was only "maximize toggled". Such a window is now
   refused, saying why, as on a hyprlang config. A window on a hidden
   workspace, such as an agent workspace, still toggles in the background.
+- `launch` with `workspace="special"` said no new window appeared within
+  the wait (exit 4), though the window had opened on the scratchpad as
+  asked. Hyprland names that workspace `special:special`, and launch did
+  not know the two names for one workspace. It now knows a workspace by
+  every name hypruse accepts for it.
 - Docs: the README said a window `launch` opens is left as Hyprland made
   it with `background=false`, and the 0.16.0 entry below said every window
   `launch` opens on an agent workspace gets `focus_on_activate` off. Both

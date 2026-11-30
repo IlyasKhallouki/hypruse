@@ -2443,14 +2443,14 @@ def _launched_window(workspace: str, command: str) -> Callable[[dict[str, Any]],
     one of the launched program's own class (a single-instance app's window
     opens from the running process, which ignores the rule). Any other new
     window is someone else's, often the human's, and must not be taken over
-    and moved. `workspace` is an event's workspace name or a client's
-    workspace record."""
+    and moved. on_it takes an event's workspace name or a client's workspace
+    record, and knows it by every selector _workspace_selectors gives, so
+    `special` finds a window Hyprland reports on special:special."""
     same_app = _same_app(command)
 
     def on_it(ws: Any) -> bool:
         rec = ws if isinstance(ws, dict) else {"name": str(ws)}
-        name = str(rec.get("name", ""))
-        return bg.matches(workspace, rec) or name in (workspace, workspace.removeprefix("name:"))
+        return workspace in _workspace_selectors(rec) or bg.matches(workspace, rec)
 
     def accept(win: dict[str, Any]) -> bool:
         if on_it(win.get("workspace")) or same_app(str(win.get("class", ""))):

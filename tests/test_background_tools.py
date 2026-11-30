@@ -924,6 +924,29 @@ def test_a_single_instance_app_is_recognised_by_its_class(monkeypatch):
         {"workspace": "1", "class": "foot"})
 
 
+@pytest.mark.parametrize(("workspace", "event_ws", "record"), [
+    # the unnamed scratchpad: launch takes `special`, Hyprland names it special:special
+    ("special", "special:special", {"id": -98, "name": "special:special"}),
+    ("special", "special:special", {"name": "special:special"}),  # 0.57: no id
+    ("special:term", "special:term", {"name": "special:term"}),
+    ("name:notes", "notes", {"name": "notes"}),
+    ("7", "7", {"id": 7, "name": "7"}),
+])
+def test_a_placed_launch_knows_its_window_by_every_spelling_of_the_workspace(
+    monkeypatch, workspace, event_ws, record
+):
+    # the event names the workspace, the client record carries it; either
+    # must match the selector the launch was given, or a window that opened
+    # just where it was asked is reported as no window at all
+    monkeypatch.setattr(srv, "_client_by_address", lambda a: {
+        "address": a, "workspace": {"id": 1, "name": "1"}})  # the event alone must match
+    accept = srv._launched_window(workspace, "yad")
+    assert accept({"address": "0xy", "workspace": event_ws, "class": "kitty"})
+    assert accept({"address": "0xy", "workspace": record, "class": "kitty"})
+    assert not srv._launched_window(workspace, "")({"address": "0xy", "workspace": {
+        "id": 1, "name": "1"}, "class": "kitty"})
+
+
 # --- review fixes: the seat, focus, dry runs, sequence --------------------------
 
 
