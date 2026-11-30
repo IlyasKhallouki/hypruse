@@ -243,6 +243,22 @@ def test_modifiers_and_triple_clicks_are_unsupported(backend, fake):
     assert fake.calls() == []
 
 
+def test_unsupported_modifiers_and_triple_clicks_are_this_providers_gap(backend, fake):
+    # hypruse's pointer holds modifiers and triple clicks since 0.16.0
+    # (--mods, --triple); only this provider does not pass them on yet
+    backend.capture(app="yad")
+    fake.clear()
+    answers = [backend.click(element=1, modifiers=["shift"]),
+               backend.click(element=1, click_count=3),
+               backend.drag(from_xy=(1, 1), to_xy=(2, 2), modifiers=["ctrl"]),
+               backend.scroll(direction="down", modifiers=["ctrl"])]
+    for res in answers:
+        assert res.code == "unsupported_action"
+        assert "this provider" in res.message, res.message
+        assert "hypruse cannot" not in res.message and "hypruse clicks" not in res.message
+    assert fake.calls() == []
+
+
 # --- clicks by coordinate -------------------------------------------------------------
 
 

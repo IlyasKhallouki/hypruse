@@ -133,9 +133,10 @@ All notable changes to this project are documented here. The format follows
   entry is corrected. The server instructions under
   `HYPRUSE_BACKGROUND=1` now name every action it refuses (`maximize`,
   `toggle_pin`, `toggle_special` and `toggle_floating` with no target were
-  missing), the Hermes provider's README no longer says hypruse's pointer
-  cannot hold modifiers or triple click, and exit code 3 is described as
-  any refusal, including an argument hypruse will not send to Hyprland.
+  missing), the Hermes provider's README and its `unsupported_action`
+  answers no longer say hypruse's pointer cannot hold modifiers or triple
+  click, and exit code 3 is described as any refusal, including an
+  argument hypruse will not send to Hyprland.
 
 ## [0.16.0] - 2026-11-30
 
