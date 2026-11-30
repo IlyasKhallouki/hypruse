@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The PyPI source package shipped the tests but not `uv.lock` or the
+  Waybar script they read, so a package built from it failed four tests
+  (#14, reported by @isrky for the flake, which 0.15.3 already fixed).
+  Both files are in the source package now, and CI runs the tests from it.
+
 ## [0.16.0] - 2026-11-30
 
 ### Added

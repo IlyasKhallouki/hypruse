@@ -22,3 +22,9 @@ jobs:
       - run: uv run pytest -q
       # the lock carries mcp 2; the same suite against the oldest mcp 1 we allow
       - run: uv run --isolated --with "mcp==1.21.1" --group dev pytest -q
+      # the sdist must carry everything the tests read: packagers run them from it (#14)
+      - run: |
+          uv build --sdist --out-dir "$RUNNER_TEMP/sdist"
+          mkdir "$RUNNER_TEMP/sdist/src"
+          tar -xzf "$RUNNER_TEMP"/sdist/*.tar.gz -C "$RUNNER_TEMP/sdist/src" --strip-components=1
+          cd "$RUNNER_TEMP/sdist/src" && uv run --group dev pytest -q
