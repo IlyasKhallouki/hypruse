@@ -534,6 +534,26 @@ def test_a_bad_later_step_is_refused_before_step_zero(wired, never_started, bad,
     assert msg.endswith("; nothing was done")
 
 
+@pytest.mark.parametrize("match", ["x", "Hyprland"])
+def test_a_match_on_a_config_reload_wait_is_refused_before_step_zero(wired, never_started,
+                                                                    match):
+    # the wait itself refuses it (_wait_names), but only when its turn came,
+    # after the click before it had run
+    steps = [{"op": "pointer", "action": "click", "x": 1, "y": 2},
+             {"op": "wait_for", "event": "config_reload", "match": match}]
+    with pytest.raises(ValueError) as exc:
+        srv.sequence(steps, then="none")
+    assert wired == []
+    msg = str(exc.value)
+    assert msg.startswith("step 1: config_reload carries no fields to match")
+    assert msg.endswith("; nothing was done")
+
+
+def test_a_config_reload_wait_without_a_match_still_passes_the_check():
+    srv._check_steps([{"op": "wait_for", "event": "config_reload"},
+                      {"op": "wait_for", "event": "config_reload", "match": ""}])
+
+
 _ACCEPTED = (
     [{"op": "pointer", "action": a} for a in get_args(srv.PointerAction)]
     + [{"op": "keyboard", "action": a} for a in get_args(srv.KeyboardAction)]

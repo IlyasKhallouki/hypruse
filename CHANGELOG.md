@@ -73,6 +73,13 @@ All notable changes to this project are documented here. The format follows
   text that starts with `-` reached `busctl` as an option it did not
   know. Nothing was set, and the reply said the app had refused the
   value. Such values now reach the app.
+- A `sequence` step that waits for `config_reload` with a `match` was
+  refused only when its turn came, after the steps before it had already
+  acted. `config_reload` carries nothing to match, and the step is now
+  refused with the other step checks, before step 0 runs.
+- A dry run of `launch` with a NUL byte in the command, or of `hypr`
+  `workspace` with one in the name, showed a plan, while the real call is
+  refused. The dry run now refuses it too.
 
 ## [0.16.0] - 2026-11-30
 

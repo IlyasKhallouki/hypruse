@@ -209,6 +209,19 @@ def test_a_launch_command_with_the_batch_token_is_refused_in_a_dry_run(dry):
     assert dry == []
 
 
+@pytest.mark.parametrize("call", [
+    lambda: srv.launch("foot\0rm -rf ~"),
+    lambda: srv.launch("foot\0rm -rf ~", workspace="2"),
+    lambda: srv.hypr("workspace", workspace="3\0x"),
+])
+def test_a_nul_byte_is_refused_in_a_dry_run_as_in_the_real_call(dry, call):
+    # the real call is refused where the request is built (hyprctl._run and
+    # lua_str); the rehearsal stopped before that and showed a plan
+    with pytest.raises(hyprctl.RequestRefused, match="NUL"):
+        call()
+    assert dry == []
+
+
 def test_a_bind_argument_with_the_batch_token_is_refused_in_a_dry_run(dry, monkeypatch):
     monkeypatch.setattr(
         hyprctl, "find_bind",

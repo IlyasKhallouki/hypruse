@@ -66,6 +66,15 @@ def refuse_batch_token(text: str) -> None:
         )
 
 
+def refuse_argument(text: str) -> None:
+    """Refuse, before a dry run returns its plan, an argument that _run or
+    lua_str would refuse when the request is built: the batch token, or a
+    NUL byte, which no request can carry."""
+    refuse_batch_token(text)
+    if "\0" in text:
+        raise RequestRefused("a NUL byte cannot be sent to Hyprland")
+
+
 # Hyprland batches only a request that STARTS with [[BATCH]]: 0.57 checks
 # the raw request (S1.cpp dispatch), 0.56 and older the command after the
 # flags. hypruse's requests start with their flags, a "/" and one of its own
