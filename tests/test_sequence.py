@@ -549,6 +549,31 @@ def test_a_match_on_a_config_reload_wait_is_refused_before_step_zero(wired, neve
     assert msg.endswith("; nothing was done")
 
 
+@pytest.mark.parametrize("bad,reason", [
+    ({"op": "hypr", "action": "toggle_special", "workspace": " term ", "target": "0xabc"},
+     "toggle_special takes no target: it shows or hides the scratchpad named by "
+     "workspace='term'"),
+    ({"op": "hypr", "action": "workspace", "workspace": "3", "target": "0xabc"},
+     "workspace takes no target: it switches to workspace='3'"),
+], ids=["toggle_special", "workspace"])
+def test_a_target_on_a_hypr_step_that_takes_none_is_refused_before_step_zero(
+        wired, never_started, bad, reason):
+    # hypr refuses it whatever the desktop looks like, but only when its turn
+    # came, after the click before it had run
+    steps = [{"op": "pointer", "action": "click", "x": 1, "y": 2}, bad]
+    with pytest.raises(ValueError) as exc:
+        srv.sequence(steps, then="none")
+    assert wired == []
+    msg = str(exc.value)
+    assert msg.startswith(f"step 1: {reason}")
+    assert msg.endswith("; nothing was done")
+
+
+def test_a_hypr_step_that_takes_no_target_passes_the_check_without_one():
+    srv._check_steps([{"op": "hypr", "action": "toggle_special", "workspace": "term"},
+                      {"op": "hypr", "action": "workspace", "workspace": "3", "target": ""}])
+
+
 def test_a_config_reload_wait_without_a_match_still_passes_the_check():
     srv._check_steps([{"op": "wait_for", "event": "config_reload"},
                       {"op": "wait_for", "event": "config_reload", "match": ""}])

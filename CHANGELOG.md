@@ -52,7 +52,9 @@ All notable changes to this project are documented here. The format follows
 - `hypr` `toggle_special` given a `target` dropped it without a word and
   toggled the focused monitor's scratchpad. It now refuses a target and
   says to name the scratchpad with `workspace`. The `workspace` action
-  refuses a target the same way, and points to `focus_window`.
+  refuses a target the same way, and points to `focus_window`. In a
+  `sequence`, such a step is refused with the other step checks, before
+  step 0 runs.
 - `hypr` `place_window`, `center_window` and `resize_window` replied with
   the position or size they asked for, never what Hyprland applied, and
   Hyprland answers ok whatever it then does. They now read the window

@@ -1952,6 +1952,17 @@ _HYPR_NO_TARGET = {
                       "target out",
 }
 
+
+def _hypr_target_problem(action: str, target: Any, workspace: str) -> str | None:
+    """Why hypr refuses this target whatever the desktop looks like, or None:
+    a target on an action that acts on no window. Dropped without a word, it
+    left the agent believing it had acted on that window when Hyprland acted
+    on none. `workspace` is the stripped argument."""
+    if target and action in _HYPR_NO_WINDOW:
+        return _HYPR_NO_TARGET[action].format(workspace=workspace or "<name>")
+    return None
+
+
 # Hyprland pins, moves, resizes and centers only a floating window that is
 # not fullscreen (pinWindow, move, resize and center in its ConfigActions).
 # Checking that here, before the dispatch, keeps a dry run refusing what the
@@ -2179,10 +2190,9 @@ def hypr(
     _check_geometry_args(action, {"x": x, "y": y, "width": width, "height": height})
     if workspace:
         _workspace(workspace)
-    if target and action in _HYPR_NO_WINDOW:
-        # dropped without a word, a target left the agent believing it had
-        # acted on that window when Hyprland acted on none
-        raise ValueError(_HYPR_NO_TARGET[action].format(workspace=workspace or "<name>"))
+    refusal = _hypr_target_problem(action, target, workspace)
+    if refusal is not None:
+        raise ValueError(refusal)
     if action in _HYPR_NEEDS_TARGET or (target and action in _HYPR_ACTIVE_DEFAULT):
         _addr(target)  # the shape; that the window exists is checked below
     if bg.mode() == bg.GUARANTEE:
@@ -3089,6 +3099,10 @@ def _step_problem(step: dict[str, Any]) -> str | None:
             _wait_names(step["event"], str(step.get("match", "")))
         except ValueError as exc:
             return str(exc)
+    if op == "hypr":
+        # hypr's refusal of a target on an action that acts on no window
+        return _hypr_target_problem(step["action"], step.get("target"),
+                                    str(step.get("workspace") or "").strip())
     return None
 
 
