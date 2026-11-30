@@ -49,7 +49,7 @@ def test_the_switch_is_read_from_the_session_bus(tools, value):
     calls, answer = tools
     answer["proc"] = _proc(f'{{"type":"b","data":{str(value).lower()}}}')
     assert REAL_SESSION_SWITCH() is value
-    assert calls == [["busctl", "--json=short", "--user", "get-property", *SWITCH]]
+    assert calls == [["busctl", "--json=short", "--user", "get-property", "--", *SWITCH]]
 
 
 def test_an_unreadable_switch_reads_as_unknown(tools, monkeypatch):

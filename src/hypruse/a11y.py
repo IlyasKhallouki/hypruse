@@ -130,7 +130,9 @@ def _busctl(address: str, verb: str, *args: str) -> Any:
     # the GetAddress broker lives on the session bus (--user); the a11y tree
     # itself lives on the private bus reached with --address
     where = ["--address", address] if address else ["--user"]
-    argv = ["busctl", "--json=short", *where, verb, *args]
+    # `--` ends the options: busctl reads any later word that starts with a
+    # dash (a value of -5, text such as "-rf") as an option and exits 1
+    argv = ["busctl", "--json=short", *where, verb, "--", *args]
     try:
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=10)
     except subprocess.TimeoutExpired as exc:

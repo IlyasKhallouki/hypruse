@@ -68,6 +68,11 @@ All notable changes to this project are documented here. The format follows
   and moves no focus. On a hyprlang config, where Hyprland can only
   toggle the focused window, the focus and the toggle go in one request,
   and automatic mode refuses a window you are not in, saying why.
+- When hypruse could not reach the accessibility bus over its own socket
+  and fell back to `busctl`, a negative `click_ui` value (`value=-5`) or
+  text that starts with `-` reached `busctl` as an option it did not
+  know. Nothing was set, and the reply said the app had refused the
+  value. Such values now reach the app.
 
 ## [0.16.0] - 2026-11-30
 

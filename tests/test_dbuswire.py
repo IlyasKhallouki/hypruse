@@ -386,7 +386,30 @@ def test_a_busctl_property_write_prints_nothing_and_is_not_an_error(monkeypatch)
     a11y.Bus("unix:path=/x").set_prop("app", "/s", "org.a11y.atspi.Value", "CurrentValue",
                                       "d", 40.0)
     assert argv == [["busctl", "--json=short", "--address", "unix:path=/x", "set-property",
-                     "app", "/s", "org.a11y.atspi.Value", "CurrentValue", "d", "40.0"]]
+                     "--", "app", "/s", "org.a11y.atspi.Value", "CurrentValue", "d", "40.0"]]
+
+
+@pytest.mark.parametrize("write, verb, values", [
+    (lambda bus: bus.set_prop("app", "/s", "org.a11y.atspi.Value", "CurrentValue", "d", -5.0),
+     "set-property", ["d", "-5.0"]),
+    (lambda bus: bus.call("app", "/s", "org.a11y.atspi.EditableText", "InsertText",
+                          "sii", "-rf", "0", "3"),
+     "call", ["sii", "-rf", "0", "3"]),
+])
+def test_a_busctl_value_that_starts_with_a_dash_reaches_the_app(monkeypatch, write, verb,
+                                                                 values):
+    # busctl reads -5 as an option it does not know ("unrecognized option
+    # '-5'") and exits 1, which read as the app refusing a value it never got
+    monkeypatch.setattr(a11y.shutil, "which", lambda n: "/usr/bin/busctl")
+    argv = []
+    monkeypatch.setattr(a11y.subprocess, "run", lambda a, **k: argv.append(a) or
+                        subprocess.CompletedProcess(a, 0, '{"type":"","data":[]}', ""))
+    write(a11y.Bus("unix:path=/x"))  # conftest: the socket is unreachable, so busctl
+    [args] = argv
+    assert "--" in args
+    options, positional = args[:args.index("--")], args[args.index("--") + 1:]
+    assert options == ["busctl", "--json=short", "--address", "unix:path=/x", verb]
+    assert positional[-len(values):] == values
 
 
 def test_a_refusal_reads_as_absence_and_a_lost_answer_does_not(monkeypatch):
