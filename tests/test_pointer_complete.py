@@ -8,6 +8,7 @@ real Wayland connection fail.
 """
 
 import asyncio
+import json
 import struct
 
 import pytest
@@ -1157,3 +1158,26 @@ def test_the_cli_passes_triple_and_mods():
 def test_down_and_up_as_verbs_point_at_sequence(argv, capsys):
     assert verbs.main(argv) == verbs.EXIT_USAGE
     assert "hypruse sequence" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("steps", [
+    [{"op": "pointer", "action": "down", "x": 10, "y": 10},
+     {"op": "pointer", "action": "move", "x": 50, "y": 50}],
+    [{"op": "pointer", "action": "down", "x": 10, "y": 10, "button": "right"}],
+    [{"op": "pointer", "action": "down"}, {"op": "pointer", "action": "up"},
+     {"op": "pointer", "action": "down"}],
+])
+def test_a_cli_sequence_that_would_end_holding_a_button_is_refused(steps):
+    # the process ends with the verb, and its exit cleanup then releases the
+    # button wherever the cursor is, after a reply that said every step ran;
+    # refused while the arguments are read, so nothing runs
+    button = steps[-1].get("button") or steps[0].get("button") or "left"
+    with pytest.raises(verbs.Usage, match=rf'end with the {button} button held.*"action": "up"'):
+        _kwargs("sequence", json.dumps(steps))
+
+
+def test_a_cli_sequence_that_releases_its_hold_runs():
+    steps = [{"op": "pointer", "action": "down", "x": 10, "y": 10},
+             {"op": "pointer", "action": "move", "x": 50, "y": 50},
+             {"op": "pointer", "action": "up"}]
+    assert _kwargs("sequence", json.dumps(steps)) == {"steps": steps}

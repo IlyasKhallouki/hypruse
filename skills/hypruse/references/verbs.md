@@ -348,7 +348,8 @@ workspace the launch names; it is found by the program the command names,
 so one reached through an opener such as `xdg-open` or a launcher script is
 not), and `hypr` workspace, focus_window, fullscreen, maximize and
 toggle_special. A sequence stopped before its `up` releases the hold it
-made. Under HYPRUSE_STRICT an `up` with no point does not record the seat
+made, and one whose steps end with a button still held is refused (exit 2)
+before any step runs: the process would release it as it exits. Under HYPRUSE_STRICT an `up` with no point does not record the seat
 for the seat guard, so when the drop moves the focus, or the human moved
 the mouse meanwhile, the next action is refused until the desktop is read
 again.

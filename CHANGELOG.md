@@ -188,6 +188,11 @@ All notable changes to this project are documented here. The format follows
   before said more follow. A page now says how many it left out for lying
   outside the window (scrolled out of view, or never laid out), and an
   empty page says more may still have controls when more follow.
+- A `hypruse sequence` whose steps ended with a `pointer down` still held
+  said all its steps ran, and the button was then released without a word
+  as the process exited, wherever the cursor was. Such a sequence is now
+  refused before any step runs (exit 2), saying to end it with an `up`
+  step.
 - Docs: the README said a window `launch` opens is left as Hyprland made
   it with `background=false`, and the 0.16.0 entry below said every window
   `launch` opens on an agent workspace gets `focus_on_activate` off. Both

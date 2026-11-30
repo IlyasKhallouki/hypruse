@@ -318,6 +318,21 @@ def _steps(arg: str) -> list[dict[str, Any]]:
     return steps
 
 
+def _held_at_end(steps: list[dict[str, Any]]) -> str | None:
+    """The button a sequence's pointer down steps leave held once every
+    step has run, or None. A run cut short releases its own hold (the
+    sequence tool's _end_cut_hold)."""
+    held = None
+    for step in steps:
+        if step.get("op") != "pointer":
+            continue
+        if step.get("action") == "down":
+            held = str(step.get("button") or "left")
+        elif step.get("action") == "up":
+            held = None
+    return held
+
+
 def normalize(verb: str, ns: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any]]:
     """The tool's keyword arguments, built only from what the caller passed
     (so the journal records the call as asked), plus the shell-side options
@@ -374,6 +389,16 @@ def normalize(verb: str, ns: argparse.Namespace) -> tuple[dict[str, Any], dict[s
             d["wait_s"] = d.pop("wait")
     elif verb == "sequence":
         d["steps"] = _steps(d["steps"])
+        held = _held_at_end(d["steps"])
+        if held:
+            # the hold would end with the process, released by its exit
+            # cleanup wherever the cursor is then, after a reply that said
+            # every step ran
+            raise Usage(
+                f"the steps end with the {held} button held by a down step, and a shell verb "
+                "releases it when its process exits, wherever the cursor is then: end the "
+                'steps with {"op": "pointer", "action": "up"}'
+            )
         if d.pop("no_stop", False):
             d["stop_on_change"] = False
     elif verb == "clipboard" and "text" in d:
