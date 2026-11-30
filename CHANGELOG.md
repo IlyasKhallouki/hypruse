@@ -95,16 +95,21 @@ All notable changes to this project are documented here. The format follows
   bare name no workspace has yet), and an app that already has a window
   open, on any workspace, since the running app opens the new window on
   your screen whatever workspace the launch names. An app that runs with
-  no window open (in a tray, say) is not seen. These calls join the ones
-  0.16.0 already refused during a hold: a click, drag or second `down`,
-  `click_ui` and `keyboard` with `window=` in the foreground, and `hypr`
-  `workspace`, `focus_window`, `fullscreen` and `maximize`.
+  no window open (in a tray, say) is not seen. The running app is found
+  by the program the command names, so a command that reaches it through
+  an opener such as `xdg-open` or through a launcher script does not find
+  it. These calls join the ones 0.16.0 already refused during a hold: a
+  click, drag or second `down`, `click_ui` and `keyboard` with `window=`
+  in the foreground, and `hypr` `workspace`, `focus_window`, `fullscreen`
+  and `maximize`.
 - Under `HYPRUSE_STRICT`, moving your mouse during a `pointer down` hold
   made the seat guard refuse the `up`, so the button stayed down until
   the agent read the desktop again. An `up` with no point is no longer
   checked by that guard. It does not record where you left the cursor
   and focus as the agent's either, so the agent's next action is still
-  refused until it reads the desktop again.
+  refused until it reads the desktop again. Since that `up` no longer
+  records the seat at all, the same goes for a drop that moves the focus
+  itself: the agent's next action asks for a fresh read of the desktop.
 - When the press of a `pointer down` failed, hypruse still recorded the
   button as held and refused every later click and drag until an `up`.
   The hold is now recorded only once the press went out.

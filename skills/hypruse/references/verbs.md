@@ -341,9 +341,14 @@ screen (a shown scratchpad or named workspace included), on a workspace
 hypruse cannot settle before the launch (`+1`, `m+1`, `e+1`, `previous`,
 `empty`, or a bare name no workspace has yet), or of an app that already
 has a window open (the running app opens the new one on screen, whatever
-workspace the launch names), and `hypr` workspace, focus_window,
-fullscreen, maximize and toggle_special. A sequence stopped before its
-`up` releases the hold it made.
+workspace the launch names; it is found by the program the command names,
+so one reached through an opener such as `xdg-open` or a launcher script is
+not), and `hypr` workspace, focus_window, fullscreen, maximize and
+toggle_special. A sequence stopped before its `up` releases the hold it
+made. Under HYPRUSE_STRICT an `up` with no point does not record the seat
+for the seat guard, so when the drop moves the focus, or the human moved
+the mouse meanwhile, the next action is refused until the desktop is read
+again.
 
 Plus `--background` / `--foreground`, `--then`, `--dry-run`, `--json`. Coordinates are global logical pixels.
 `click` and `scroll` without a point act at the current cursor. `DY > 0`
