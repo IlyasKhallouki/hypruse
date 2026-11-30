@@ -1950,11 +1950,6 @@ _HYPR_FLOATING_ONLY = frozenset({"toggle_pin", "place_window", "resize_window", 
 # the numbers each geometry action takes, and only it
 _HYPR_GEOMETRY = {"place_window": ("x", "y"), "resize_window": ("width", "height")}
 
-# Hyprland answers "ok" to any size of at least 1x1 and then holds a window
-# to at least this many logical pixels a side (MIN_WINDOW_SIZE, the same in
-# 0.55 to 0.57), so a smaller size is refused before it is sent
-_MIN_WINDOW_SIZE = 20
-
 # what a place, center or resize asked Hyprland for, and the reply when the
 # read-back shows it was done
 _GEOMETRY_ASKED = {
@@ -2044,11 +2039,10 @@ def _floating_rect(
         x, y = mx + (mw - w) // 2, my + (mh - h) // 2
     elif action == "resize_window":
         w, h, x, y = int(width or 0), int(height or 0), ax, ay
-        lo = _MIN_WINDOW_SIZE
-        if not (lo <= w <= mw and lo <= h <= mh):
+        if not (1 <= w <= mw and 1 <= h <= mh):
             raise ValueError(
                 f"{w}x{h} does not fit {mon.get('name')} ({mw}x{mh}); give a size between "
-                f"{lo}x{lo}, the smallest Hyprland keeps a window, and the monitor's"
+                "1x1 and the monitor's"
             )
     else:  # place_window keeps the size; _check_geometry_args saw both numbers
         x, y = int(x or 0), int(y or 0)
@@ -2129,9 +2123,9 @@ def hypr(
     use 'maximize' for that) | 'maximize' (target?) | 'toggle_floating'
     (target?) | 'toggle_pin' (target?) | 'place_window' (target + x, y: its
     new top-left, global logical px) | 'resize_window' (target + width,
-    height, at least 20x20) | 'center_window' (target) | 'toggle_special'
-    (workspace: the scratchpad's name, default 'special'; shows or hides it
-    on the focused monitor). Pin, place, resize and center need a floating
+    height) | 'center_window' (target) | 'toggle_special' (workspace: the
+    scratchpad's name, default 'special'; shows or hides it on the focused
+    monitor). Pin, place, resize and center need a floating
     window; place, resize and center reply with where Hyprland put it. On a
     hyprlang config, fullscreen and maximize focus their target first, so
     automatic background mode refuses one the human is not in. `then`

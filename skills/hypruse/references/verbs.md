@@ -576,10 +576,9 @@ special:term is hidden
 floating window that is not fullscreen or maximized; any other is refused
 with exit 1 and the action that fixes it (`toggle_floating`, `fullscreen`
 or `maximize`). A window keeps its middle on its own monitor, and a size
-larger than that monitor, or under 20x20 (the smallest Hyprland keeps a
-window), is refused. To move a window to another monitor, `move_window` it
-to the workspace that monitor shows (`desktop` lists each monitor's
-`active_workspace`).
+larger than that monitor is refused. To move a window to another monitor,
+`move_window` it to the workspace that monitor shows (`desktop` lists each
+monitor's `active_workspace`).
 
 `place_window`, `center_window` and `resize_window` read the window back
 after Hyprland answers and report where it is now. A resize keeps the

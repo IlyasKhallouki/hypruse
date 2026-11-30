@@ -57,8 +57,7 @@ All notable changes to this project are documented here. The format follows
   that is not what was asked, because an app or a window rule holds the
   window to a minimum or maximum size or Hyprland kept it on screen, the
   reply says so. A resize keeps the window's middle, so the reply shows
-  its new top-left too. A size under 20x20, which Hyprland would not
-  keep, is refused before anything is sent.
+  its new top-left too.
 - `hypr` `fullscreen` and `maximize` with a `target` focused the window,
   then sent the toggle as a second request. In automatic background mode,
   maximizing a window on the agent's workspace pulled you there without a

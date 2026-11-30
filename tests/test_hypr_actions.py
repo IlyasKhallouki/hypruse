@@ -242,21 +242,25 @@ def test_a_size_beyond_the_monitor_is_refused(desk):
 
 
 @pytest.mark.parametrize("dry", [False, True])
-@pytest.mark.parametrize(("width", "height"), [(19, 600), (800, 1), (1, 1)])
-def test_a_size_under_hyprlands_20px_minimum_is_refused(desk, monkeypatch, width, height, dry):
-    # Hyprland answers ok to 1x1 and then holds the window to at least
-    # 20x20 (MIN_WINDOW_SIZE), so the reply would have claimed a size it
-    # never had
+@pytest.mark.parametrize(("width", "height"), [(0, 600), (800, 0)])
+def test_a_size_under_1x1_is_refused(desk, monkeypatch, width, height, dry):
+    # Hyprland's resize answers "Invalid size" under 1x1
     if dry:
         monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
-    with pytest.raises(ValueError, match="20x20"):
+    with pytest.raises(ValueError, match="between 1x1 and the monitor's"):
         srv.hypr("resize_window", target="0xabc", width=width, height=height)
     assert desk["dispatch"] == []
 
 
-def test_hyprlands_minimum_size_itself_is_accepted(desk):
-    srv.hypr("resize_window", target="0xabc", width=20, height=20)
-    assert desk["dispatch"] == [("resizewindowpixel", "exact 20 20,address:0xabc")]
+@pytest.mark.parametrize(("width", "height"), [(19, 600), (800, 1), (1, 1)])
+def test_a_size_under_20x20_is_sent_and_read_back(desk, width, height):
+    # a floating window's floor is the app's own minimum, at least 1x1
+    # (geometryHintsFrom in 0.57.1, for Wayland and XWayland alike);
+    # Hyprland's MIN_WINDOW_SIZE of 20 is not on this path
+    out = srv.hypr("resize_window", target="0xabc", width=width, height=height)
+    assert desk["dispatch"] == [("resizewindowpixel", f"exact {width} {height},address:0xabc")]
+    assert out.startswith(f"resized 0xabc to {width}x{height}; Hyprland reports it at (")
+    assert out.endswith(f"), {width}x{height}")
 
 
 def test_a_size_held_to_the_apps_minimum_is_reported_not_claimed(desk):
