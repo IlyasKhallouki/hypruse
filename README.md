@@ -27,7 +27,7 @@ Meanwhile Hyprland already exposes everything an agent needs, better than any ac
 
 - **Semantic first.** `desktop` returns the real window/workspace tree (addresses, classes, titles, geometry) in one call. The agent switches workspaces and focuses windows the way you do (instantly, over IPC), not by squinting at pixels.
 - **Vision when it matters.** Screenshots of a monitor, one window (with grim 1.5+ on Hyprland 0.54+, captured as itself even on a hidden workspace or under another window, though a hidden app may show how it last looked), or a zoomed region, with the geometry/scale metadata to map any pixel back to a clickable coordinate: a coarse-to-fine loop [grounded in the GUI-agents research](#research).
-- **Native input.** Clicks and scrolls are spoken directly over the Wayland wire (`zwlr_virtual_pointer_v1`); typing goes through `wtype`'s virtual keyboard with a proper XKB keymap, unicode-safe on any layout. XWayland apps are the exception: they ignore that keymap, so hypruse sends them keys through Hyprland's `sendshortcut` on your first keyboard layout, which can type only the characters that layout has keys for.
+- **Native input.** Clicks and scrolls are spoken directly over the Wayland wire (`zwlr_virtual_pointer_v1`); keys go through Hyprland's `sendshortcut` on your first keyboard layout, which hands them to the app without running any of your binds. A character that layout has no key for goes to a Wayland app through `wtype`'s virtual keyboard with its own XKB keymap, unicode-safe on any layout; XWayland apps ignore that keymap, so they take only the characters your first layout has keys for.
 - **Works beside you.** The agent can work in apps on its own workspaces while you keep working on yours. It presses controls through the accessibility tree and types through it or with Hyprland's `sendshortcut`, so your cursor, keyboard focus and workspace stay where you left them. Stock Hyprland, no compositor plugin: see [Background mode](#background-mode).
 
 ## Install
@@ -243,7 +243,9 @@ A press on a check box or slider that the app ignored reads `no change seen`. A 
 - A character your keyboard layout has no key for (an emoji or CJK on most layouts) can only go in through the accessibility interface. A hidden GTK window does not report which of several text fields has its focus, so in a multi-field form such text is refused before any key is sent, and so is typing into a form with a password field among several, unless `allow_auth=true`.
 - For each key, `sendshortcut` moves keyboard focus to the target and back inside one compositor step, so your own typing cannot mix in. Your app does see its focus leave and come back, which most apps ignore; a few close an open menu.
 - In the background, `sendshortcut` is refused for XWayland windows, because Hyprland delivers the key to the focused window instead when both are XWayland.
-- On your screen, an XWayland window gets its keys through `sendshortcut` too, because XWayland apps ignore the keymap `wtype` uploads and read keys on your layout. The same layout limits apply there: a character your first keyboard layout has no key for (an emoji, CJK, or a letter that needs a dead key), and any key but a lone modifier while you are on another layout, are refused before the window is focused. While a lock screen or a launcher that hypruse recognises holds the keyboard, the keys still go to it through `wtype`; a launcher hypruse does not recognise, open over a focused XWayland window, does not get them.
+- On your screen, keys go through `sendshortcut` too, so that none of them runs a Hyprland bind. An XWayland window gets nothing else, because XWayland apps ignore the keymap `wtype` uploads and read keys on your layout: a character your first keyboard layout has no key for (an emoji, CJK, or a letter that needs a dead key), and any key but a lone modifier while you are on another layout, are refused before the window is focused. A Wayland window gets those through `wtype`, and so does a lock screen or a launcher that hypruse recognises while it holds the keyboard; a launcher hypruse does not recognise, open over a focused XWayland window, does not get them.
+- `wtype` puts the different characters of a text on keycodes 9, 10 and up, and a combo's key on 9, and Hyprland matches its binds on those keycodes read on your layout, where 9 is Escape and 76 is F10. So keys that go through `wtype` are refused, before anything is typed, when a bind in the submap you are in waits on one of those keycodes with no other modifiers held (or with the combo's), and while a `pointer down` holds a button, since Escape ends a drag.
+- Hyprland's key path leaves the app reading Num Lock and Caps Lock as off. After keys on your screen, hypruse hands the app your real lock state and layout back through a virtual keyboard with your seat's keymap. Locks other than Num Lock and Caps Lock (Scroll Lock as a modifier, a level 5 lock) are not reported by Hyprland and come back off.
 - With several keyboard layouts, `sendshortcut` works only while you are on the first one. Hyprland finds each key on the layout in use but the app reads it on the first, so on another layout different characters would arrive, and hypruse refuses instead. Text through the accessibility interface does not depend on the layout.
 - Web pages in the background need the browser bridge, which comes in a later release.
 - While the session is locked, background actions are refused like all other input.
@@ -259,13 +261,13 @@ agent (Claude Code, or any MCP client)
 hypruse
    ├── hyprctl -j ········▶ desktop state: monitors, workspaces, windows, layers
    ├── hyprctl dispatch ··▶ focus / move / close / launch / movecursor,
-   │                        and sendshortcut for keys to a hidden window
-   │                        or to a focused XWayland one
+   │                        and sendshortcut for keys, to a hidden
+   │                        window or to the keyboard focus
    ├── grim ··············▶ screenshots: monitor, window, region
    ├── D-Bus (AT-SPI) ····▶ accessibility tree: named controls, current
    │                        values, exact coords (ui / marks / click_ui),
    │                        and presses and text in the background
-   ├── wtype ·············▶ keyboard (zwp_virtual_keyboard_v1, real XKB keymap)
+   ├── wtype ·············▶ characters the layout lacks (own XKB keymap)
    └── raw Wayland wire ··▶ click & scroll (zwlr_virtual_pointer_v1)
 ```
 

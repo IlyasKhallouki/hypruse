@@ -141,14 +141,19 @@ running inside the compositor.
 - **Buttons/axis** via a virtual pointer created over the raw wire
   (`wire.py` is ~250 lines: registry scan, bind, button/axis/frame, sync
   barrier, wl_display.error surfacing). No daemon, no uinput, no root.
-- **Keyboard** via `wtype`: it uploads its own XKB keymap through
-  `zwp_virtual_keyboard_v1`, which is why unicode and non-US layouts work.
-  We shell out instead of reimplementing keymap upload; that wheel is
-  round already. XWayland apps ignore that keymap and read keycodes on the
-  seat's real layout, so a focused XWayland window instead gets keys mapped
-  with `keymap.py` and sent with `sendshortcut`, with the background path's
-  layout limits. A lock screen or launcher holding the keyboard still gets
-  wtype's keys.
+- **Keyboard** via Hyprland's `sendshortcut`: keys mapped on the first
+  layout with `keymap.py` and sent, with no window named, to the keyboard
+  focus. Hyprland's Actions::pass hands them to the surface past the bind
+  manager. What the layout lacks goes through `wtype`, which uploads its
+  own XKB keymap through `zwp_virtual_keyboard_v1`, which is why unicode
+  works; but its keycodes (9 and up) reach Hyprland's bind matcher read on
+  the global keymap, so `input.check_wtype_binds` refuses wtype keys a bind
+  waits on. XWayland apps ignore wtype's keymap, so a focused XWayland
+  window gets only sendshortcut, with the background path's layout limits.
+  A lock screen or launcher holding the keyboard still gets wtype's keys.
+  Actions::pass ends each key with modifiers 0, 0, 0, 0, so after keys on
+  the human's screen `input.restore_locks` sends the real Num Lock, Caps
+  Lock and layout through a virtual keyboard carrying the seat's keymap.
 
 A click's press and release always happen inside one tool call. A drag
 holds a button across ~200 ms of cursor moves, so the SIGTERM path (what

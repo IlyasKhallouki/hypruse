@@ -268,7 +268,8 @@ Exit codes: 0, 1.
 Notes: this is how the owner drives the desktop; run one with `use_bind`.
 An action of `lua` is a bind in a Lua Hyprland config that nothing can
 run from outside: read its description and do the same thing with `hypr` or
-`launch`. `keyboard key super+...` never triggers these binds.
+`launch`. `keyboard key super+...` never triggers these binds: its keys go
+past Hyprland's bind matcher, or are refused when they would reach a bind.
 
 ## wait_for
 
@@ -403,7 +404,10 @@ gets only the characters the first keyboard layout has keys for (see below);
 `ctrl+shift+t`, `esc`, `F5`, `enter`, `tab`, `backspace`, `pgup`, `pgdn`,
 `up`/`down`/`left`/`right`, or any XKB keysym. `--window` says where the
 keys go. The window the human is in is focused first (50 ms settle) and
-typed into. Any other window gets them in the background: text goes into
+typed into, with sendshortcut on the first keyboard layout, which hands the
+keys to the app past Hyprland's binds; text or a key that layout lacks goes
+to a Wayland window through wtype instead. Any other window gets them in
+the background: text goes into
 its text field through the accessibility interface when the window has a
 focused field or only one, otherwise key by key through sendshortcut on the
 keyboard layout, and a combo always goes through sendshortcut.
@@ -411,8 +415,9 @@ keyboard layout, and a combo always goes through sendshortcut.
 Output, on the human's window:
 
 ```
-typed 5 characters into 0x55a447938f40
-pressed ctrl+l into 0x55a447938f40
+typed 5 characters into 0x55a447938f40 with sendshortcut
+pressed ctrl+l into 0x55a447938f40 with sendshortcut
+typed 3 characters into 0x55a447938f40
 typed 5 characters into 0x55a4479a1c20 with sendshortcut (an XWayland window)
 ```
 
@@ -447,7 +452,15 @@ window gets its keys through sendshortcut too, so the layout limits are
 refused there as well (exit 3, before the window is focused), and no key is
 sent if the window lacks keyboard focus once focused (exit 3). For an
 XWayland window such a layout refusal does not suggest `--foreground`,
-which would refuse the same keys. Typed text never appears in a
+which would refuse the same keys. What goes through wtype (text or a key
+the layout lacks, keys on another layout, keys while a launcher or lock
+screen holds the keyboard) is refused before anything is sent (exit 1) when
+a Hyprland bind in the submap the human is in waits on one of wtype's
+keycodes (the N different characters of a text take keycodes 9 to 8+N, a
+combo's key keycode 9, which Hyprland reads as Escape), and while a `pointer
+down` holds a button. After keys on the human's screen hypruse hands the
+app its Num Lock, Caps Lock and layout back, which Hyprland's key path
+leaves cleared. Typed text never appears in a
 result: the field is described as holding the typed text, or not, and `ui`
 shows its value. Newlines, tabs and backspaces are always sent as keys.
 Keys reach the control the app itself has focused, which in the background

@@ -69,8 +69,8 @@ tree (terminals, canvas UIs, Chrome or Electron without a flag), use
 
 Acting tools take then='desktop'|'ui'|'screenshot' to return the result
 in the same call. `use_bind` runs a keybind from `binds`, except one
-marked `lua` (every bind on Hyprland 0.57+); synthetic keys never
-trigger compositor binds, so `keyboard` is for app shortcuts.
+marked `lua` (every bind on Hyprland 0.57+); `keyboard` never runs a
+compositor bind, so it is for app shortcuts.
 Block on `wait_for` instead of sleeping. `sequence` runs several steps
 in one call and stops if the desktop changes structurally; it misses a
 bare focus change, so give keyboard steps window=.
@@ -1093,11 +1093,13 @@ def keyboard(
     has no key for is refused on that path). Keys sent that way, and key
     combos, go to the control the app itself has focused, which is not the
     field text went into through accessibility: focus a field first with
-    click_ui. On the human's screen an XWayland window gets its keys
-    through sendshortcut too, with the same layout limits. Without
-    `window`, keys go to the focused window. `background` true or false
-    forces one way. This drives shortcuts the focused application handles
-    (ctrl+t, ctrl+l). It does NOT trigger Hyprland's own keybinds
+    click_ui. On the human's screen keys go through sendshortcut too, past
+    Hyprland's binds; an XWayland window gets nothing else, with the same
+    layout limits, and a Wayland window gets what the layout lacks through
+    wtype, refused when a Hyprland bind would catch one of its keycodes.
+    Without `window`, keys go to the focused window. `background` true or
+    false forces one way. This drives shortcuts the focused application
+    handles (ctrl+t, ctrl+l). It never runs Hyprland's own keybinds
     (super+...): those go through `use_bind`, and workspace/window actions
     through `hypr`. `then` ('desktop'|'screenshot'|'ui'|'none') appends the
     result to this call. `allow_auth=true` overrides the default refusal to
@@ -2777,8 +2779,8 @@ def binds() -> list[dict[str, Any]]:
     read its description and do the same thing with `hypr` or `launch`.
     Hyprland 0.57 and later is Lua-only, so there every bind reads `lua` and
     `use_bind` cannot run it. NOTE: the `keyboard` tool canNOT trigger these
-    compositor binds (synthetic keys reach apps, not Hyprland's bind
-    matcher), so do not try to press them."""
+    compositor binds (its keys go past Hyprland's bind matcher, or are
+    refused when they would reach a bind), so do not try to press them."""
     return hyprctl.binds()
 
 
@@ -2814,9 +2816,9 @@ def clipboard(action: ClipboardAction, text: str = "") -> str:
 def use_bind(combo: str, then: Then = "none") -> list[Any] | str:
     """Run one of the user's own Hyprland keybinds by its combo (from the
     `binds` tool), e.g. 'SUPER+F'. This executes the bound action directly
-    (the only reliable way: synthetic keypresses do not trigger compositor
-    binds). Use it to drive the owner's configured workflows: launchers,
-    layout shortcuts, scratchpads. `then` ('desktop'|'screenshot'|'ui'|'none')
+    (the only way: `keyboard` never runs a compositor bind). Use it to
+    drive the owner's configured workflows: launchers, layout shortcuts,
+    scratchpads. `then` ('desktop'|'screenshot'|'ui'|'none')
     appends the result to this call (handy after a launcher bind). Refused
     while HYPRUSE_CONFINE is set or the background guarantee is on
     (HYPRUSE_BACKGROUND=1): a bind runs an arbitrary compositor action
