@@ -337,8 +337,11 @@ hypruse sequence '[{"op":"pointer","action":"down","x":400,"y":300},
 Until the `up`, a step that would press a button or change what is under
 the cursor is refused: a click, drag or second `down`, `click_ui` or
 `keyboard --window` in the foreground, `use_bind`, a `launch` that opens on
-screen, and `hypr` workspace, focus_window, fullscreen, maximize and
-toggle_special. A sequence stopped before its `up` releases the hold it made.
+screen (a shown scratchpad or named workspace included) or on a workspace
+hypruse cannot settle before the launch (`+1`, `m+1`, `e+1`, `previous`,
+`empty`, or a bare name no workspace has yet), and `hypr` workspace,
+focus_window, fullscreen, maximize and toggle_special. A sequence stopped
+before its `up` releases the hold it made.
 
 Plus `--background` / `--foreground`, `--then`, `--dry-run`, `--json`. Coordinates are global logical pixels.
 `click` and `scroll` without a point act at the current cursor. `DY > 0`

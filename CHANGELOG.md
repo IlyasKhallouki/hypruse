@@ -83,7 +83,11 @@ All notable changes to this project are documented here. The format follows
 - While a `pointer down` held a button, `use_bind`, `hypr`
   `toggle_special` and a `launch` that opens its window on your screen
   still ran, and the change under the cursor could drag what the button
-  held. They are now refused until the `up`, like the calls 0.16.0
+  held. They are now refused until the `up`. For `launch`, that covers a
+  workspace you can see in any spelling (a number, a name, `name:x`, a
+  scratchpad pulled up as `special:x`), and a workspace hypruse cannot
+  settle before the launch (`+1`, `m+1`, `e+1`, `previous`, `empty`, or a
+  bare name no workspace has yet). These calls join the ones 0.16.0
   already refused during a hold: a click, drag or second `down`,
   `click_ui` and `keyboard` with `window=` in the foreground, and `hypr`
   `workspace`, `focus_window`, `fullscreen` and `maximize`.

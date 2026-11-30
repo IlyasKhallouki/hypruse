@@ -2501,11 +2501,18 @@ def launch(
             + ("" if mode == bg.GUARANTEE
                else ", or pass background=false with no workspace to run the command as given")
         )
-    if hinput.held_down() and (not rule or any(
-        bg.matches(workspace, ws) for ws in _shown_workspaces(hyprctl.query("monitors"))
-    )):
-        _refuse_while_held("the app's window would open on the human's screen and take "
-                           "the focus")
+    if hinput.held_down():
+        # a placed launch runs only when its workspace is proven off screen
+        target = _launch_target(workspace) if rule else ""
+        if target is None:
+            _refuse_while_held(
+                f"hypruse cannot tell before the launch which workspace {workspace!r} is, "
+                "so the app's window could open on the human's screen and take the focus"
+            )
+        shown = _shown_workspaces(hyprctl.query("monitors")) if target else []
+        if not target or any(target in _workspace_selectors(ws) for ws in shown):
+            _refuse_while_held("the app's window would open on the human's screen and take "
+                               "the focus")
     spawn = _with_a11y_env(command)
     if journal.dry_run():
         return f"{_DRY} run {rule + spawn} and wait up to {wait_s:.0f}s for its window"
@@ -2595,6 +2602,47 @@ def _shown_workspaces(monitors: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if hyprctl.workspace_ref(ws) is not None:
                 out.append(ws)
     return out
+
+
+def _workspace_selectors(ws: dict[str, Any]) -> set[str]:
+    """Every selector hypruse accepts that names this workspace record: its
+    number, its name bare or as name:x (a scratchpad's name is special:x),
+    and `special` for the unnamed scratchpad. 0.56's negative ids for named
+    and special workspaces name nothing."""
+    out: set[str] = set()
+    if isinstance(ws.get("id"), int) and ws["id"] > 0:
+        out.add(str(ws["id"]))
+    name = str(ws.get("name") or "")
+    if name:
+        out |= {name, f"name:{name}"}
+    if name == "special:special":
+        out.add("special")
+    return out
+
+
+def _launch_target(selector: str) -> str | None:
+    """The workspace a placed launch names, in a spelling
+    _workspace_selectors gives, or None when that cannot be settled before
+    the launch. Hyprland reads the rule's workspace only when the window
+    maps: a relative one (+1, -1, r+1, m+1, e+1, also with - or ~),
+    previous and empty name a workspace only then, and any of them can name
+    one shown on another monitor. A selector Hyprland may read as one of
+    those (starting special, empty or prev) and a bare name no workspace
+    has yet are not settled either: where such a window opens is not
+    checked here."""
+    if selector.isascii() and selector.isdigit():
+        number = int(selector)  # 03 is workspace 3; 0 is none
+        return str(number) if 0 < number <= bg._MAX_ID else None
+    if selector == "special":
+        return "special:special"
+    if selector.startswith(("special:", "name:")):
+        return selector if selector.partition(":")[2] else None
+    if selector.startswith(("special", "empty", "prev", "+", "-")) or (
+        len(selector) > 1 and selector[0] in "rme" and selector[1] in "+-~"
+    ):
+        return None
+    names = {str(w.get("name", "")) for w in hyprctl.query("workspaces") or []}
+    return selector if selector in names else None
 
 
 def _confine_allows() -> Callable[[str], bool] | None:

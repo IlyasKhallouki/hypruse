@@ -851,6 +851,65 @@ def test_a_launch_that_opens_off_screen_still_runs_during_a_hold(held, monkeypat
         "DRY RUN, nothing was delivered: would run [workspace ")
 
 
+# Hyprland 0.57 records: workspace 3 with the special:term scratchpad pulled
+# up over it on DP-1, the named workspace web on DP-2, and two named ones
+# off screen. Only a numbered workspace carries an id.
+SHOWN_MONITORS = [
+    {"name": "DP-1", "activeWorkspace": {"address": "3", "id": 3, "type": "normal", "name": "3"},
+     "specialWorkspace": {"address": "special:term", "type": "special",
+                          "name": "special:term"}},
+    {"name": "DP-2", "activeWorkspace": {"address": "web", "type": "normal", "name": "web"},
+     "specialWorkspace": {"address": "", "type": "", "name": ""}},
+]
+WORKSPACES = [
+    *(m[slot] for m in SHOWN_MONITORS for slot in ("activeWorkspace", "specialWorkspace")
+      if m[slot]["name"]),
+    {"address": "notes", "type": "normal", "name": "notes"},
+    {"address": "special:vault", "type": "special", "name": "special:vault"},
+]
+
+
+@pytest.fixture
+def held_over(held, monkeypatch):
+    """A held button over those monitors, in a dry run: a launch answers with
+    its plan or its refusal, never a wait for a window."""
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    monkeypatch.setattr(srv.hyprctl, "query", lambda what: {
+        "monitors": SHOWN_MONITORS, "workspaces": WORKSPACES, "clients": []}[what])
+    return held
+
+
+@pytest.mark.parametrize("workspace", ["special:term", "web", "name:web", "name:3", "03"])
+def test_a_launch_onto_a_shown_workspace_in_any_spelling_is_refused_during_a_hold(
+        held_over, workspace):
+    # only a number or name:x was compared, so a scratchpad pulled up over
+    # the human's workspace, or a named workspace they are looking at, took
+    # the window under the held button
+    with pytest.raises(hinput.InputError, match="held by pointer down"):
+        srv.launch("foot", workspace=workspace)
+    assert held_over == []
+
+
+@pytest.mark.parametrize("workspace", ["+1", "-1", "m+1", "e+1", "r+1", "r~1", "previous",
+                                       "empty", "emptynm", "specials", "nowhere", "0"])
+def test_a_launch_onto_a_workspace_known_only_once_it_opens_is_refused_during_a_hold(
+        held_over, workspace):
+    # Hyprland resolves these when the window maps, and any of them can name
+    # a workspace on screen (a bare name that names no workspace is none)
+    with pytest.raises(hinput.InputError, match="cannot tell before the launch which "
+                                                "workspace"):
+        srv.launch("foot", workspace=workspace)
+    assert held_over == []
+
+
+@pytest.mark.parametrize("workspace", ["2", "name:notes", "notes", "special:vault", "special"])
+def test_a_launch_onto_a_workspace_proven_off_screen_still_runs_during_a_hold(
+        held_over, workspace):
+    assert srv.launch("foot", workspace=workspace) == (
+        f"DRY RUN, nothing was delivered: would run [workspace {workspace} silent] foot and "
+        "wait up to 8s for its window")
+
+
 def test_the_schema_offers_down_up_triple_and_mods():
     app = srv.build_app()
     tools = {t.name: t.model_dump(by_alias=True)["inputSchema"]
