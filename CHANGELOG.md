@@ -53,11 +53,13 @@ All notable changes to this project are documented here. The format follows
 - `hypr` `place_window`, `center_window` and `resize_window` replied with
   the position or size they asked for, never what Hyprland applied, and
   Hyprland answers ok whatever it then does. They now read the window
-  back once after the change and report where it is and how big. When
-  that is not what was asked, because an app or a window rule holds the
-  window to a minimum or maximum size or Hyprland kept it on screen, the
-  reply says so. A resize keeps the window's middle, so the reply shows
-  its new top-left too.
+  back after the change and report where it is and how big. An app holds
+  its window to its own minimum and maximum size only when it answers the
+  new size, so a resize keeps reading for up to 0.3 seconds until the size
+  changes. When the window is not where or how big was asked, because the
+  app held it to its minimum or maximum size or Hyprland kept it on
+  screen, the reply says so. A resize keeps the window's middle, so the
+  reply shows its new top-left too.
 - `hypr` `fullscreen` and `maximize` with a `target` focused the window,
   then sent the toggle as a second request. In automatic background mode,
   maximizing a window on the agent's workspace pulled you there without a

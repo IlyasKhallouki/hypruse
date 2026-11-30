@@ -18,14 +18,31 @@ TILED = dict(FLOAT, address="0xdef", at=[0, 0], floating=False)
 @pytest.fixture
 def desk(monkeypatch):
     """A floating and a tiled window on one 1920x1080 monitor. Every dispatch
-    is recorded; a test edits the clients or monitors to set the scene."""
+    is recorded; a test edits the clients or monitors to set the scene.
+    Time is a fake clock, seen["now"], that only a sleep moves on."""
     seen = {"dispatch": [], "monitors": [dict(MON)], "clients": [dict(FLOAT), dict(TILED)],
-            "active": "0xabc", "min": (0, 0), "frozen": False}
+            "active": "0xabc", "min": (0, 0), "frozen": False, "now": 0.0,
+            "answers_after": 0.05, "answer": None}
     monkeypatch.delenv("HYPRUSE_STRICT", raising=False)
     monkeypatch.setattr(srv.safety, "touch", lambda *a: None)
+    monkeypatch.setattr(srv.time, "monotonic", lambda: seen["now"])
+    monkeypatch.setattr(srv.time, "sleep", lambda s: seen.update(now=seen["now"] + s))
+
+    def app_answers():
+        # the app's side of a resize: it commits seen["answers_after"]
+        # seconds after the dispatch, and only then does Hyprland hold the
+        # window to the app's minimum size, seen["min"], keeping its middle
+        # (CWindow::commitWindow calls clampWindowSize)
+        if seen["answer"] is None or seen["now"] < seen["answer"][0]:
+            return
+        c, seen["answer"] = seen["answer"][1], None
+        (x, y), (w, h) = c["at"], c["size"]
+        nw, nh = max(w, seen["min"][0]), max(h, seen["min"][1])
+        c["at"], c["size"] = [x + (w - nw) // 2, y + (h - nh) // 2], [nw, nh]
 
     def query(cmd):
         if cmd == "clients":
+            app_answers()
             return seen["clients"]
         if cmd == "monitors":
             return seen["monitors"]
@@ -37,8 +54,8 @@ def desk(monkeypatch):
         seen["dispatch"].append(a)
         # Hyprland's side of a geometry dispatch, so a read-back finds the
         # window where 0.57 leaves it: a move puts its top-left on the point,
-        # and a resize keeps its middle (DefaultFloatingAlgorithm::
-        # resizeTarget) and is held to the app's minimum size, seen["min"].
+        # and a resize takes the size asked, keeping its middle
+        # (DefaultFloatingAlgorithm::resizeTarget), until the app answers.
         # seen["frozen"] is Hyprland answering ok and leaving it be.
         if a[0] not in ("movewindowpixel", "resizewindowpixel") or seen["frozen"]:
             return
@@ -48,9 +65,10 @@ def desk(monkeypatch):
         if a[0] == "movewindowpixel":
             c["at"] = [int(u), int(v)]
             return
-        w, h = max(int(u), seen["min"][0]), max(int(v), seen["min"][1])
+        w, h = int(u), int(v)
         (x, y), (ow, oh) = c["at"], c["size"]
         c["at"], c["size"] = [x - (w - ow) // 2, y - (h - oh) // 2], [w, h]
+        seen["answer"] = (seen["now"] + seen["answers_after"], c)
 
     monkeypatch.setattr(srv.hyprctl, "query", query)
     monkeypatch.setattr(srv.hyprctl, "dispatch", dispatch)
@@ -265,10 +283,74 @@ def test_a_size_under_20x20_is_sent_and_read_back(desk, width, height):
 
 def test_a_size_held_to_the_apps_minimum_is_reported_not_claimed(desk):
     desk["min"] = (400, 300)  # the app's own minimum, which Hyprland enforces
+    assert srv.hypr("resize_window", target="0xabc", width=300, height=200) == (
+        "asked Hyprland to resize 0xabc to 300x200, but it reports 0xabc at (300, 250), "
+        "400x300 (an app can hold its window to its own minimum or maximum size)"
+    )
+
+
+def test_a_resize_reads_on_until_the_app_answers(desk, monkeypatch):
+    # Hyprland takes the size asked at once and tells the app on its next
+    # event-loop turn; the app's minimum applies when it next commits. So
+    # the first read after the dispatch shows the size asked, and so does
+    # a second one 30 ms later from an app that answers in 100 ms.
+    desk["min"], desk["answers_after"] = (400, 300), 0.1
+    live, sizes = srv.hyprctl.query, []
+
+    def query(cmd):
+        out = live(cmd)
+        if cmd == "clients" and desk["dispatch"]:
+            sizes.append(tuple(next(c["size"] for c in out if c["address"] == "0xabc")))
+        return out
+
+    monkeypatch.setattr(srv.hyprctl, "query", query)
     out = srv.hypr("resize_window", target="0xabc", width=300, height=200)
-    assert out.startswith("asked Hyprland to resize 0xabc to 300x200, but it reports 0xabc at ")
-    assert out.endswith(", 400x300 (an app or a window rule can hold a window to a minimum "
-                        "or maximum size)")
+    assert sizes[:2] == [(300, 200), (300, 200)]  # one read, or two, would claim 300x200
+    assert sizes[-1] == (400, 300)
+    assert out == (
+        "asked Hyprland to resize 0xabc to 300x200, but it reports 0xabc at (300, 250), "
+        "400x300 (an app can hold its window to its own minimum or maximum size)"
+    )
+    assert desk["now"] < 0.3  # it stopped at the answer, not at the deadline
+
+
+def test_a_resize_the_app_keeps_is_read_for_about_300ms_and_no_longer(desk, monkeypatch):
+    live, reads = srv.hyprctl.query, []
+
+    def query(cmd):
+        if desk["dispatch"]:
+            reads.append((cmd, desk["now"]))
+        return live(cmd)
+
+    monkeypatch.setattr(srv.hyprctl, "query", query)
+    assert srv.hypr("resize_window", target="0xabc", width=900, height=700) == (
+        "resized 0xabc to 900x700; Hyprland reports it at (50, 50), 900x700"
+    )
+    assert {cmd for cmd, _ in reads} == {"clients"}
+    assert 0.29 < reads[-1][1] < 0.34 and len(reads) <= 12
+
+
+@pytest.mark.parametrize(("later", "reply"), [
+    ("fails", "asked Hyprland to resize 0xabc to 900x700; it answered ok, but where the "
+              "window is now could not be read back (compositor went quiet)"),
+    ("gone", "asked Hyprland to resize 0xabc to 900x700, but 0xabc is no longer in the "
+             "window list"),
+], ids=["fails", "gone"])
+def test_a_resize_read_that_goes_wrong_while_waiting_claims_nothing(desk, monkeypatch, later,
+                                                                    reply):
+    live, reads = srv.hyprctl.query, []
+
+    def query(cmd):
+        if cmd == "clients" and desk["dispatch"]:
+            reads.append(cmd)
+            if len(reads) == 3:
+                if later == "fails":
+                    raise srv.hyprctl.HyprctlError("compositor went quiet")
+                return [c for c in live(cmd) if c["address"] != "0xabc"]
+        return live(cmd)
+
+    monkeypatch.setattr(srv.hyprctl, "query", query)
+    assert srv.hypr("resize_window", target="0xabc", width=900, height=700) == reply
 
 
 def test_a_window_hyprland_did_not_move_is_reported_not_claimed(desk):
@@ -285,10 +367,10 @@ def test_a_window_hyprland_did_not_move_is_reported_not_claimed(desk):
 @pytest.mark.parametrize(("action", "kwargs"), [
     ("place_window", {"x": 200, "y": 50}),
     ("center_window", {}),
-    ("resize_window", {"width": 900, "height": 700}),
 ])
 def test_the_read_back_is_one_clients_query_after_the_dispatch(desk, monkeypatch, action,
                                                                 kwargs):
+    # a move keeps the size, so there is no answer from the app to wait for
     live, after = srv.hyprctl.query, []
 
     def query(cmd):

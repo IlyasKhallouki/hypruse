@@ -582,12 +582,15 @@ monitor's `active_workspace`).
 
 `place_window`, `center_window` and `resize_window` read the window back
 after Hyprland answers and report where it is now. A resize keeps the
-window's middle, so its top-left moves. When Hyprland did not apply what
-was asked (an app's or a window rule's minimum or maximum size, or
+window's middle, so its top-left moves. An app holds its window to its own
+minimum and maximum size only when it answers the new size, so a resize
+keeps reading for up to 0.3 seconds until the size changes; an app slower
+than that is reported at the size Hyprland gave it. When the window is not
+where or how big was asked (the app's minimum or maximum size, or
 `misc:float_force_onscreen`), the reply says so instead of claiming it:
 
 ```
-asked Hyprland to resize 0x55a4479a1200 to 300x200, but it reports 0x55a4479a1200 at (360, 290), 400x300 (an app or a window rule can hold a window to a minimum or maximum size)
+asked Hyprland to resize 0x55a4479a1200 to 300x200, but it reports 0x55a4479a1200 at (360, 290), 400x300 (an app can hold its window to its own minimum or maximum size)
 ```
 
 An `ADDR` that names no open window is refused with exit 1, in a dry run too:

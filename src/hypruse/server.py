@@ -1950,6 +1950,12 @@ _HYPR_FLOATING_ONLY = frozenset({"toggle_pin", "place_window", "resize_window", 
 # the numbers each geometry action takes, and only it
 _HYPR_GEOMETRY = {"place_window": ("x", "y"), "resize_window": ("width", "height")}
 
+# how long a resize's read-back waits for the app's answer, and how often it
+# reads: an app at 60 Hz draws its next frame within about 17 ms, a busy one
+# later
+_RESIZE_READ_FOR = 0.3
+_RESIZE_READ_STEP = 0.03
+
 # what a place, center or resize asked Hyprland for, and the reply when the
 # read-back shows it was done
 _GEOMETRY_ASKED = {
@@ -2057,32 +2063,44 @@ def _floating_rect(
 
 
 def _geometry_read_back(action: str, target: str, x: int, y: int, w: int, h: int) -> str:
-    """What Hyprland made of a place, center or resize, from one clients
-    query after the dispatch. Hyprland answers "ok" whatever it then
-    applied: it holds a window to the app's and the window rules' minimum
-    and maximum size, misc:float_force_onscreen can keep it inside its
-    monitor, and 0.57 resizes a floating window about its middle, which
-    moves its top-left. So the reply says where the window is now, and
+    """What Hyprland made of a place, center or resize, read from clients
+    after the dispatch. Hyprland answers "ok" whatever it then applied:
+    misc:float_force_onscreen can keep a window inside its monitor, 0.57
+    resizes a floating window about its middle, which moves its top-left,
+    and the app holds it to its own minimum and maximum size. That last
+    one comes later: Hyprland takes the size asked at once and tells the
+    app on its next event-loop turn, and the clamp applies when the app
+    next commits (CWindow::commitWindow calls clampWindowSize, 0.55 to
+    0.57.1). So a resize reads on, every _RESIZE_READ_STEP, until the size
+    is no longer the one asked or _RESIZE_READ_FOR has passed; a move keeps
+    the size and is read once. The reply says where the window is now, and
     says so when that is not what was asked: the position for a place or
-    center, the size for a resize."""
+    center, the size for a resize. A read that fails, or a window gone,
+    claims nothing."""
     asked = _GEOMETRY_ASKED[action].format(target=target, x=x, y=y, w=w, h=h)
-    try:
-        client = next((c for c in hyprctl.query("clients") if c.get("address") == target), None)
-    except Exception as exc:
-        return (f"asked Hyprland to {asked}; it answered ok, but where the window is now "
-                f"could not be read back ({exc})")
-    if client is None:
-        return f"asked Hyprland to {asked}, but {target} is no longer in the window list"
-    try:
-        (ax, ay), (aw, ah) = ((int(a), int(b)) for a, b in (client["at"], client["size"]))
-    except (KeyError, TypeError, ValueError):
-        return (f"asked Hyprland to {asked}; it answered ok, but its window list does not "
-                f"say where {target} is now")
+    deadline = time.monotonic() + _RESIZE_READ_FOR
+    while True:
+        try:
+            client = next((c for c in hyprctl.query("clients")
+                           if c.get("address") == target), None)
+        except Exception as exc:
+            return (f"asked Hyprland to {asked}; it answered ok, but where the window is now "
+                    f"could not be read back ({exc})")
+        if client is None:
+            return f"asked Hyprland to {asked}, but {target} is no longer in the window list"
+        try:
+            (ax, ay), (aw, ah) = ((int(a), int(b)) for a, b in (client["at"], client["size"]))
+        except (KeyError, TypeError, ValueError):
+            return (f"asked Hyprland to {asked}; it answered ok, but its window list does not "
+                    f"say where {target} is now")
+        if action != "resize_window" or (aw, ah) != (w, h) or time.monotonic() >= deadline:
+            break
+        time.sleep(_RESIZE_READ_STEP)
     now = f"at ({ax}, {ay}), {aw}x{ah}"
     if (aw, ah) == (w, h) if action == "resize_window" else (ax, ay) == (x, y):
         return (_GEOMETRY_DONE[action].format(target=target, x=x, y=y, w=w, h=h)
                 + f"; Hyprland reports it {now}")
-    why = (" (an app or a window rule can hold a window to a minimum or maximum size)"
+    why = (" (an app can hold its window to its own minimum or maximum size)"
            if action == "resize_window" else "")
     return f"asked Hyprland to {asked}, but it reports {target} {now}{why}"
 
