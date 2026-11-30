@@ -92,6 +92,37 @@ def test_a_targetless_pin_checks_the_focused_window(desk):
     assert desk["dispatch"] == []
 
 
+@pytest.mark.parametrize("dry", [False, True])
+@pytest.mark.parametrize("action", ["toggle_pin", "maximize", "fullscreen", "toggle_floating"])
+def test_a_targetless_action_fails_closed_when_the_focused_window_cannot_be_read(
+    desk, monkeypatch, action, dry
+):
+    # with no target these act on the focused window, so its confinement
+    # and floating checks have to run on it: a compositor that cannot be
+    # read is not "nothing is focused", and must not skip them
+    live = srv.hyprctl.query
+
+    def query(cmd):
+        if cmd == "activewindow":
+            raise srv.hyprctl.HyprctlError("compositor went quiet")
+        return live(cmd)
+
+    monkeypatch.setattr(srv.hyprctl, "query", query)
+    if dry:
+        monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    with pytest.raises(srv.hyprctl.HyprctlError, match="went quiet"):
+        srv.hypr(action)
+    assert desk["dispatch"] == []
+
+
+def test_a_targetless_action_out_of_scope_is_refused(desk, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_CONFINE", "class:firefox")  # the focused foot is not
+    for action in ("toggle_pin", "maximize", "fullscreen", "toggle_floating"):
+        with pytest.raises(srv.trust.TrustError, match="confinement"):
+            srv.hypr(action)
+    assert desk["dispatch"] == []
+
+
 @pytest.mark.parametrize(("action", "kwargs", "error"), [
     ("place_window", {"target": "0xabc", "x": 100}, "place_window needs x and y"),
     ("resize_window", {"target": "0xabc", "width": 900}, "resize_window needs width and height"),

@@ -2109,7 +2109,10 @@ def hypr(
         trust.guard_client(client)
     elif not target and action in _HYPR_ACTIVE_DEFAULT:
         trust.guard_seat()
-        client = _active_client()
+        # an IPC error propagates: Hyprland still acts on its focused window,
+        # so a failed read must not pass as "nothing focused" and skip the
+        # guards below
+        client = _guarded_active_client()
         if client is not None:
             trust.guard_client(client)
     if action in _HYPR_FLOATING_ONLY:

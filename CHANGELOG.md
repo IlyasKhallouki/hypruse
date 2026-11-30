@@ -41,6 +41,11 @@ All notable changes to this project are documented here. The format follows
   exits with code 3, as it does in the background. In the background it
   no longer tells you to pass background=false for an XWayland window,
   where that would refuse the same keys.
+- `hypr` `toggle_pin`, `maximize`, `fullscreen` and `toggle_floating`
+  with no target act on the focused window. When hypruse could not read
+  which window that was, it skipped the confinement and floating checks
+  and sent the action anyway. It now stops with the error and sends
+  nothing, in a dry run too.
 
 ## [0.16.0] - 2026-11-30
 
