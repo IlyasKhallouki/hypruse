@@ -169,6 +169,17 @@ def key_combo(combo: str) -> None:
         _wtype(combo_to_wtype_args(mods, key))
 
 
+@contextlib.contextmanager
+def seat_held() -> Iterator[None]:
+    """Hold the seat for input that goes another way than this module's:
+    keys for a focused XWayland window go through Hyprland's sendshortcut,
+    and a parallel tool call's click must not move focus between the check
+    that the window has it and the keys, or land between two batches."""
+    journal.refuse_if_dry("seat_held")
+    with _seat_lock:
+        yield
+
+
 # --- pointer ----------------------------------------------------------------
 
 _vp: VirtualPointer | None = None

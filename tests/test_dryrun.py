@@ -274,6 +274,7 @@ def test_a_clipboard_read_still_reads(dry, monkeypatch):
         lambda: hinput.scroll(dy=1),
         lambda: hinput.type_text("x"),
         lambda: hinput.key_combo("ctrl+t"),
+        lambda: hinput.seat_held().__enter__(),
         lambda: hyprctl.dispatch("killactive"),
         lambda: clip.write("x"),
     ],

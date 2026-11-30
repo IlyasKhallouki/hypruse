@@ -1174,12 +1174,14 @@ def keyboard(
     if chords is not None:
         # sendshortcut finds its window by address, so make sure that is
         # still the focused one: between two XWayland windows Hyprland
-        # delivers to the focused one, which no guard above looked at
-        if _active_address() != keyed["address"]:
-            after = " after focusing it" if window else ""
-            raise trust.TrustError(f"{keyed['address']} does not have keyboard focus{after}, "
-                                   "so no key was sent")
-        _send_chords(chords, keyed["address"])
+        # delivers to the focused one, which no guard above looked at. The
+        # seat is held from that check to the last key, as for wtype's keys.
+        with hinput.seat_held():
+            if _active_address() != keyed["address"]:
+                after = " after focusing it" if window else ""
+                raise trust.TrustError(f"{keyed['address']} does not have keyboard focus"
+                                       f"{after}, so no key was sent")
+            _send_chords(chords, keyed["address"])
     elif action == "type":
         hinput.type_text(text)
     else:

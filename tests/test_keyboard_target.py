@@ -1,6 +1,8 @@
 """keyboard(window=...) focuses the target window before typing, so
 keystrokes never land in whatever happens to hold focus."""
 
+import threading
+
 import pytest
 
 from hypruse import server as srv
@@ -338,3 +340,43 @@ def test_xwayland_keys_are_not_sent_when_focus_did_not_arrive(xwayland, monkeypa
     with pytest.raises(srv.trust.TrustError, match="no key was sent"):
         srv.keyboard("type", text="hi", window="0xabc")
     assert xwayland["shortcuts"] == [] and xwayland["typed"] == []
+
+
+def _seat_free_elsewhere():
+    """Whether another thread could take the seat lock right now."""
+    got = []
+
+    def probe():
+        if srv.hinput._seat_lock.acquire(blocking=False):
+            srv.hinput._seat_lock.release()
+            got.append(True)
+        else:
+            got.append(False)
+
+    t = threading.Thread(target=probe)
+    t.start()
+    t.join()
+    return got[0]
+
+
+def test_xwayland_keys_go_out_under_the_seat_lock(xwayland, monkeypatch):
+    # every other input on the human's screen holds the seat lock, so a
+    # parallel tool call's click cannot move focus between the focus check
+    # and the keys, or land between two batches of them
+    free = {"check": [], "send": []}
+    active = srv._active_address
+
+    def checked():
+        free["check"].append(_seat_free_elsewhere())
+        return active()
+
+    def send(chords, addr):
+        free["send"].append(_seat_free_elsewhere())
+        xwayland["shortcuts"].extend((mods, key, addr) for mods, key in chords)
+
+    monkeypatch.setattr(srv, "_active_address", checked)
+    monkeypatch.setattr(srv.hyprctl, "send_shortcuts", send)
+    srv.keyboard("type", text="hi", window="0xabc")
+    assert free["send"] == [False]
+    assert free["check"][-1] is False  # the last focus check, right before the keys
+    assert _seat_free_elsewhere()  # and released after
