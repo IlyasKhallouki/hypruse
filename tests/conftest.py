@@ -7,6 +7,9 @@ anything that touches the machine gets neutralized by default and a
 test that wants the interesting state opts in explicitly.
 """
 
+import subprocess
+from types import SimpleNamespace
+
 import pytest
 
 from hypruse import a11y, dbuswire, hyprctl, journal, server, trust, wire
@@ -107,6 +110,22 @@ def no_live_hyprland_socket(monkeypatch):
     would run its dispatches on the developer's desktop.
     """
     monkeypatch.setattr(hyprctl, "_socket_path", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def no_live_hyprctl_binary(monkeypatch):
+    """The hyprctl binary cannot be started unless a test stubs
+    hyprctl.subprocess.run (as the argv and socket tests do).
+
+    Same rule: with no request socket, hyprctl._run starts the real hyprctl,
+    and a test that forgot to stub hyprctl.dispatch sent its dispatch to the
+    developer's own Hyprland (a focuswindow did, on its way to a key press).
+    """
+    def no_binary(argv, **_k):
+        raise hyprctl.HyprctlError(f"no hyprctl binary in unit tests: {argv[:2]}")
+
+    monkeypatch.setattr(hyprctl, "subprocess", SimpleNamespace(
+        run=no_binary, TimeoutExpired=subprocess.TimeoutExpired))
 
 
 @pytest.fixture(autouse=True)
