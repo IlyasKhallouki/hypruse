@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `click_ui(text=...)` fills a web page's text field in Chrome or
+  Chromium in a window you are not in. Chromium offers no accessibility
+  text to replace there, so the call used to refuse and the agent had to
+  click the field and type in two more calls. Now the field takes the
+  app's focus through accessibility, `ctrl+a` selects what it holds, the
+  text is typed over it with `sendshortcut`, and the field is read back.
+  The keys go only once the app reports the field focused. The same
+  rules as a background click on a field apply (refused in GTK 4, and in
+  GTK 2 or 3 while `focus_on_activate` is on), a password field needs
+  `allow_auth=true`, and text with a newline, tab or backspace is refused.
+  In the window you are in it is still refused.
+
 ## [0.16.1] - 2026-11-30
 
 ### Fixed

@@ -520,7 +520,12 @@ window, through the accessibility interface, without the pointer or a focus
 change. `--value` moves a slider or spin button and takes the control's own
 units, the `value` that `ui` prints, not its percent. `--text` replaces a
 text field's whole contents (`-` reads stdin), where `keyboard type` adds at
-the caret. The result reads the control back:
+the caret. A field with no accessibility text to replace (a web page's field
+in Chrome or Chromium) in a window the human is not in takes focus instead,
+and the text is typed over what it holds with `ctrl+a` and sendshortcut
+(`replaced the text of ... by focusing it through accessibility and typing
+over it with sendshortcut ...`); a newline, tab or backspace in the text is
+refused there. The result reads the control back:
 
 ```
 set slider 'Level' to 40 through its accessibility value (no pointer, the human's focus untouched) in yad; now: 40 (40%)
@@ -530,9 +535,12 @@ replaced the text of text 'City' with 9 characters through its accessibility tex
 `; no change seen` means the app ignored the write, and `not the N asked for`
 means it holds another number (a spin button rounds to its digits). Exit 1:
 a value outside the control's range or not a finite number, a control with
-no accessibility value or editable text, or text for a spin button (it takes
-`--value`). Exit 3: a password field without `--allow-auth`, or a control in
-a window the tree cannot tell apart from another of the same app.
+no accessibility value or editable text, text for a spin button (it takes
+`--value`), or a field typed over by keys in the window the human is in or
+with a newline, tab or backspace in the text. Exit 3: a password field without `--allow-auth`, a control in
+a window the tree cannot tell apart from another of the same app, or a field
+typed over by keys that cannot take focus in the background or that the app
+does not report focused.
 
 An ambiguous name prints the tool's note and the candidates, and exits 4
 (`index=N` in the note is `--index N` on the CLI):

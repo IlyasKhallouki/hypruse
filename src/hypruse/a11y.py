@@ -649,6 +649,12 @@ def element_value(bus: Bus, svc: str, path: str, role: int, states: set[int]) ->
     return {}
 
 
+def shown_text(text: str) -> str:
+    """`text` as element_value reports a field that holds it: a long text
+    cut to its head, ending with "..."."""
+    return text if len(text) <= _MAX_TEXT else text[:_MAX_TEXT] + "..."
+
+
 def _percent(current: float, low: float, high: float) -> dict[str, int]:
     """Where a value sits in its range, or nothing when the toolkit reports
     NaN or infinity (round() raises on them, which failed the whole read)."""
@@ -1295,6 +1301,17 @@ def text_field_role(bus: Bus, svc: str, path: str) -> int | None:
     if "EditableText" not in _interfaces(bus, svc, path):
         return None
     return _role_num(bus, svc, path)
+
+
+def field_role(bus: Bus, svc: str, path: str) -> int | None:
+    """The role number of an editable text field (text, entry or password
+    text with the EDITABLE state), whatever interfaces it has; None for any
+    other element. Chromium's web inputs are such fields without
+    EditableText, so their text can only go in as keys."""
+    role = _role_num(bus, svc, path)
+    if role in _TEXT_ROLES | {PASSWORD_ROLE} and _STATE_EDITABLE in _states(bus, svc, path):
+        return role
+    return None
 
 
 def set_text(bus: Bus, svc: str, path: str, text: str) -> bool:

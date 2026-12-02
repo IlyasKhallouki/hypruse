@@ -208,7 +208,15 @@ ask the human.
   (the action check, GTK 3 with `misc:focus_on_activate`) before the dry-run
   return, then calls the control's `DoAction`, or `GrabFocus` for a text
   field (told by role number, since GTK 4 names it "text box"), and reads
-  the control back through `current_value`.
+  the control back through `current_value`. `_focus_refusal` holds the
+  rules for focusing a field (GTK 4, GTK 2 or 3 with `focus_on_activate`).
+- `click_ui(text=)` on a field without `EditableText` (Chromium's web
+  inputs, found by `a11y.field_role`) goes through `_set_text_by_keys` in
+  a window the human is not in: the same `_focus_refusal` rules, then
+  `GrabFocus`, a check that the app reports the field focused (otherwise
+  `ctrl+a` would select another control's text), `ctrl+a` and the text as
+  one sendshortcut batch, and a read-back through `current_value`, whose
+  text is cut as `a11y.shown_text` cuts it.
 - Every background result reads the human's active window and workspace
   before and after (`_seat_now`, `_seat_report`): it may say "the human's
   focus untouched" only when they match, and warns when an app moved them.

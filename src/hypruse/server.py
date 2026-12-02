@@ -1335,8 +1335,11 @@ def click_ui(
     units (the `value` that `ui` reports, not `percent`); a value outside
     its range is refused. `text` replaces a text field's whole contents
     (keyboard types at the caret instead); a password field needs
-    `allow_auth=true`. The result reads the control back, and says so when
-    the app holds something else (a spin button rounds to its digits)."""
+    `allow_auth=true`. A field with no accessibility text to replace
+    (Chromium's web inputs) in a background window takes focus instead
+    and gets ctrl+a, then the text, as keys. The result reads the control
+    back, and says so when the app holds something else (a spin button
+    rounds to its digits)."""
     _check_then(then)
     safety.touch("click_ui")
     trust.guard_seat()
@@ -1670,6 +1673,25 @@ _TEXT_ROLE_NAMES = frozenset(
     {"text", "entry", "password text", "terminal", "text box", "search box"})
 
 
+def _focus_refusal(bus: a11y.Bus, svc: str, client: dict[str, Any]) -> str | None:
+    """Why a text field of this window must not take the app's focus over
+    accessibility in the background, or None when it may. GTK 4 refuses
+    GrabFocus; GTK 2 and 3 present their window when a widget takes focus,
+    which Hyprland's focus_on_activate turns into switching the human to
+    it, and a toolkit that cannot be read is treated the same."""
+    kit, version = a11y.toolkit(bus, svc)
+    kit = kit.lower()
+    if kit == "gtk" and version.startswith("4."):
+        return "GTK 4 does not let a field take focus over the accessibility interface"
+    presents = kit == "gail" or (kit == "gtk" and version[:2] in ("2.", "3.")) or not kit
+    if presents and _focus_on_activate(client["address"]) != 0:
+        return (f"{client.get('class', '')} brings its window forward when a field takes focus "
+                "(GTK 2 or 3, or a toolkit that cannot be read), and Hyprland's "
+                "focus_on_activate is on for it (or cannot be read), so focusing this field "
+                "would switch the human to it")
+    return None
+
+
 def _click_in_background(
     client: dict[str, Any], control: dict[str, Any], desc: str, then: str, allow_auth: bool
 ) -> list[Any] | str:
@@ -1696,23 +1718,9 @@ def _click_in_background(
     action = "" if is_text else a11y.action_name(bus, svc, path)
     focus_only = "focus" in action.lower()
     how = f"its accessibility action {action!r}" if focus_only else "its accessibility action"
-    if is_text:
-        kit, version = a11y.toolkit(bus, svc)
-        kit = kit.lower()
-        instead = "to type into a window with one text field, use keyboard with window= directly"
-        if kit == "gtk" and version.startswith("4."):
-            bg.refuse("GTK 4 does not let a field take focus over the accessibility interface",
-                      instead)
-        presents = kit == "gail" or (kit == "gtk" and version[:2] in ("2.", "3.")) or not kit
-        if presents and _focus_on_activate(client["address"]) != 0:
-            # GTK 2 and 3 present their window when a widget takes focus over
-            # AT-SPI; a toolkit that cannot be read is treated the same
-            bg.refuse(
-                f"{cls} brings its window forward when a field takes focus (GTK 2 or 3, or a "
-                "toolkit that cannot be read), and Hyprland's focus_on_activate is on for it "
-                "(or cannot be read), so focusing this field would switch the human to it",
-                instead,
-            )
+    if is_text and (why := _focus_refusal(bus, svc, client)):
+        bg.refuse(why, "to type into a window with one text field, use keyboard with "
+                       "window= directly")
     if journal.dry_run():
         verb_ = "focus" if is_text or focus_only else "press"
         return _acted(f"{_DRY} {verb_} {desc} in {cls} through {how}",
@@ -1798,8 +1806,10 @@ def _set_control(
                              "was set")
         role = a11y.text_field_role(bus, svc, path)
         if role is None:
-            raise ValueError(f"{desc} has no editable text to replace; click_ui it, then type "
-                             "with keyboard; nothing was set")
+            # no EditableText (Chromium's web inputs): in the background, the
+            # field takes focus and the text is typed over what it holds
+            return _set_text_by_keys(client, control, desc, bus, svc, path, text, then,
+                                     allow_auth)
         secret = role == a11y.PASSWORD_ROLE  # never read, only set with consent
         if secret and not allow_auth:
             raise trust.TrustError(
@@ -1857,6 +1867,99 @@ def _text_read_back(before: str, after: str, text: str) -> str:
     if after == before:
         return "no change seen"
     return f"the field holds other text than given ({len(after)} characters)"
+
+
+def _refuse_keyed_set(what: str) -> NoReturn:
+    """Refuse click_ui(text=) on a field whose text can only go in as keys,
+    where the keys cannot go in the background. A set has no foreground way
+    to offer, so the way round is a click and keys on the human's screen."""
+    hint = ("ask the human; HYPRUSE_BACKGROUND is set" if bg.mode() == bg.GUARANTEE
+            else "click_ui it with background=false, then type with keyboard (that takes "
+                 "over the human's screen), or ask the human")
+    raise trust.TrustError(f"{what}; nothing was set: {hint}")
+
+
+def _set_text_by_keys(
+    client: dict[str, Any], control: dict[str, Any], desc: str, bus: a11y.Bus,
+    svc: str, path: str, text: str, then: str, allow_auth: bool,
+) -> list[Any] | str:
+    """click_ui(text=) on a text field without EditableText (Chromium's web
+    inputs) in a window the human is not in: the field takes the app's own
+    focus through accessibility, ctrl+a selects what it holds, and the text
+    is typed over it with sendshortcut to that window alone, then read back
+    as `ui` reads it. Refused like a background focus (_focus_refusal), for
+    a password field without allow_auth, and in the human's own window, all
+    before the dry run."""
+    addr, cls = client["address"], client.get("class", "")
+    is_text = control.get("_field", control.get("role", "") in _TEXT_ROLE_NAMES)
+    role = a11y.field_role(bus, svc, path) if is_text else None
+    if role is None:
+        raise ValueError(f"{desc} has no editable text to replace; click_ui it, then type "
+                         "with keyboard; nothing was set")
+    lead = f"{desc} has no accessibility text to replace, so its text would go in as keys"
+    if addr == _active_address():
+        raise ValueError(f"{lead}, and {cls} is the window the human is in, where they would "
+                         "mix with theirs; click_ui it, then type with keyboard; nothing was set")
+    secret = role == a11y.PASSWORD_ROLE  # never read, only typed with consent
+    if secret and not allow_auth:
+        raise trust.TrustError(
+            f"{desc} in {cls} is a password field; refusing to set it. "
+            "Pass allow_auth=true only if a human intends this credential entry.")
+    if any(ch in keymap.CONTROL_CHARS for ch in text):
+        raise ValueError(f"{lead}, and a newline, tab or backspace in it would be pressed as a "
+                         "key (a newline can submit a form); set the text without it, then "
+                         "press the key with keyboard; nothing was set")
+    if client.get("xwayland"):
+        _refuse_keyed_set(f"{lead}, and {cls} is an XWayland window, where Hyprland sends "
+                          "background keys to the focused window instead")
+    if why := _focus_refusal(bus, svc, client):
+        _refuse_keyed_set(f"{lead}, and {why}")
+    layout = hyprctl.active_layout()
+    kmap = keymap.for_layout(*layout)
+    chords = _layout_chords("key", "", "ctrl+a", kmap, layout, _refuse_keyed_set)
+    if text:  # typed over the selection, which it replaces
+        chords += _layout_chords("type", text, "", kmap, layout, _refuse_keyed_set, lead)
+    else:
+        chords += _layout_chords("key", "", "backspace", kmap, layout, _refuse_keyed_set)
+    _refuse_other_layout(_refuse_keyed_set)
+    how = "by focusing it through accessibility and typing over it with sendshortcut"
+    if journal.dry_run():
+        return _acted(f"{_DRY} replace the text of {desc} with {len(text)} characters {how} "
+                      f"in {cls}", then, window=addr)
+    seat = _seat_now()
+    before = None if secret else a11y.current_value(bus, svc, path).get("value")
+    if not a11y.grab_focus(bus, svc, path):
+        _refuse_keyed_set(f"{cls} did not let {desc} take focus through accessibility")
+    time.sleep(0.05)  # let the app move its focus before the keys follow
+    if not a11y.is_focused(bus, svc, path):
+        # ctrl+a and the text would replace whatever control has the focus
+        raise trust.TrustError(f"{cls} does not report {desc} focused after it took focus "
+                               "through accessibility, so the keys could land in another "
+                               "control; no key was sent and nothing was set")
+    _send_chords(chords, addr)
+    time.sleep(0.05)  # let the app apply the keys before reading back
+    seen = ("not read back" if secret else
+            _typed_over_read_back(before, a11y.current_value(bus, svc, path).get("value"), text))
+    untouched, warning = _seat_report(seat)
+    paren = "no pointer, the human's focus untouched" if untouched else "no pointer"
+    msg = (f"replaced the text of {desc} with {len(text)} characters {how} ({paren}) in "
+           f"{cls}; {seen}")
+    if not any(c.get("address") == addr for c in hyprctl.query("clients")):
+        msg += "; the window closed"
+    return _acted(msg + warning, then, window=addr, fallback=False)
+
+
+def _typed_over_read_back(before: Any, after: Any, text: str) -> str:
+    """What a field typed over holds, read as `ui` reads it (a long text
+    ends cut, with "..."), without the text itself: the journal keeps every
+    result line."""
+    if not isinstance(after, str):
+        return "not read back (the field reports no text)"
+    if after == a11y.shown_text(text):
+        return f"the field now holds the given text ({len(text)} characters)"
+    if after == before:
+        return "no change seen"
+    return "the field holds other text than given; read it with ui"
 
 
 def _seat_now() -> tuple[Any, Any] | None:
