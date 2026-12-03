@@ -1579,3 +1579,58 @@ def test_nearest_names_never_offer_a_text_fields_contents():
     report = {}
     a11y.find_elements(bus, *root, name="my secret drafts", report=report)
     assert report["near"] == []
+
+
+# --- Chromium's placeholder page (a hidden window that gets no frames) ---
+
+
+def test_an_empty_page_with_no_uri_is_the_placeholder():
+    # Chromium puts an empty stand-in document in the tree when a navigation
+    # commits, and the real page only after the window's next frame
+    bus, root = _browser()
+    bus.nodes[("b", "/doc")]["children"] = []
+    report = {}
+    els, _ = a11y.find_elements(bus, *root, page_only=True, report=report)
+    assert els == []
+    assert report["placeholder"] is True
+
+
+def test_an_empty_page_with_a_uri_is_a_real_page():
+    bus, root = _browser()
+    bus.nodes[("b", "/doc")].update(children=[], attrs={"URI": "about:blank"})
+    report = {}
+    a11y.find_elements(bus, *root, page_only=True, report=report)
+    assert "placeholder" not in report
+
+
+def test_a_page_with_content_is_not_the_placeholder():
+    bus, root = _browser()
+    report = {}
+    a11y.find_elements(bus, *root, page_only=True, report=report)
+    assert "placeholder" not in report
+
+
+def test_an_empty_frame_inside_a_page_is_not_the_placeholder():
+    bus, root = _browser()
+    bus.nodes[("b", "/frame2")] = {"role": a11y.DOC_WEB_ROLE, "name": "", "children": [],
+                                   "states": ALL_STATES}
+    bus.nodes[("b", "/doc")]["children"].append(("b", "/frame2"))
+    report = {}
+    a11y.find_elements(bus, *root, page_only=True, report=report)
+    assert "placeholder" not in report
+
+
+def test_a_document_that_refuses_its_attributes_is_not_called_the_placeholder():
+    bus, root = _browser()
+    bus.nodes[("b", "/doc")]["children"] = []
+    real = bus.call
+
+    def call(svc, path, iface, method, *sig):
+        if method == "GetAttributes" and iface == a11y._DOCUMENT:
+            raise a11y.CallRefused("GetAttributes failed: UnknownMethod")
+        return real(svc, path, iface, method, *sig)
+
+    bus.call = call
+    report = {}
+    a11y.find_elements(bus, *root, page_only=True, report=report)
+    assert "placeholder" not in report

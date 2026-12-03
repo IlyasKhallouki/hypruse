@@ -419,6 +419,9 @@ def screenshot(
     waits up to 2 s for two matching frames; `lossless=true` gives PNG.
     Before clicking a small control, `zoom` there."""
     safety.touch("screenshot")
+    if window:
+        with contextlib.suppress(Exception):  # the capture says what is wrong with it
+            _freshen(_resolve_window(window))
     return _deliver_capture(window, region, scale=scale, stable=stable, lossless=lossless)
 
 
@@ -557,19 +560,32 @@ def _browser(cls: str) -> bool:
     return any(b in cls.lower() for b in _BROWSER_CLASSES)
 
 
+# a page Chromium has loaded but not yet put in its tree (a11y._placeholder),
+# still so after one capture of a hidden window (_wake_hidden)
+_UNDELIVERED = "the page has not reached the accessibility tree yet"
+
+
 def _missed(report: dict[str, Any]) -> str:
-    """What an empty read can add: a page still loading, the nearest names."""
+    """What an empty read can add: a page still loading or not yet in the
+    tree, the nearest names."""
     tail = ""
-    if report.get("busy"):
+    if report.get("placeholder"):
+        tail += f"; {_UNDELIVERED}"
+    elif report.get("busy"):
         tail += "; the page is still loading"
     if report.get("chrome"):
         tail += f"; {_CHROME_NOTE}"
-    near = [n if len(n) <= 60 else n[:57] + "..." for n in report.get("near") or []]
+    near = _nearest_line(report.get("near") or [])
     if near:
         # on a line of its own: click_ui sends it as a second block, since a
         # journal records an action's first line and these are what the app shows
-        tail += "\nnearest names: " + ", ".join(repr(n) for n in near)
+        tail += "\n" + near
     return tail
+
+
+def _nearest_line(names: list[str]) -> str:
+    near = [n if len(n) <= 60 else n[:57] + "..." for n in names]
+    return "nearest names: " + ", ".join(repr(n) for n in near) if near else ""
 
 
 # --- the agent's own recent reads, which click_ui may press from ---------------
@@ -677,6 +693,97 @@ def _recalled_control(client: dict[str, Any], name: str, index: int) -> dict[str
     return control
 
 
+# --- fresh hidden windows (background.enroll) -----------------------------------
+
+_ENROLL_SETTLE = 0.1  # after enrolling: one frame at render_unfocused_fps 15 comes within it
+_WAKE_SETTLE = 0.1  # after a wake capture, for the app to draw before the tree is read
+_WAKE_TITLE_S = 6.0  # how long the fallback waits for a title after a background action
+
+
+def _freshen(client: dict[str, Any]) -> None:
+    """Before hypruse acts on or reads a window: when no monitor shows its
+    workspace, enroll it once for frames (background.enroll), so its tree
+    and its pixels keep up while it stays hidden. Not in read-only mode or a
+    dry run, where hypruse changes nothing; not for a window outside
+    HYPRUSE_CONFINE; never a reason for the call to fail."""
+    addr = client.get("address")
+    if (not addr or READONLY or journal.dry_run() or bg.enrolled(client)
+            or bg.unenrollable(addr)):
+        return
+    with contextlib.suppress(Exception):
+        trust.guard_client(client)
+        if shot.unshown(client, hyprctl.query("monitors")) and bg.enroll(addr):
+            time.sleep(_ENROLL_SETTLE)  # its first frame, before the read or the action
+
+
+def _wake_hidden(client: dict[str, Any]) -> bool:
+    """A read found the page not yet in the tree (a11y._placeholder): when no
+    monitor shows the window, capture it once and throw the capture away
+    (screenshot.wake), which gives the app the frame it waits for. True when
+    it captured, so the caller reads once more."""
+    try:
+        if not shot.unshown(client, hyprctl.query("monitors")):
+            return False
+    except Exception:
+        return False
+    if not shot.wake(client):
+        return False
+    time.sleep(_WAKE_SETTLE)
+    return True
+
+
+def _spawn(run: Callable[[], None]) -> None:
+    threading.Thread(target=run, name="hypruse-wake", daemon=True).start()
+
+
+def _wake_on_title(address: str) -> None:
+    """The fallback for a hidden window Hyprland would not enroll (before
+    0.53): after a background action on it, wait off the call for its next
+    title, the sign that a navigation committed (at most _WAKE_TITLE_S),
+    then capture it once (screenshot.wake), so the app draws the new page
+    into its tree. Only in the server, whose event feed keeps the events
+    that come after the reply went out."""
+    feed = _live_feed()
+    with _feed_lock:
+        mark = _feed["mark"]
+    if feed is None or mark is None or mark[0] is not feed:
+        return
+    since, want = mark[1], address.lower()
+
+    def titled(items: list[events.Item]) -> int | None:
+        return next((seq for seq, name, payload in items if name == "windowtitlev2"
+                     and str(payload.get("address", "")).lower() == want), None)
+
+    def run() -> None:
+        if feed.wait(since, titled, _WAKE_TITLE_S) is None:
+            return
+        with contextlib.suppress(Exception):
+            client = _client_by_address(address)
+            if client is not None:
+                shot.wake(client)
+
+    _spawn(run)
+
+
+def _tree_frame(
+    client: dict[str, Any],
+) -> tuple[a11y.Bus, tuple[str, str], tuple[str, str] | None] | str:
+    """The window's accessibility frame to read: (bus, frame, the frame when
+    it is proven to be this window's, else None), or why there is none.
+    Raises A11yError."""
+    title = client.get("title", "")
+    cls = client.get("class", "the window")
+    bus = a11y.connect()
+    app = a11y.app_for_pid(bus, client.get("pid"), title, tuple(client["size"]))
+    if app is None:
+        return f"{cls} exposes no accessibility tree; use screenshot + zoom instead"
+    frame = a11y.window_frame(bus, app[0], app[1], title, tuple(client["size"]))
+    # a background press acts on the control itself, and a reading after
+    # one must be of this window, not a same-titled one: prove the frame
+    exact = _proven_frame(bus, client, app)
+    return bus, exact or frame, exact
+
+
 def _ui_read(
     window: str = "", name: str = "", actionable: bool = True, handles: bool = False,
     offset: int = 0,
@@ -687,25 +794,29 @@ def _ui_read(
     `offset` counts elements in walk order, before the window-rect filter
     below, so the pages of one tree neither overlap nor skip."""
     client = _resolve_window(window)
-    title = client.get("title", "")
+    _freshen(client)
     cls = client.get("class", "the window")
     try:
-        bus = a11y.connect()
-        app = a11y.app_for_pid(bus, client.get("pid"), title, tuple(client["size"]))
-        if app is None:
-            return f"{cls} exposes no accessibility tree; use screenshot + zoom instead"
-        frame = a11y.window_frame(bus, app[0], app[1], title, tuple(client["size"]))
-        # a background press acts on the control itself, and a reading after
-        # one must be of this window, not a same-titled one: prove the frame
-        exact = _proven_frame(bus, client, app)
-        frame = exact or frame
+        got = _tree_frame(client)
+        if isinstance(got, str):
+            return got
+        bus, frame, exact = got
         # one element past the page says whether another page follows
         report: dict[str, Any] = {}
-        elements, truncated = a11y.find_elements(
-            bus, frame[0], frame[1], name=name, actionable=actionable,
-            max_results=offset + UI_PAGE + 1,
-            page_only=not name and not handles and _browser(cls), report=report,
-        )
+
+        def read() -> tuple[list[dict[str, Any]], bool]:
+            return a11y.find_elements(
+                bus, frame[0], frame[1], name=name, actionable=actionable,
+                max_results=offset + UI_PAGE + 1,
+                page_only=not name and not handles and _browser(cls), report=report,
+            )
+
+        elements, truncated = read()
+        if report.get("placeholder") and _wake_hidden(client):
+            # one capture and one more read, never a poll: twenty reads of a
+            # starved window never brought its page in
+            report.clear()
+            elements, truncated = read()
     except a11y.A11yError as exc:
         return f"accessibility read failed: {exc}; use screenshot + zoom instead"
     more = len(elements) > offset + UI_PAGE
@@ -754,8 +865,10 @@ def _ui_read(
                      else f"; more follow, {nxt}")
         return f"no {what} elements in {cls}{where}{tail}{_missed(report)}"
     if getattr(_reads, "kept", False) and exact is not None and actionable and not offset \
-            and not truncated and not more and not report.get("chrome"):
-        # a read with the browser chrome left out did not list every match
+            and not truncated and not more and not report.get("chrome") \
+            and not report.get("placeholder"):
+        # a read with the browser chrome left out did not list every match,
+        # and one of a page not yet in the tree lists the page that is going
         _remember_read(client, name, kept)
     left_out = f", {dropped} of them left out because they {outside}" if dropped else ""
     if exact is None and not handles:
@@ -765,6 +878,8 @@ def _ui_read(
         out.append({"note": cut})
     if report.get("chrome"):
         out.append({"note": _CHROME_NOTE})
+    if report.get("placeholder") and not handles:
+        out.append({"note": _UNDELIVERED})
     if more and not handles:
         out.append({"note": f"showing elements {offset} to {offset + len(page) - 1}"
                             f"{left_out}; more follow, {nxt}"})
@@ -1009,7 +1124,13 @@ def _acted(msg: str, then: str, window: str = "", fallback: bool = True) -> list
     else the focused one) with their CURRENT values (a few hundred exact
     tokens instead of an image: best after typing or toggling in an app
     that exposes a tree, degrades to a note when it does not);
-    `'none'` appends nothing."""
+    `'none'` appends nothing.
+
+    `fallback` False marks a background action on `window`: if Hyprland
+    would not enroll that window for frames, the title fallback starts here
+    (_wake_on_title)."""
+    if window and not fallback and bg.unenrollable(window) and not journal.dry_run():
+        _wake_on_title(window)
     if then == "none":
         return msg
     head = _text(msg)
@@ -1586,6 +1707,7 @@ def keyboard(
     if window:
         target_client = _resolve_window(window)
         if bg.decide(target_client["address"] == _active_address(), background):
+            _freshen(target_client)
             return _keyboard_in_background(target_client, action, text, keys, then, allow_auth)
         _refuse_while_held("focusing the window for the keys warps the cursor into it")
     elif bg.decide(True, background):
@@ -1814,6 +1936,7 @@ def click_ui(
                 f"no mark {mark}: the window was resized since marks() (from {list(size)} "
                 f"to {client.get('size')}), so its controls may have moved; call marks() again"
             )
+        _freshen(client)
         item = _last_marks["items"][mark]
         x, y = client["at"][0] + item["dx"], client["at"][1] + item["dy"]
         desc = f"mark {mark} ({item['label']})"
@@ -1823,6 +1946,7 @@ def click_ui(
             control["_field"] = item["field"]
     else:
         client = _resolve_window(window)
+        _freshen(client)
         # the agent's own read of the window, checked live, when it holds;
         # it already applied the name and the index
         recalled = None if setting else _recalled_control(client, name, index)

@@ -252,7 +252,7 @@ def _hidden_reason(
     a tiled one sets no flag, so a shown window can still be partly covered."""
     ws = c.get("workspace") or {}
     ref = hyprctl.workspace_ref(ws)
-    if ref not in hyprctl.visible_workspaces(monitors):
+    if unshown(c, monitors):
         return f"no monitor is showing its workspace {ws.get('name') or ws.get('id')}"
     # an inactive tab in a group: Hyprland 0.56 reports visible false,
     # older releases hidden true
@@ -286,6 +286,30 @@ def _shown(
     clients: list[dict[str, Any]] | None = None,
 ) -> bool:
     return _hidden_reason(c, monitors, clients) is None
+
+
+def unshown(c: dict[str, Any], monitors: list[dict[str, Any]]) -> bool:
+    """Whether no monitor shows the window's workspace: the case where
+    Hyprland sends it no frames (background.enroll)."""
+    ref = hyprctl.workspace_ref(c.get("workspace") or {})
+    return ref not in hyprctl.visible_workspaces(monitors)
+
+
+def wake(c: dict[str, Any]) -> bool:
+    """One capture of the window's own surface (grim -T), thrown away. A
+    hidden window that gets no frames is drawn for it and gets a frame
+    callback, which is what a starved Chromium needs to put its page in its
+    accessibility tree. Never a crop of the screen, so nothing of the
+    human's is captured, and not while the session is locked. False when it
+    could not (no window id, grim without -T, a lock)."""
+    toplevel = c.get("stableId")
+    if not toplevel or trust.session_locked():
+        return False
+    try:
+        _grim(["-t", "jpeg", "-T", str(toplevel)])
+    except ScreenshotError:
+        return False
+    return True
 
 
 def _readonly() -> bool:

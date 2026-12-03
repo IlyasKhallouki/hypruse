@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from hypruse import a11y, dbuswire, events, hyprctl, journal, server, shots, trust, wire
+from hypruse import background as bg
 from hypruse import input as hinput
 from hypruse import screenshot as shot
 
@@ -20,6 +21,7 @@ from hypruse import screenshot as shot
 # functions themselves (which stub what lies under them)
 REAL_GRIM = shot._grim
 REAL_NOTIFY = hyprctl.notify
+REAL_FRESHEN = server._freshen
 
 
 @pytest.fixture(autouse=True)
@@ -275,3 +277,25 @@ def hidden_note_unsaid(monkeypatch):
     """No window has had its not-on-screen note yet: the server says it once
     a session, and each test is a session of its own."""
     monkeypatch.setattr(server, "_hidden_noted", set())
+
+
+@pytest.fixture(autouse=True)
+def no_fresh_enrolling(request, monkeypatch):
+    """No window is enrolled for frames while hidden, unless a test asks for
+    it (real_freshen), and none was enrolled before the test.
+
+    Same rule: enrolling sets a property and a tag on the window through
+    Hyprland, and the tests written before it count their dispatches.
+    """
+    monkeypatch.setattr(bg, "_enrolled", set())
+    monkeypatch.setattr(bg, "_unenrollable", set())
+    if request.node.get_closest_marker("e2e") or request.node.get_closest_marker("background"):
+        return
+    monkeypatch.setattr(server, "_freshen", lambda client: None)
+
+
+@pytest.fixture
+def real_freshen(monkeypatch):
+    """The real server._freshen, with no settle after an enrollment."""
+    monkeypatch.setattr(server, "_freshen", REAL_FRESHEN)
+    monkeypatch.setattr(server, "_ENROLL_SETTLE", 0)

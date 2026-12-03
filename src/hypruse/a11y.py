@@ -996,9 +996,10 @@ def find_elements(
     document and, outside every document, a tab strip or a toolbar, the
     elements outside the documents are not returned (an alert or dialog
     stays). Without both, nothing is left out. `report`, when given, gets
-    `chrome`: how many elements were left out; and on an empty result
-    `busy`: whether a web document is still loading, and for a name `near`:
-    up to 5 names the walk read that are most like it."""
+    `chrome`: how many elements were left out; `placeholder` True when the
+    page is still Chromium's empty stand-in (_placeholder); and on an empty
+    result `busy`: whether a web document is still loading, and for a name
+    `near`: up to 5 names the walk read that are most like it."""
     match = name_matcher(name) if name else None
     results: list[dict[str, Any]] = []
     # named elements in a role not listed: the ones with an action stand in
@@ -1124,11 +1125,51 @@ def find_elements(
                               max(1, round(w / sx)), max(1, round(h / sy)))
     if report is not None:
         report["chrome"] = outside if browser else 0
+        if _placeholder(bus, walk, docs):
+            report["placeholder"] = True
         if not results:
             report["busy"] = _loading(bus, docs)
             if match is not None:
                 report["near"] = nearest_names(name, near)
     return results, walk.truncated and len(results) < max_results
+
+
+_DOCUMENT = "org.a11y.atspi.Document"
+
+
+def _placeholder(bus: Bus, walk: _Walk, docs: list[tuple[str, str]]) -> bool:
+    """Whether a page is Chromium's stand-in: a top-level web document with
+    no children and no URI. Chromium puts one in the tree when a navigation
+    commits and the real document after its next frame, which a window on
+    a hidden workspace never gets (background.enroll)."""
+    empty = []
+    for doc in docs:
+        if walk.children(doc):
+            continue
+        up, top = walk.parents.get(doc), True
+        while up is not None:
+            if walk.role(up) == DOC_WEB_ROLE:
+                top = False  # an empty frame inside a page is the page's own
+                break
+            up = walk.parents.get(up)
+        if top:
+            empty.append(doc)
+    if not empty:
+        return False
+    try:
+        replies = bus.call_many([(svc, path, _DOCUMENT, "GetAttributes") for svc, path in empty])
+    except A11yError:
+        return False  # only a hint, as _loading
+    for reply in replies:
+        if isinstance(reply, CallRefused):
+            continue
+        try:
+            attrs = reply[0]
+        except (IndexError, TypeError):
+            continue
+        if isinstance(attrs, dict) and not attrs.get("URI"):
+            return True
+    return False
 
 
 def _loading(bus: Bus, docs: list[tuple[str, str]]) -> bool:
