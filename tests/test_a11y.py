@@ -1244,3 +1244,146 @@ def test_the_set_calls_refuse_in_a_dry_run(monkeypatch):
     with pytest.raises(Exception, match="(?i)dry"):
         a11y.set_text(bus, *s, "x")
     assert a11y.value_reading(bus, *s)["value"] == 20.0
+
+
+# --- lean page reads, folded names, and what an empty search says ---
+
+
+def _browser(toolbar=True, tabs=True, doc=True, dialog=False):
+    """A browser window as Chromium lays it out: a frame button, the toolbar,
+    the page, then the tab strip. Each part can be left out."""
+    def leaf(role, name, y, role_name="button"):
+        return {"role": role, "role_name": role_name, "name": name,
+                "extent": (10, y, 40, 20), "states": ALL_STATES, "children": []}
+
+    nodes = {
+        ("b", "/close"): leaf(43, "Close", 5),
+        ("b", "/tb"): {"role": 63, "name": "", "children": [("b", "/back"), ("b", "/url")]},
+        ("b", "/back"): leaf(43, "Back", 40),
+        ("b", "/url"): leaf(79, "Address and search bar", 40, "entry"),
+        ("b", "/doc"): {"role": 95, "name": "Forgejo", "children": [("b", "/home"),
+                                                                    ("b", "/submit")],
+                        "states": ALL_STATES},
+        ("b", "/home"): leaf(88, "Home", 120, "link"),
+        ("b", "/submit"): leaf(43, "Submit", 300),
+        ("b", "/tabs"): {"role": 38, "name": "", "children": [("b", "/tab"), ("b", "/new")]},
+        ("b", "/tab"): leaf(37, "Forgejo - Chromium", 5, "page tab"),
+        ("b", "/new"): leaf(43, "New Tab", 5),
+        ("b", "/dlg"): {"role": 16, "name": "Leave site?", "children": [("b", "/leave")]},
+        ("b", "/leave"): leaf(43, "Leave", 200),
+    }
+    kids = [("b", "/close")]
+    kids += [("b", "/tb")] if toolbar else [("b", "/back")]
+    kids += [("b", "/doc")] if doc else [("b", "/home"), ("b", "/submit")]
+    kids += [("b", "/tabs")] if tabs else []
+    kids += [("b", "/dlg")] if dialog else []
+    nodes[("b", "/frame")] = {"role": 23, "name": "Forgejo - Chromium", "children": kids}
+    return FakeBus(nodes, toolkits={"b": "Chromium"}), ("b", "/frame")
+
+
+def test_a_page_read_leaves_the_browser_chrome_out():
+    bus, root = _browser()
+    report = {}
+    els, truncated = a11y.find_elements(bus, *root, page_only=True, report=report)
+    assert [e["name"] for e in els] == ["Home", "Submit"]
+    assert report["chrome"] == 5  # Close, Back, the address bar, the tab, New Tab
+    assert truncated is False
+
+
+def test_without_page_only_the_chrome_stays_in_walk_order():
+    bus, root = _browser()
+    els, _ = a11y.find_elements(bus, *root)
+    assert [e["name"] for e in els] == ["Close", "Back", "Address and search bar", "Home",
+                                        "Submit", "Forgejo - Chromium", "New Tab"]
+
+
+@pytest.mark.parametrize("parts", [{"toolbar": False, "tabs": False}, {"doc": False}])
+def test_nothing_is_left_out_without_both_a_page_and_a_tab_strip_or_toolbar(parts):
+    # an Electron app has a page and no toolbar; a browser's own settings
+    # window can have a toolbar and no page: either way every control stays,
+    # in walk order
+    bus, root = _browser(**parts)
+    report = {}
+    els, _ = a11y.find_elements(bus, *root, page_only=True, report=report)
+    full, _ = a11y.find_elements(_browser(**parts)[0], *root)
+    assert [e["name"] for e in els] == [e["name"] for e in full]
+    assert report["chrome"] == 0
+
+
+def test_a_dialog_the_browser_draws_over_the_page_stays():
+    bus, root = _browser(dialog=True)
+    els, _ = a11y.find_elements(bus, *root, page_only=True)
+    assert [e["name"] for e in els] == ["Home", "Submit", "Leave"]
+
+
+def test_held_chrome_goes_back_in_order_and_under_the_cap():
+    bus, root = _browser(toolbar=False, tabs=False)
+    els, _ = a11y.find_elements(bus, *root, page_only=True, max_results=3)
+    assert [e["name"] for e in els] == ["Close", "Back", "Home"]
+
+
+@pytest.mark.parametrize("needle", ["release notes", "RELEASE_NOTES", "release - notes",
+                                    "notes-1.4"])
+def test_a_name_search_folds_case_spaces_hyphens_and_underscores(needle):
+    bus, root = _tree()
+    bus.nodes[("app", "/save")]["name"] = "release-notes-1.4.md"
+    els, _ = a11y.find_elements(bus, *root, name=needle)
+    assert [e["name"] for e in els] == ["release-notes-1.4.md"]
+
+
+def test_a_name_of_only_separators_is_matched_as_it_is():
+    bus, root = _tree()
+    bus.nodes[("app", "/save")]["name"] = "a - b"
+    assert [e["name"] for e in a11y.find_elements(bus, *root, name="-")[0]] == ["a - b"]
+    assert a11y.find_elements(bus, *root, name="_")[0] == []
+
+
+def test_same_name_folds_like_a_search():
+    assert a11y.same_name("Release notes", "release-notes")
+    assert not a11y.same_name("Release notes", "release notes 2")
+    assert a11y.same_name("-", "-") and not a11y.same_name("-", "_")
+
+
+def test_an_empty_search_reports_a_loading_page_and_the_nearest_names():
+    bus, root = _browser()
+    bus.nodes[("b", "/doc")]["states"] = ALL_STATES | {a11y._STATE_BUSY}
+    report = {}
+    els, _ = a11y.find_elements(bus, *root, name="submt", report=report)
+    assert els == []
+    assert report["busy"] is True
+    assert report["near"][0] == "Submit"
+
+
+def test_an_empty_search_on_a_loaded_page_is_not_loading():
+    bus, root = _browser()
+    report = {}
+    a11y.find_elements(bus, *root, name="nothing like it at all", report=report)
+    assert report == {"chrome": 0, "busy": False, "near": []}
+
+
+def test_a_search_that_finds_something_reports_no_miss():
+    bus, root = _browser()
+    report = {}
+    a11y.find_elements(bus, *root, name="home", report=report)
+    assert report == {"chrome": 0}
+
+
+def test_nearest_names_are_best_first_and_nothing_far_off():
+    names = ["Releases", "Release notes 1.3", "Settings", "Commit changes", "Notes"]
+    near = a11y.nearest_names("release notes", names)
+    assert near[0] == "Release notes 1.3"
+    assert "Settings" not in near and "Commit changes" not in near
+    assert len(a11y.nearest_names("x", ["x1", "x2", "x3", "x4", "x5", "x6", "x7"])) == 5
+
+
+def test_nearest_names_never_offer_a_text_fields_contents():
+    # a text area's accessible name can be what was typed into it (a
+    # contenteditable's static text): only control, label, heading and row
+    # names are offered
+    bus, root = _tree()
+    bus.nodes[("app", "/frame")]["children"].append(("app", "/typed"))
+    bus.nodes[("app", "/typed")] = {"role": 61, "name": "my secret draft", "children": [],
+                                    "extent": (0, 0, 10, 10), "states": ALL_STATES}
+    report = {}
+    a11y.find_elements(bus, *root, name="my secret drafts", report=report)
+    assert report["near"] == []

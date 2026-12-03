@@ -6,6 +6,35 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A name that matches nothing in `ui` or `click_ui` now says when the page
+  is still loading (its web document reports busy), and lists up to 5 of
+  the names the read found that are most like it. `click_ui` sends those
+  names in a second block, so its first line stays the plain miss.
+
+### Changed
+
+- In a browser window (Chromium, Firefox), `ui` without a name, and
+  `then='ui'`, list the page only. The browser's own tabs, toolbar and
+  address bar are left out, and a short note says that `ui(name=...)`
+  still finds them. They were about 40% of the characters in the Chromium
+  `ui` replies of the December benchmark runs. `marks` still numbers every
+  control.
+- The note that a window is not on screen comes once per window in a
+  server session, not on every read of it. One benchmark round had it 48
+  times.
+- Names in `ui`, `marks` and `click_ui` match with case, spaces, hyphens
+  and underscores counting alike, so "release notes" finds
+  "release-notes-1.4.md".
+
+### Fixed
+
+- A `click_ui` step in a `sequence` that hit an ambiguous name wrote its
+  candidates, field values included, as Python object text into the
+  sequence's first line, which is the line a journal records. A step now
+  reports its first line only.
+
 ## [0.16.1] - 2026-11-30
 
 ### Fixed

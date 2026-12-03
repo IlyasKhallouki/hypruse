@@ -59,6 +59,11 @@ they are visible; screenshot when visibility matters.
 | wait for something to happen | `hypruse wait_for window_open --match firefox` | instead of sleep |
 | click, type, enter as one process | `hypruse sequence '[...]'` | one round-trip; stops on an unexpected structural change |
 
+In a browser window, `ui` without `--name` lists the page only; `--name`
+still finds the tabs, toolbar and address bar. A name matches with case,
+spaces, hyphens and underscores counting alike, and a miss lists the nearest
+names it read.
+
 ## The loop: see, act, verify
 
 1. See: `desktop`, then `ui` or `screenshot --window ADDR` of the one window

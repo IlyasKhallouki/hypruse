@@ -764,7 +764,7 @@ def test_a_press_in_a_window_its_tree_cannot_tell_apart_is_refused(wired_bg):
 
 
 def test_ui_read_hands_out_controls_only_from_a_proven_frame(wired_bg, monkeypatch):
-    def find(bus, s_, p, name="", actionable=True, max_results=60):
+    def find(bus, s_, p, name="", actionable=True, max_results=60, **_):
         return ([{"role": "push button", "name": "Save", "extent": (10, 10, 20, 20),
                   "clickable": True, "svc": s_, "path": p + "/save"}], False)
 
@@ -1102,7 +1102,7 @@ def test_an_unproven_window_with_a_password_field_anywhere_refuses_typing(wired_
 
 
 def test_ui_of_an_unproven_window_says_its_controls_may_be_anothers(wired_bg, monkeypatch):
-    def find(bus, s_, p, name="", actionable=True, max_results=60):
+    def find(bus, s_, p, name="", actionable=True, max_results=60, **_):
         return ([{"role": "push button", "name": "Save", "extent": (10, 10, 20, 20),
                   "clickable": True, "svc": s_, "path": p + "/save"}], False)
 

@@ -187,11 +187,16 @@ hypruse ui [--window ADDR] [--name TEXT] [--all] [--offset N]
 ```
 
 Flags: `--window` (default: the focused window); `--name` keeps elements
-whose accessible name contains TEXT, case-insensitive; `--all` includes
-non-interactive roles (labels, panels) instead of only actionable ones;
-`--offset N` starts at element N. One call lists at most 60 elements, and a
-window with more ends the list with
+whose accessible name contains TEXT, with case, spaces, hyphens and
+underscores counting alike (`release notes` finds `release-notes-1.4.md`);
+`--all` includes non-interactive roles (labels, panels) instead of only
+actionable ones; `--offset N` starts at element N. One call lists at most 60
+elements, and a window with more ends the list with
 `note showing elements 0 to 59; more follow, call ui again with offset=60`.
+
+In a browser window (Chromium, Firefox) a read without `--name` lists the
+page only: the browser's tabs, toolbar and address bar are left out, and a
+note says so. `--name` still finds them (`--name address`).
 
 Output, one element per line, indices from 0:
 
@@ -205,12 +210,16 @@ Output, one element per line, indices from 0:
 Exit codes: 0; 1; 4 when the app exposes no tree or nothing matched, with the
 reason on stdout, for example
 `kitty exposes no accessibility tree; use screenshot + zoom instead` or
-`no elements matching 'Sav' in org.gnome.TextEditor`.
+`no matching 'Sav' elements in org.gnome.TextEditor`. A name that matches
+nothing adds `the page is still loading` when the page's document says it
+is busy, and a second line with up to 5 of the names it read that are most
+like it: `nearest names: 'Save', 'Save as'`.
 
-A window that is not on screen (a hidden workspace, an inactive tab) ends
-with a `note 0x... is not on screen (...)` line: its points are inside the
-window, not on what the human sees, so press its controls with `click_ui`
-and never aim `pointer` at them.
+The first read of a window that is not on screen (a hidden workspace, an
+inactive tab) ends with a `note 0x... is not on screen (...)` line, once
+per window in a server session: its points are inside the window, not on
+what the human sees, so press its controls with `click_ui` and never aim
+`pointer` at them.
 
 Notes: `@x,y` is the exact global click point. `value` is the typed text of
 an entry or a spinner's number, `percent` a slider's position, `checked` a
@@ -482,8 +491,9 @@ hypruse click_ui NAME|--mark N [--window ADDR] [--index I] --value N | --text TE
 
 Plus `--background` / `--foreground`, `--then`, `--dry-run`, `--json`. Exactly one of `NAME` or `--mark`.
 `NAME` is matched against the window's accessible names, exact match
-preferred, substring otherwise; `--index` is 0-based into the candidate list
-an ambiguous call printed. `--mark N` clicks a number from the last `marks`
+preferred, substring otherwise, folded as `ui --name` folds them; `--index`
+is 0-based into the candidate list an ambiguous call printed. A name that
+matches nothing prints the miss, then the nearest names on a second line. `--mark N` clicks a number from the last `marks`
 capture.
 
 Output:

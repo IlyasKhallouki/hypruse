@@ -251,3 +251,97 @@ def test_the_ui_schema_and_the_cli_offer_offset():
     assert schema["properties"]["offset"]["default"] == 0
     ns = verbs.build_parser().parse_args(["ui", "--offset", "60"])
     assert verbs.normalize("ui", ns)[0] == {"offset": 60}
+
+
+@pytest.fixture
+def browser(wired):
+    """The window is a Chromium browser's; records what each read asked."""
+    wired.setattr(srv.a11y, "app_for_pid", lambda *a: ("a", "/root"))
+    clients = [{"address": "0xw", "pid": 42, "at": [100, 200], "size": [400, 200],
+                "class": "chromium-browser", "title": "T"}]
+    wired.setattr(srv.hyprctl, "query",
+                  lambda cmd: clients if cmd == "clients" else {"address": "0xw"})
+    state = {"asked": [], "report": {}, "found": _buttons(2)}
+
+    def find(*a, page_only=False, report=None, name="", **k):
+        state["asked"].append(page_only)
+        report.update(state["report"])
+        return [dict(e, svc="a", path=f"/{i}") for i, e in enumerate(state["found"])], False
+
+    wired.setattr(srv.a11y, "find_elements", find)
+    return state
+
+
+def test_an_unfiltered_read_of_a_browser_leaves_its_chrome_out_and_says_so(browser):
+    browser["report"] = {"chrome": 14}
+    out = srv.ui(window="0xw")
+    assert browser["asked"] == [True]
+    assert out[-1] == {"note": srv._CHROME_NOTE}
+    assert "ui(name=...) finds them" in srv._CHROME_NOTE
+
+
+def test_a_read_by_name_and_a_non_browser_keep_the_chrome(browser, wired):
+    srv.ui(window="0xw", name="Address")
+    srv._ui_read("0xw", handles=True)  # marks and click_ui keep every control
+    clients = [{"address": "0xw", "pid": 42, "at": [100, 200], "size": [400, 200],
+                "class": "thunderbird", "title": "T"}]
+    wired.setattr(srv.hyprctl, "query",
+                  lambda cmd: clients if cmd == "clients" else {"address": "0xw"})
+    srv.ui(window="0xw")
+    assert browser["asked"] == [False, False, False]
+
+
+def test_an_empty_search_says_the_page_is_loading_and_names_the_nearest(browser):
+    browser["found"] = []
+    browser["report"] = {"chrome": 0, "busy": True, "near": ["Release notes 1.3", "x" * 70]}
+    out = srv.ui(window="0xw", name="release notes 1.4")
+    head, near = out.split("\n")
+    assert head == "no matching 'release notes 1.4' elements in chromium-browser; " \
+                   "the page is still loading"
+    assert near == f"nearest names: 'Release notes 1.3', '{'x' * 57}...'"
+
+
+def test_click_ui_sends_the_nearest_names_after_its_head_line(browser):
+    browser["found"] = []
+    browser["report"] = {"chrome": 0, "busy": False, "near": ["Commit changes"]}
+    out = srv.click_ui(window="0xw", name="Commit change5")
+    assert out[0].text == "no matching 'Commit change5' elements in chromium-browser"
+    assert out[1].text == "nearest names: 'Commit changes'"
+    from hypruse import verbs
+    assert verbs.exit_for("click_ui", out) == verbs.EXIT_NORESULT
+
+
+def test_a_miss_with_nothing_near_stays_one_line(browser):
+    browser["found"] = []
+    browser["report"] = {"chrome": 0, "busy": False, "near": []}
+    assert srv.click_ui(window="0xw", name="Zzz") == \
+        "no matching 'Zzz' elements in chromium-browser"
+
+
+def test_click_ui_prefers_the_exact_name_folded(browser, wired):
+    browser["found"] = [
+        {"role": "link", "name": "Release notes draft", "extent": (10, 20, 8, 8),
+         "clickable": True},
+        {"role": "link", "name": "Release notes", "extent": (10, 60, 8, 8), "clickable": True},
+    ]
+    wired.setattr(srv.bg, "decide", lambda *a: False)
+    clicked = []
+    wired.setattr(srv.hinput, "check_free", lambda: None)
+    wired.setattr(srv.hinput, "click", lambda x, y, **k: clicked.append((x, y)))
+    for guard in ("guard_seat", "guard_client", "guard_auth_client", "guard_session_lock",
+                  "guard_covering_layer", "check_click_point", "remember_seat"):
+        wired.setattr(srv.trust, guard, lambda *a, **k: None)
+    wired.setattr(srv.hyprctl, "dispatch", lambda *a: None)
+    wired.setattr(srv.time, "sleep", lambda s: None)
+    out = srv.click_ui(window="0xw", name="release-notes")
+    assert "Release notes'" in out and clicked == [(114, 264)]
+
+
+def test_the_hidden_window_note_comes_once_per_window(wired):
+    wired.setattr(srv.a11y, "app_for_pid", lambda *a: ("a", "/root"))
+    wired.setattr(srv.a11y, "find_elements", lambda *a, **k: (_buttons(1), False))
+    wired.setattr(srv.shot, "_hidden_reason", lambda c, m, cl=None: "its workspace is hidden")
+    wired.setattr(srv.hyprctl, "batch_query", lambda cmds: [[], []])
+    first, second = srv.ui(window="0xw"), srv.ui(window="0xw")
+    assert "not on screen" in first[-1]["note"]
+    assert all("note" not in e for e in second)

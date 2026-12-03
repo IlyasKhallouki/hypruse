@@ -179,3 +179,10 @@ def session_switch_untouched(monkeypatch):
 
     monkeypatch.setattr(a11y, "session_switch", lambda: None)
     monkeypatch.setattr(a11y, "set_session_switch", no_write)
+
+
+@pytest.fixture(autouse=True)
+def hidden_note_unsaid(monkeypatch):
+    """No window has had its not-on-screen note yet: the server says it once
+    a session, and each test is a session of its own."""
+    monkeypatch.setattr(server, "_hidden_noted", set())

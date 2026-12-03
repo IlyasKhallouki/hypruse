@@ -470,6 +470,33 @@ _UNSURE = ("its accessibility tree cannot tell which window is {addr} (another w
 # the last one shown, with nothing to say so.
 UI_PAGE = 60
 
+# Window classes of browsers, whose own tabs, toolbar and address bar an
+# unfiltered read leaves out once the tree shows a page and a tab strip or
+# toolbar. Not an Electron app (all page) or Thunderbird (panes, no page).
+_BROWSER_CLASSES = ("chrom", "brave", "vivaldi", "edge", "opera", "thorium", "cromite",
+                    "helium", "firefox", "librewolf", "floorp", "waterfox", "zen",
+                    "mullvad", "torbrowser", "tor browser", "icecat")
+_CHROME_NOTE = "the browser's tabs, toolbar and address bar are left out: ui(name=...) finds them"
+
+
+def _browser(cls: str) -> bool:
+    return any(b in cls.lower() for b in _BROWSER_CLASSES)
+
+
+def _missed(report: dict[str, Any]) -> str:
+    """What an empty read can add: a page still loading, the nearest names."""
+    tail = ""
+    if report.get("busy"):
+        tail += "; the page is still loading"
+    if report.get("chrome"):
+        tail += f"; {_CHROME_NOTE}"
+    near = [n if len(n) <= 60 else n[:57] + "..." for n in report.get("near") or []]
+    if near:
+        # on a line of its own: click_ui sends it as a second block, since a
+        # journal records an action's first line and these are what the app shows
+        tail += "\nnearest names: " + ", ".join(repr(n) for n in near)
+    return tail
+
 
 def _ui_read(
     window: str = "", name: str = "", actionable: bool = True, handles: bool = False,
@@ -494,9 +521,11 @@ def _ui_read(
         exact = _proven_frame(bus, client, app)
         frame = exact or frame
         # one element past the page says whether another page follows
+        report: dict[str, Any] = {}
         elements, truncated = a11y.find_elements(
             bus, frame[0], frame[1], name=name, actionable=actionable,
             max_results=offset + UI_PAGE + 1,
+            page_only=not name and not handles and _browser(cls), report=report,
         )
     except a11y.A11yError as exc:
         return f"accessibility read failed: {exc}; use screenshot + zoom instead"
@@ -546,13 +575,15 @@ def _ui_read(
         if more:
             tail += (f"; more follow and may still have controls, {nxt}" if dropped
                      else f"; more follow, {nxt}")
-        return f"no {what} elements in {cls}{where}{tail}"
+        return f"no {what} elements in {cls}{where}{tail}{_missed(report)}"
     left_out = f", {dropped} of them left out because they {outside}" if dropped else ""
     if exact is None and not handles:
         out.append({"note": "these controls may be another window's: "
                             + _UNSURE.format(addr=client["address"], cls=cls)})
     if truncated and not handles:
         out.append({"note": cut})
+    if report.get("chrome"):
+        out.append({"note": _CHROME_NOTE})
     if more and not handles:
         out.append({"note": f"showing elements {offset} to {offset + len(page) - 1}"
                             f"{left_out}; more follow, {nxt}"})
@@ -570,7 +601,11 @@ def ui(
     with GLOBAL click points, so you can target a control by NAME with no
     screenshot and no pixel guessing. `window` is an address from desktop
     (default: the focused window). `name` filters to elements whose
-    accessible name contains it (case-insensitive); `actionable` (default)
+    accessible name contains it (case, spaces, hyphens and underscores
+    count alike); a name that matches nothing says when the page is still
+    loading and lists the nearest names. In a browser, a read without a
+    name lists the page and leaves the browser's own tabs, toolbar and
+    address bar out (a name still finds them). `actionable` (default)
     keeps only interactive roles (buttons, entries, menu items, ...); with
     a `name` that matches none of those, it keeps named elements in other
     roles that have an accessibility action (a web app's list row), with
@@ -597,17 +632,26 @@ def ui(
     return view
 
 
+# windows whose ui reads already said they are not on screen: said once a
+# session, since it was the same note on every read of a background window
+_hidden_noted: set[str] = set()
+
+
 def _with_hidden_note(window: str, view: list[Any] | str) -> list[Any] | str:
-    """A ui view, plus a note when the window is not on screen. Its points
-    are where its controls sit inside it, and the screen at those points
-    shows something else, usually the human's own window, which a pointer
-    click there would hit. Background mode makes such windows common."""
+    """A ui view, plus a note the first time a window is read while not on
+    screen. Its points are where its controls sit inside it, and the screen
+    at those points shows something else, usually the human's own window,
+    which a pointer click there would hit. Background mode makes such
+    windows common."""
     if isinstance(view, list):
         with contextlib.suppress(Exception):
             client = _resolve_window(window)
+            if client["address"] in _hidden_noted:
+                return view
             monitors, clients = hyprctl.batch_query(["monitors", "clients"])
             reason = shot._hidden_reason(client, monitors, clients)
             if reason is not None:
+                _hidden_noted.add(client["address"])
                 tail = "." if READONLY else (
                     ", so press its controls with click_ui; a pointer click at these "
                     "points would land on whatever is on screen there"
@@ -1387,8 +1431,11 @@ def click_ui(
         client = _resolve_window(window)
         elements = _ui_read(client["address"], name=name, handles=True)
         if isinstance(elements, str):
-            return elements
-        exact = [e for e in elements if e["name"].lower() == name.lower()]
+            head, _, near = elements.partition("\n")
+            # the nearest names go in a block of their own: a journal keeps
+            # the first, and names are what the app shows
+            return [_text(head), _text(near)] if near else head
+        exact = [e for e in elements if a11y.same_name(e["name"], name)]
         pool = exact or elements
         if index >= 0:
             if index >= len(pool):
@@ -3398,6 +3445,11 @@ def sequence(
                 stopped = f"step {i} raised: {exc}"
                 break
             label = step.get("action") or step.get("event") or ""
+            if isinstance(res, list) and res and hasattr(res[0], "text"):
+                # a step's head line only: the blocks after it (a miss's
+                # nearest names, ambiguous candidates with their values) are
+                # for a direct call, and this text is the sequence's head
+                res = res[0].text
             results.append(f"[{i}] {step.get('op')} {label}: {res}".rstrip())
             prev_expected = _step_expected_signatures(step)
             if _step_may_switch_workspace(step):
@@ -3488,7 +3540,9 @@ _READONLY_DOCS = {
     with GLOBAL coordinates, so you can read an app's controls and their
     state by NAME with no screenshot and no pixel guessing. `window` is an
     address from desktop (default: the focused window). `name` filters to
-    elements whose accessible name contains it (case-insensitive);
+    elements whose accessible name contains it (case, spaces, hyphens and
+    underscores count alike; a miss lists the nearest names); in a browser,
+    a read without a name leaves the browser's own tabs and toolbar out;
     `actionable` (default) keeps only interactive roles (buttons, entries,
     menu items, ...); with a `name` that matches none of those, it keeps
     named elements in other roles that have an accessibility action (a web
