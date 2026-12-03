@@ -1636,12 +1636,11 @@ def test_a_document_that_refuses_its_attributes_is_not_called_the_placeholder():
     assert "placeholder" not in report
 
 
-# --- GTK 4 controls by keys: the focus chain ------------------------------------
+# --- GTK 4 controls: the parent's role (a dropdown's button) ---------------------
 
 
 def _form():
-    """A GTK 4 form: a frame holding a box of focusable controls, one of
-    them a multi-line text field, and a label that takes no focus."""
+    """A GTK 4 form: a frame holding a box of controls."""
     F, BOX = ("app", "/frame"), ("app", "/box")
     kids = {
         ("app", "/name"): {"role": 61, "states": {11, 24}},
@@ -1655,28 +1654,6 @@ def _form():
     for node, info in kids.items():
         nodes[node] = {**info, "children": [], "parent": list(BOX)}
     return FakeBus(nodes), F
-
-
-def test_the_focus_chain_lists_focusable_controls_in_tree_order():
-    bus, frame = _form()
-    chain, complete = a11y.focus_chain(bus, *frame)
-    assert complete
-    assert [n["path"] for n in chain] == ["/name", "/cobalt", "/notes", "/term"]  # not the frame
-    assert [n["takes_tab"] for n in chain] == [False, False, True, True]
-    assert chain[1]["parent"] == ("app", "/box") and chain[1]["role"] == 7
-
-
-def test_the_focused_control_is_read_in_one_batch():
-    bus, frame = _form()
-    chain, _ = a11y.focus_chain(bus, *frame)
-    calls = []
-    many = bus.call_many
-    bus.call_many = lambda c: calls.append(len(c)) or many(c)
-    assert a11y.focused_among(bus, chain) == 1
-    assert calls == [4]
-    bus.nodes[("app", "/cobalt")]["states"].discard(12)  # GTK 4 in a window without the keyboard
-    assert a11y.focused_among(bus, chain) is None
-    assert a11y.focused_among(bus, []) is None
 
 
 def test_a_parent_role_is_read_through_the_parent_property():

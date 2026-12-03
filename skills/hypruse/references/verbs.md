@@ -627,31 +627,17 @@ A check box or slider the app did not change ends `; no change seen`, and a
 press that closed the window ends `; the window closed`. A button or a
 focused field has no value to read back, so check its effect with `ui`.
 
-A GTK 4 check box or radio button has no accessibility action, so in the
-background it gets keys sent to that window alone: Tab to it (a radio: Tab
-into its group, then the arrow keys to it, which select the radios they
-pass), then space. After each key hypruse reads which of the window's
-focusable controls reports focus, in one batch, with no event listener on
-the app. space goes only to the control when it reads focused, and the
-check is read back:
-
-```
-toggled check box 'Cobalt' in org.example.Form with 3 keys sent to that window alone (Tab to it, then space; no pointer, the human's focus untouched); now: checked=true
-```
-
-GTK 4 reports the focus only while its window has the keyboard, which
-sendshortcut gives it for the keys alone. When it reports none after a Tab,
-the call stops and says how many keys went (they moved the app's own focus,
-nothing was toggled); ask the human. A way to the control that crosses a
-multi-line text field (where Tab types a tab), or a window with one when
-the focus is unknown, is refused before any key. A GTK 4 dropdown, and the
-button inside it, are refused: its list opens as a popup that takes the
+A GTK 4 check box or radio button has no accessibility action, and keys
+cannot be aimed at it in the background: GTK 4 drops its focus as soon as
+sendshortcut hands the keyboard back, so nothing can read where a Tab went.
+It is refused before any key is sent. A GTK 4 dropdown, and the button
+inside it, are refused too: its list opens as a popup that takes the
 human's keyboard until it closes.
 
 Refused in the
 background (exit 3), besides the trust layers: a right or double click, a
-control with no accessibility action (other than a GTK 4 check box or
-radio), a GTK 4 dropdown, a control in a window whose app has
+control with no accessibility action (a GTK 4 check box or radio among
+them), a GTK 4 dropdown, a control in a window whose app has
 another window of the same title or size (the tree cannot tell them apart),
 focusing a field in GTK 4 (it does not allow it), and focusing a GTK 2 or 3
 field (or one whose toolkit cannot be read) while Hyprland's
@@ -705,8 +691,7 @@ Notes: on the human's window the coordinate comes from the tree, the window
 is focused first, and the click goes through the real pointer, so it is
 visible and journaled like any other. In the background only a plain left
 click exists, as the control's own accessibility action: `--button
-right|middle`, `--double` and a control with no accessibility action (other
-than a GTK 4 check box or radio) are refused (exit 3). Refused (exit 3): a launcher or on-screen keyboard layer covering
+right|middle`, `--double` and a control with no accessibility action are refused (exit 3). Refused (exit 3): a launcher or on-screen keyboard layer covering
 the point (the refusal ends `To click the layer deliberately, use `pointer`.`;
 or dismiss it first), a
 locked session, confinement, an authentication dialog. `--then ui` reads the

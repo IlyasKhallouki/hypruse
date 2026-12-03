@@ -99,10 +99,9 @@ background: their cursor, keyboard focus and workspace stay where they are.
   workspace on Hyprland 0.57+; the result says `a file chooser opened on
   workspace N`. Work in it there with `click_ui` and `keyboard --window`.
 - A GTK 4 check box or radio button has no accessibility action, so
-  `click_ui` reaches it with Tab and space sent to that window alone and
-  reads the check back. When it refuses (GTK reported no focus, or a
-  multi-line text field lies on the way), ask the user. A GTK 4 dropdown
-  is refused in the background: its list takes the human's keyboard.
+  `click_ui` refuses it in the background before any key: ask the user, or
+  pass `background=false` when they expect it. A GTK 4 dropdown is refused
+  in the background too: its list takes the human's keyboard.
 - GTK 4 positions in `ui` and `marks` can sit up to about 25 px up and
   left of the drawn controls: press them with `click_ui`, never the
   pointer.

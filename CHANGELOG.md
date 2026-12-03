@@ -54,21 +54,6 @@ All notable changes to this project are documented here. The format follows
   the CLI has `hypruse wait_for ui --match NAME [--window ADDR] [--gone]`.
   Use it instead of reading `ui` again and again until a page shows a
   control.
-- `click_ui` presses a GTK 4 check box or radio button in a window you
-  are not in. GTK 4 gives these no accessibility action, so the press used
-  to be refused. hypruse now sends Tab, then space, to that window alone
-  with `sendshortcut`; a radio is reached through its group with the arrow
-  keys, which select the radios they pass. After each key it reads which
-  of the window's controls reports focus, in one batch and with no event
-  listener on your apps. Space goes only to the control when it reads
-  focused, and the check is read back. GTK 4 reports the focus only while
-  its window has the keyboard, which `sendshortcut` gives it for the keys
-  alone, so when it reports none after a Tab the call stops and says so
-  instead of guessing. A way to the control that crosses a multi-line text
-  field, where Tab types a tab, is refused before any key. This has not
-  been tried on a live desktop yet. A GTK 4 dropdown, and the button inside
-  it, stay refused: its list opens as a popup that takes your keyboard
-  until it closes.
 - `pointer(action="scroll")` aimed at a window you are not in, with the new
   `window=` or a `shot=` of that window, scrolls it in the background. It
   sets the window's vertical scroll bar through accessibility, by about
@@ -268,6 +253,13 @@ All notable changes to this project are documented here. The format follows
   typed then went to it. The MCP server now also reads Hyprland's focus
   events since the action and ends the result with a `WARNING` naming the
   window that took your focus.
+- `click_ui` on a GTK 4 dropdown in a window you are not in pressed the
+  button inside it, and its list opened as a popup that takes your
+  keyboard until it closes. A GTK 4 dropdown, and the button inside it,
+  are now refused in the background. A GTK 4 check box or radio button
+  stays refused there too: it has no accessibility action, and GTK 4
+  drops its focus as soon as `sendshortcut` hands the keyboard back, so
+  keys cannot be aimed at it.
 
 ## [0.16.1] - 2026-11-30
 
