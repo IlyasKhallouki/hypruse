@@ -93,8 +93,8 @@ hypruse ui --window $W
 # (exit 4)
 
 hypruse screenshot --window $W
-# /run/user/1000/hypruse/shot-1757770000000.jpg
-# {"geometry":[7,7,950,1066],"scale":1.0,"image":[950,1066],"format":"jpeg","path":"/run/user/1000/hypruse/shot-1757770000000.jpg"}
+# /run/user/1000/hypruse/shot-1757770000000-000000.jpg
+# {"geometry":[7,7,950,1066],"scale":1.0,"image":[950,1066],"format":"jpeg","path":"/run/user/1000/hypruse/shot-1757770000000-000000.jpg"}
 ```
 
 Read the image file. Estimate by proportion: the gear sits about 92% across
@@ -104,8 +104,8 @@ That is a full-window estimate, good to tens of pixels: zoom, do not click.
 
 ```bash
 hypruse zoom 881 50 --window $W
-# /run/user/1000/hypruse/shot-1757770000210.jpg
-# {"geometry":[477,7,480,360],"scale":1.0,"image":[480,360],"format":"jpeg","path":"/run/user/1000/hypruse/shot-1757770000210.jpg","target":"zoom","point":[881,50]}
+# /run/user/1000/hypruse/shot-1757770000210-000001.jpg
+# {"geometry":[477,7,480,360],"scale":1.0,"image":[480,360],"format":"jpeg","path":"/run/user/1000/hypruse/shot-1757770000210-000001.jpg","target":"zoom","point":[881,50]}
 ```
 
 The box was clamped to the window, so the point is not at the image center:
@@ -115,8 +115,8 @@ pixel (408, 44), so `global = (477 + 408, 7 + 44) = (885, 51)`.
 ```bash
 hypruse pointer click 885 51 --then screenshot
 # click ok; cursor now at (885, 51)
-# /run/user/1000/hypruse/shot-1757770000640.jpg
-# {"geometry":[0,0,1920,1080],"scale":1.0,"image":[1920,1080],"format":"jpeg","path":"/run/user/1000/hypruse/shot-1757770000640.jpg","stable":true}
+# /run/user/1000/hypruse/shot-1757770000640-000003.jpg
+# {"geometry":[0,0,1920,1080],"scale":1.0,"image":[1920,1080],"format":"jpeg","path":"/run/user/1000/hypruse/shot-1757770000640-000003.jpg","stable":true}
 ```
 
 Read the new capture and confirm the settings panel is open. On a scale 1.5

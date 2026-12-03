@@ -302,7 +302,18 @@ def _bring_forward(c: dict[str, Any], reason: str = "") -> str:
         )
     if _readonly():
         return "ask the human to bring it on screen"
-    return f"bring it on screen with hypr(action='focus_window', target='{c['address']}')"
+    return (f"bring it on screen with hypr(action='focus_window', target='{c['address']}'), "
+            "which takes over the human's screen")
+
+
+def _hidden_hint(c: dict[str, Any], reason: str, see: str) -> str:
+    """What to do with a window that is not on screen: first the tools that
+    work on it where it is and leave the human's screen alone, then, for
+    `see` (what the pixels are wanted for), bringing it forward."""
+    if _readonly():
+        return f"Read its controls with ui; {see}, {_bring_forward(c, reason)}"
+    return (f"Act on it where it is with click_ui and keyboard(window='{c['address']}'), "
+            f"which leave the human's screen alone; {see}, {_bring_forward(c, reason)}")
 
 
 def _not_shown(
@@ -312,8 +323,8 @@ def _not_shown(
     again cannot help (no -T, no window id): capture_stable stops on it."""
     cls = CaptureRefused if final else ScreenshotError
     return cls(
-        f"window {c['address']} is not shown ({reason}), and {why}. To see it, "
-        f"{_bring_forward(c, reason)}."
+        f"window {c['address']} is not shown ({reason}), and {why}. "
+        f"{_hidden_hint(c, reason, 'to see it')}."
     )
 
 
@@ -509,9 +520,9 @@ def capture(
     meta["coords"] = "click a target at global = geometry[:2] + image_pixel / scale"
     if meta.get("visible") is False:
         meta["coords"] += (
-            f"; but the window is not on screen ({hidden}), so {_bring_forward(c, hidden)} "
-            "and capture again before clicking: these coordinates now point at "
-            "whatever is shown there, and bringing it forward can move it"
+            f"; but the window is not on screen ({hidden}), so these coordinates point at "
+            f"whatever is shown there. {_hidden_hint(c, hidden, 'to click by pixels')}, "
+            "then capture again before clicking, since bringing it forward can move it"
         )
         # Hyprland marks a window on a hidden workspace suspended, and many
         # apps (kitty, ghostty) stop drawing while suspended

@@ -136,7 +136,10 @@ Flags: `--window` captures one window (`active` for the focused one; the
 cheapest way to read one app). With grim 1.5+ on Hyprland 0.54+ that is the
 window itself, even on a hidden workspace, where it may show how the app last
 looked; otherwise a crop of the screen (`source: screen`), and a hidden window
-is refused. Refused while the session is locked. `--region` captures an arbitrary global
+is refused. The metadata of a hidden window's capture says to act on it
+where it is with `click_ui` and `keyboard --window`; `hypr focus_window`
+brings it on screen but takes over the human's screen. Refused while the
+session is locked. `--region` captures an arbitrary global
 rectangle; `--scale` 0.1-1.0 is a deliberate downscale, normally unset;
 `--stable` waits up to 2 s until two consecutive frames match, so a capture
 right after an action is not mid-animation; `--lossless` writes PNG instead
@@ -145,8 +148,8 @@ of JPEG q90; `--out` moves the file.
 Output:
 
 ```
-/run/user/1000/hypruse/shot-1757770000000.jpg
-{"geometry":[7,7,950,1066],"scale":1.0,"image":[950,1066],"format":"jpeg","path":"/run/user/1000/hypruse/shot-1757770000000.jpg"}
+/run/user/1000/hypruse/shot-1757770000000-000000.jpg
+{"geometry":[7,7,950,1066],"scale":1.0,"image":[950,1066],"format":"jpeg","path":"/run/user/1000/hypruse/shot-1757770000000-000000.jpg"}
 ```
 
 Exit codes: 0, 1.
@@ -168,8 +171,8 @@ when given; `--stable`, `--lossless`, `--out` as for `screenshot`.
 Output:
 
 ```
-/run/user/1000/hypruse/shot-1757770000210.jpg
-{"geometry":[477,7,480,360],"scale":1.0,"image":[480,360],"format":"jpeg","path":"/run/user/1000/hypruse/shot-1757770000210.jpg","target":"zoom","point":[881,50]}
+/run/user/1000/hypruse/shot-1757770000210-000001.jpg
+{"geometry":[477,7,480,360],"scale":1.0,"image":[480,360],"format":"jpeg","path":"/run/user/1000/hypruse/shot-1757770000210-000001.jpg","target":"zoom","point":[881,50]}
 ```
 
 Exit codes: 0, 1.
@@ -234,8 +237,8 @@ Flags: `--window` (default: focused); `--name` filters the marked controls;
 Output: the two capture lines, then the legend as `ui` lines numbered from 1:
 
 ```
-/run/user/1000/hypruse/shot-1757770000777.jpg
-{"geometry":[7,7,950,1066],"scale":1.0,"image":[950,1066],"format":"jpeg","path":"/run/user/1000/hypruse/shot-1757770000777.jpg","target":"marks"}
+/run/user/1000/hypruse/shot-1757770000777-000002.jpg
+{"geometry":[7,7,950,1066],"scale":1.0,"image":[950,1066],"format":"jpeg","path":"/run/user/1000/hypruse/shot-1757770000777-000002.jpg","target":"marks"}
 [1] push button "Save" @1204,88
 [2] text "Name" @900,140 value="report.txt"
 [3] check box "Remember me" @880,200 checked=true

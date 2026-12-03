@@ -359,6 +359,22 @@ def test_hidden_window_hints_never_promise_the_old_coordinates(monkeypatch):
     assert "focus" not in shown["coords"] and "capture again" not in shown["coords"]
 
 
+def test_a_hidden_window_hint_offers_the_background_tools_before_focus(monkeypatch):
+    # every hidden-window capture told the agent to focus_window, which
+    # takes the human's screen; click_ui and keyboard(window=) work where it is
+    _scene(monkeypatch, [SHOWN, HIDDEN])
+    _, meta = screenshot.capture(window="0xb")
+    coords = meta["coords"]
+    assert "click_ui and keyboard(window='0xb')" in coords
+    assert coords.index("click_ui") < coords.index("focus_window")
+    assert "takes over the human's screen" in coords
+    with pytest.raises(screenshot.ScreenshotError) as e:
+        screenshot.zoom_region(100, 100, window="0xb")
+    msg = str(e.value)
+    assert msg.index("click_ui") < msg.index("focus_window")
+    assert "takes over the human's screen" in msg
+
+
 def test_read_only_hints_do_not_name_tools_that_are_not_there(monkeypatch):
     monkeypatch.setenv("HYPRUSE_READONLY", "1")
     _scene(monkeypatch, [SHOWN, HIDDEN])
