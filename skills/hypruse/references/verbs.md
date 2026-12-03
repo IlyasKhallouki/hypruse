@@ -215,11 +215,11 @@ nothing adds `the page is still loading` when the page's document says it
 is busy, and a second line with up to 5 of the names it read that are most
 like it: `nearest names: 'Save', 'Save as'`.
 
-The first read of a window that is not on screen (a hidden workspace, an
-inactive tab) ends with a `note 0x... is not on screen (...)` line, once
-per window in a server session: its points are inside the window, not on
-what the human sees, so press its controls with `click_ui` and never aim
-`pointer` at them.
+A read of a window that is not on screen (a hidden workspace, an inactive
+tab) ends with a `note 0x... is not on screen (...)` line. The MCP server
+says it once per window; each CLI call is a session of its own and says it
+every time. Its points are inside the window, not on what the human sees,
+so press its controls with `click_ui` and never aim `pointer` at them.
 
 Notes: `@x,y` is the exact global click point. `value` is the typed text of
 an entry or a spinner's number, `percent` a slider's position, `checked` a
@@ -493,8 +493,8 @@ Plus `--background` / `--foreground`, `--then`, `--dry-run`, `--json`. Exactly o
 `NAME` is matched against the window's accessible names, exact match
 preferred, substring otherwise, folded as `ui --name` folds them; `--index`
 is 0-based into the candidate list an ambiguous call printed. A name that
-matches nothing prints the miss, then the nearest names on a second line. `--mark N` clicks a number from the last `marks`
-capture.
+matches nothing prints the miss, then the nearest names on a second line.
+`--mark N` clicks a number from the last `marks` capture.
 
 Output:
 

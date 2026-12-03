@@ -21,9 +21,8 @@ All notable changes to this project are documented here. The format follows
   still finds them. They were about 40% of the characters in the Chromium
   `ui` replies of the December benchmark runs. `marks` still numbers every
   control.
-- The note that a window is not on screen comes once per window in a
-  server session, not on every read of it. One benchmark round had it 48
-  times.
+- The MCP server says a window is not on screen once per window, not on
+  every read of it. One benchmark round had that note 48 times.
 - Names in `ui`, `marks` and `click_ui` match with case, spaces, hyphens
   and underscores counting alike, so "release notes" finds
   "release-notes-1.4.md".
@@ -37,9 +36,10 @@ All notable changes to this project are documented here. The format follows
   what it may show and what to do in one short note instead of two. Every
   field is still there.
 - The tool descriptions are about 38% shorter (9,600 characters, from
-  15,400): a client sends them on every request. They keep every rule:
-  refusals, password fields, the background behaviour, Lua binds. The
-  event names are left to the schema's list.
+  15,400), since a client sends them with every request. The rules stay,
+  among them what to do after a refusal, `allow_auth` for password fields,
+  and what each acting tool does in the background. Event and action names
+  the schema already lists are no longer repeated.
 
 ### Fixed
 
