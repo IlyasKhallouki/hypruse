@@ -36,6 +36,10 @@ All notable changes to this project are documented here. The format follows
   (the tool description has it), and a capture of a hidden window says
   what it may show and what to do in one short note instead of two. Every
   field is still there.
+- The tool descriptions are about 38% shorter (9,600 characters, from
+  15,400): a client sends them on every request. They keep every rule:
+  refusals, password fields, the background behaviour, Lua binds. The
+  event names are left to the schema's list.
 
 ### Fixed
 
