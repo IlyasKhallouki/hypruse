@@ -26,7 +26,18 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal, NoReturn, get_args
 
-from hypruse import __version__, a11y, events, hyprctl, journal, keymap, safety, session, trust
+from hypruse import (
+    __version__,
+    a11y,
+    events,
+    hyprctl,
+    journal,
+    keymap,
+    safety,
+    session,
+    shots,
+    trust,
+)
 from hypruse import background as bg
 from hypruse import clipboard as clip
 from hypruse import input as hinput
@@ -75,11 +86,9 @@ Block on `wait_for` instead of sleeping. `sequence` runs several steps
 in one call and stops if the desktop changes structurally; it misses a
 bare focus change, so give keyboard steps window=.
 
-Coordinates are Hyprland global logical pixels everywhere. Map a
-screenshot pixel back with its metadata: global = geometry[:2] + pixel /
-scale. For small targets: screenshot, estimate the point, `zoom` there,
-re-estimate by proportion on the zoomed image (scale about 1.0), click,
-then screenshot to confirm.
+Coordinates are global logical pixels; for a point read off an image,
+pass shot= with image pixels to `pointer` or `zoom` (zoom in on a small
+target first and click from the zoom's shot).
 
 A refusal says why and what to do instead: follow it rather than
 retrying unchanged. The human shares the cursor and keyboard: finish
@@ -320,6 +329,41 @@ def _package(data: bytes, meta: dict[str, Any]) -> list[Any]:
     ]
 
 
+def _register_shot(meta: dict[str, Any], client: dict[str, Any] | None = None) -> None:
+    """Give a capture its shot id: the server keeps how the image's pixels
+    map to the desktop (shots), the metadata names the id first, and the
+    coordinates line says to pass it. `client` is the window a region
+    capture is of (a zoom with window=). A capture without the private
+    `_shot` record (a test double) gets no id."""
+    info = meta.pop("_shot", None)
+    try:
+        gx, gy, gw, gh = (float(v) for v in meta["geometry"])
+        iw, ih = (int(v) for v in meta["image"])
+        scale = float(meta["scale"])
+    except (KeyError, TypeError, ValueError):
+        return
+    if not isinstance(info, dict) or scale <= 0:
+        return
+    addr, stable_id, rect = meta.get("window") or "", str(info.get("stable_id") or ""), None
+    if addr:
+        rect = (round(gx), round(gy), round(gw), round(gh))
+    elif client is not None:
+        addr, stable_id = client["address"], str(client.get("stableId") or "")
+        rect = (*client["at"], *client["size"])
+    sh = shots.add(
+        kind=str(meta.get("target") or "region"), origin=(gx, gy), size=(gw, gh), scale=scale,
+        image=(iw, ih), window=addr, stable_id=stable_id, window_rect=rect,
+        monitor=str(info.get("monitor") or ""), views=dict(info.get("views") or {}),
+        raw=tuple(str(a) for a in info.get("raw") or ()),
+    )
+    if isinstance(meta.get("coords"), str):
+        meta["coords"] = meta["coords"].replace(
+            shot.COORDS, f"pass shot='{sh.id}' with x,y in this image's pixels")
+    ordered = {"shot": sh.id, **meta}
+    meta.clear()
+    meta.update(ordered)
+
+
 def _deliver_capture(
     window: str = "",
     region: str = "",
@@ -327,9 +371,11 @@ def _deliver_capture(
     extra: dict[str, Any] | None = None,
     stable: bool = False,
     lossless: bool = False,
+    shot_client: dict[str, Any] | None = None,
 ) -> list[Any]:
     data, meta = _grab_env(window, region, scale=scale, stable=stable, lossless=lossless)
     meta.update(extra or {})
+    _register_shot(meta, shot_client)
     trust.notify_capture()  # HYPRUSE_MARK: flash an on-screen notice, rate-limited
     trust.remember_seat()  # a fresh capture re-arms the strict seat guard
     return _package(data, meta)
@@ -345,8 +391,9 @@ def screenshot(
 ) -> list[Any]:
     """Capture the focused monitor, a window (`window`: "active" or an
     address from desktop, cheapest for reading one app), or a `region`
-    "x,y,WxH". Returns the image (or a file path to read) + JSON metadata
-    with geometry/scale for pixel→global mapping. A window on a hidden
+    "x,y,WxH". Returns the image (or a file path to read) + JSON metadata:
+    its `shot` id (pass shot= with x,y in the image's pixels instead of
+    converting them) and geometry/scale. A window on a hidden
     workspace or under another window is still captured as itself
     (metadata `source` "window"; without grim -T a shown window is cropped
     from the screen, `source` "screen", and a hidden one is refused);
@@ -363,6 +410,11 @@ def screenshot(
     return _deliver_capture(window, region, scale=scale, stable=stable, lossless=lossless)
 
 
+def _zoom_box(x: float, y: float, size: str, window: str) -> tuple[int, int, int, int]:
+    # the tools' `shot` parameter hides the screenshot module's name inside them
+    return shot.zoom_region(x, y, size, window)
+
+
 @journal.journaled("observe")
 def zoom(
     x: float,
@@ -371,22 +423,32 @@ def zoom(
     window: str = "",
     stable: bool = False,
     lossless: bool = False,
+    shot: str = "",
 ) -> list[Any]:
     """Native-resolution re-capture around a point: the precision step of
-    the coarse-to-fine loop. Screenshot first, estimate the target's global
-    x,y, zoom there, re-estimate on the zoomed image (scale ~1.0, so
-    global = geometry[:2] + image_pixel), then click. `size` "WxH" in
+    the coarse-to-fine loop. Screenshot first, zoom at the target with
+    `shot` (the screenshot's id) and x,y in its pixels, then click with
+    the zoom's own shot id and x,y in the zoomed image's pixels. Without
+    `shot`, x,y are global. `size` "WxH" in
     logical pixels (default 480x360) is clamped to the screen; `window`
     (an address from desktop, on screen) clamps to that window instead. The metadata
     echoes the requested point back as `point`; `stable=true` waits for
     the frame to settle first; `lossless=true` returns PNG."""
     safety.touch("zoom")
-    rx, ry, rw, rh = shot.zoom_region(x, y, size, window)
+    client = None
+    if shot:
+        sh = shots.get(shot)
+        x, y = shots.to_global(sh, x, y)
+        window = window or sh.window
+    if window:
+        client = _resolve_window(window)
+    rx, ry, rw, rh = _zoom_box(x, y, size, window)
     return _deliver_capture(
         region=f"{rx},{ry},{rw}x{rh}",
         lossless=lossless,
         extra={"target": "zoom", "point": [x, y]},
         stable=stable,
+        shot_client=client,
     )
 
 
@@ -761,6 +823,7 @@ def marks(window: str = "", name: str = "") -> list[Any] | str:
             legend_text,
         ]
     meta["target"] = "marks"
+    _register_shot(meta)
     return [*_package(marked, meta), legend_text]
 
 
@@ -926,8 +989,10 @@ def pointer(
     then: Then = "none",
     allow_auth: bool = False,
     background: bool | None = None,
+    shot: str = "",
 ) -> list[Any] | str:
-    """Mouse in global coordinates. action='move' (x,y) | 'click' (optional
+    """Mouse in global coordinates, or with `shot` (an image's shot id) in
+    that image's pixels, zooms included. action='move' (x,y) | 'click' (optional
     x,y first; button left/right/middle; double=true) | 'drag' (x,y →
     to_x,to_y holding button; the reply cannot tell whether the app took
     the drop, so check it) | 'scroll' (scroll_dy notches, positive =
@@ -950,6 +1015,13 @@ def pointer(
     # already is, so no guard or policy may refuse it: a hold must be endable,
     # and under HYPRUSE_STRICT the human's own mouse moves the seat meanwhile
     ending = action == "up" and x is None and y is None
+    if shot:
+        if x is None or y is None:
+            raise ValueError(f"shot={shot!r} needs x and y in that image's pixels")
+        sh = shots.get(shot)
+        x, y = shots.to_global(sh, x, y)
+        if to_x is not None and to_y is not None:
+            to_x, to_y = shots.to_global(sh, to_x, to_y)
     if not ending:
         trust.guard_seat()
     if action in get_args(PointerAction) and not ending:  # else the ValueError below
@@ -3462,8 +3534,9 @@ _READONLY_DOCS = {
     first; pass the addresses it returns to the other observation tools.""",
     "screenshot": """Capture the focused monitor, a window (`window`: "active" or an
     address from desktop, cheapest for reading one app), or a `region`
-    "x,y,WxH". Returns the image (or a file path to read) + JSON metadata
-    with geometry/scale for pixel→global mapping. A window on a hidden
+    "x,y,WxH". Returns the image (or a file path to read) + JSON metadata:
+    its `shot` id (pass shot= with x,y in the image's pixels instead of
+    converting them) and geometry/scale. A window on a hidden
     workspace or under another window is still captured as itself
     (metadata `source` "window"; without grim -T a shown window is cropped
     from the screen, `source` "screen", and a hidden one is refused);
@@ -3477,9 +3550,9 @@ _READONLY_DOCS = {
     PNG (an inline image is still capped at its long-edge limit). To inspect
     a small control closely, follow with `zoom` at the estimated point.""",
     "zoom": """Native-resolution re-capture around a point: the precision step of
-    the coarse-to-fine loop. Screenshot first, estimate the target's global
-    x,y, zoom there, and read the fine detail on the zoomed image (scale
-    ~1.0, so global = geometry[:2] + image_pixel). `size` "WxH" in
+    the coarse-to-fine loop. Screenshot first, zoom at the target with
+    `shot` (the screenshot's id) and x,y in its pixels, and read the fine
+    detail on the zoomed image. Without `shot`, x,y are global. `size` "WxH" in
     logical pixels (default 480x360) is clamped to the screen; `window`
     (an address from desktop, on screen) clamps to that window instead. The metadata
     echoes the requested point back as `point`; `stable=true` waits for

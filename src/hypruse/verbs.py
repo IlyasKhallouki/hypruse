@@ -124,6 +124,8 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("y", type=float)
     v.add_argument("--size", default=_S, metavar="WxH")
     v.add_argument("--window", default=_S, metavar="ADDR", help="clamp to this window")
+    v.add_argument("--shot", default=_S, metavar="sN",
+                   help="X Y are pixels of this capture, by its shot id")
     capture(v)
 
     v = verb("ui", "a window's controls by name with exact click points and values")
@@ -183,6 +185,8 @@ def build_parser() -> argparse.ArgumentParser:
     a = ps.add_parser("up", help="release the held button: in a sequence step only")
     a.add_argument("coords", nargs="*", type=float, metavar="X Y")
     for a in ps.choices.values():
+        a.add_argument("--shot", default=_S, metavar="sN",
+                       help="X Y are pixels of this capture, by its shot id")
         acting(a, auth=True)
         placement(a)
 

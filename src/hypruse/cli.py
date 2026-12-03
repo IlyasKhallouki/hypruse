@@ -823,6 +823,11 @@ def _unreplayable(entries: list[dict[str, Any]]) -> list[str]:
             # replay has no numbering to resolve `mark` against
             mark = _safe(args["mark"])
             reasons.append(f"seq {seq}: click_ui(mark={mark}) needs a live marks capture")
+        elif tool == "pointer" and args.get("shot") or tool == "sequence" and any(
+                isinstance(step, dict) and step.get("shot") for step in args.get("steps") or []):
+            # a shot's transform lives in the process that took it, and its
+            # pixels show a screen that is gone
+            reasons.append(f"seq {seq}: a point from a shot needs a live screenshot")
         elif tool == "clipboard" and not _flag_on("HYPRUSE_CLIPBOARD"):
             # the clipboard tool is opt-in on the SERVER; replay must not
             # be the way around that gate
@@ -1031,7 +1036,7 @@ server; for agents that run commands). Observation, works in read-only mode:
   desktop                        monitors, workspaces, windows, active, cursor, layers
   screenshot [--window ADDR] [--region x,y,WxH] [--scale F] [--stable] [--lossless]
              [--out PATH]
-  zoom X Y [--size WxH] [--window ADDR] [--stable] [--lossless] [--out PATH]
+  zoom X Y [--shot sN] [--size WxH] [--window ADDR] [--stable] [--lossless] [--out PATH]
   ui [--window ADDR] [--name TEXT] [--all]
   marks [--window ADDR] [--name TEXT] [--out PATH]
   binds
@@ -1041,7 +1046,8 @@ rehearses; all but launch and clipboard take --then none|desktop|ui|screenshot,
 which appends the effect; pointer, keyboard and click_ui take --allow-auth):
   pointer move X Y | click [X Y] [--button B] [--double|--triple] [--mods M]
           | drag X Y TO_X TO_Y [--button B] [--mods M] | scroll DY [DX] [--at X Y] [--mods M]
-          (down and up hold a button across steps: in a sequence only)
+          (--shot sN: the points are pixels of that capture; down and up hold a
+          button across steps: in a sequence only)
   keyboard type TEXT|- [--window ADDR] | key COMBO [--window ADDR]
   click_ui NAME [--window ADDR] [--index I] [--button B] [--double]   or   click_ui --mark N
            either one also takes --value N or --text TEXT|- to set the control instead

@@ -1,8 +1,8 @@
 """What a CLI verb remembers between calls.
 
 The MCP server is one long-lived process, so the marks numbering, the
-`launched` confinement set and the strict-mode seat baseline can live in
-module globals. A CLI verb is a fresh process per call, and without this
+screenshot ids, the `launched` confinement set and the strict-mode seat
+baseline can live in module globals. A CLI verb is a fresh process per call, and without this
 file three things break: `click_ui --mark N` has no numbering to resolve
 against, `HYPRUSE_CONFINE=launched` refuses every action after the launch
 (the owned-set is empty again), and HYPRUSE_STRICT never fires (the seat
@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from hypruse import hyprctl, trust
+from hypruse import hyprctl, shots, trust
 
 STATE_VERSION = 1
 
@@ -93,12 +93,52 @@ def restore() -> None:
         remembered["owned"] = _prune_owned(remembered.get("owned"))
     trust.restore_state(remembered)
     server.restore_marks(state.get("marks"))
+    # a shot id is handed out under the file's lock, so two verbs capturing
+    # at once never give the same id to two images
+    shots.restore_state(state.get("shots"), allocate=_allocate_shot)
     flags = state.get("flags")
     _flags = dict(flags) if isinstance(flags, dict) else {}
     _restored = {
         "trust": _plain(trust.export_state()),
         "marks": _plain(server.marks_state()),
     }
+
+
+def _allocate_shot() -> int:
+    """The next shot number, counted in the state file under its lock. A
+    verb's own counter would start where the file stood when it began, so
+    two screenshots taken in parallel would both be s7, and a click from
+    one would map through the other's transform."""
+    target = path()
+    with open(target.with_suffix(".lock"), "w") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        state = load() or {"v": STATE_VERSION, "instance": _instance()}
+        held = state.get("shots") if isinstance(state.get("shots"), dict) else {}
+        try:
+            n = int(held.get("next") or 0) + 1
+        except (TypeError, ValueError):
+            n = 1
+        state["shots"] = {**held, "next": n}
+        state["updated"] = time.time()
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state))
+        tmp.replace(target)
+    return n
+
+
+def _merge_shots(current: Any, mine: dict[str, Any]) -> dict[str, Any]:
+    """The file's shots with this process's on top: every id is unique
+    (_allocate_shot), so the union loses nothing; the newest CLI_KEEP stay."""
+    cur = current if isinstance(current, dict) else {}
+    items = dict(cur.get("items") or {}) if isinstance(cur.get("items"), dict) else {}
+    items.update(mine.get("items") or {})
+    newest = sorted(items, key=lambda k: int(k.lstrip("s")) if k.lstrip("s").isdigit() else 0)
+    items = {k: items[k] for k in newest[-shots.CLI_KEEP:]}
+    try:
+        nxt = max(int(cur.get("next") or 0), int(mine.get("next") or 0))
+    except (TypeError, ValueError):
+        nxt = int(mine.get("next") or 0)
+    return {"next": nxt, "items": items}
 
 
 def _prune_owned(owned: Any) -> list[str]:
@@ -144,6 +184,7 @@ def _merge(current: dict[str, Any], mine: dict[str, Any]) -> dict[str, Any]:
         "trust": {"owned": sorted(owned), "seat": seat, "notify_ts": notify_ts},
         "marks": marks,
         "flags": flags,
+        "shots": _merge_shots(current.get("shots"), mine.get("shots") or {}),
     }
 
 
@@ -158,6 +199,7 @@ def save() -> None:
         "trust": _plain(trust.export_state()),
         "marks": _plain(server.marks_state()),
         "flags": _plain(_flags),
+        "shots": _plain(shots.export_state()),
     }
     target = path()
     with (

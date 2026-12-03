@@ -9,7 +9,7 @@ test that wants the interesting state opts in explicitly.
 
 import pytest
 
-from hypruse import a11y, dbuswire, hyprctl, journal, server, trust, wire
+from hypruse import a11y, dbuswire, hyprctl, journal, server, shots, trust, wire
 from hypruse import input as hinput
 
 
@@ -37,6 +37,18 @@ def no_ambient_journal(monkeypatch):
     # a dry `down` rehearses its hold for the dry calls after it; a test that
     # ran one must not leave the next dry run holding a button
     monkeypatch.setattr(hinput, "_rehearsed", None)
+
+
+@pytest.fixture(autouse=True)
+def no_shots_carried_over(monkeypatch):
+    """Every test starts with no screenshot ids and its own counter.
+
+    Same rule: a verb's restore installs a counter kept in the runtime
+    directory's state file, which must not outlive the test that set it up.
+    """
+    shots.reset()
+    yield
+    shots.reset()
 
 
 @pytest.fixture(autouse=True)
