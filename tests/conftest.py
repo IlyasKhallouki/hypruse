@@ -12,8 +12,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from hypruse import a11y, dbuswire, hyprctl, journal, server, trust, wire
+from hypruse import a11y, dbuswire, events, hyprctl, journal, server, trust, wire
 from hypruse import input as hinput
+from hypruse import screenshot as shot
+
+# The real functions the guards below replace, for the tests of those
+# functions themselves (which stub what lies under them)
+REAL_GRIM = shot._grim
+REAL_NOTIFY = hyprctl.notify
 
 
 @pytest.fixture(autouse=True)
@@ -198,3 +204,45 @@ def session_switch_untouched(monkeypatch):
 
     monkeypatch.setattr(a11y, "session_switch", lambda: None)
     monkeypatch.setattr(a11y, "set_session_switch", no_write)
+
+
+@pytest.fixture(autouse=True)
+def no_live_screen(monkeypatch):
+    """grim and Hyprland's on-screen notice fail unless a test stubs them.
+
+    Same rule: grim captures the developer's own screen, and a test that
+    stubbed `monitors` and called an acting tool would put that screen into
+    test memory; `hyprctl notify` draws on it. A test that wants a capture
+    stubs screenshot._grim with fake bytes.
+    """
+    def no_screen(*_a, **_k):
+        raise shot.ScreenshotError("no screen in unit tests")
+
+    monkeypatch.setattr(shot, "_grim", no_screen)
+    monkeypatch.setattr(hyprctl, "notify", no_screen)
+
+
+@pytest.fixture(autouse=True)
+def no_live_events(monkeypatch):
+    """Hyprland's event socket cannot be found unless a test stubs
+    events.EventStream.
+
+    Same rule: socket2 carries the developer's own desktop, every window
+    title they open included.
+    """
+    def no_socket():
+        raise events.EventError("no Hyprland event socket in unit tests")
+
+    monkeypatch.setattr(events, "_socket_path", no_socket)
+
+
+@pytest.fixture
+def real_grim(monkeypatch):
+    """The real screenshot._grim, for a test that stubs subprocess under it."""
+    monkeypatch.setattr(shot, "_grim", REAL_GRIM)
+
+
+@pytest.fixture
+def real_notify(monkeypatch):
+    """The real hyprctl.notify, for a test that stubs hyprctl._run under it."""
+    monkeypatch.setattr(hyprctl, "notify", REAL_NOTIFY)

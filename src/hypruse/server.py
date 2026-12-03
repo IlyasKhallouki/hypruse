@@ -3285,13 +3285,22 @@ def _step_wait_names(step: dict[str, Any]) -> set[str]:
     return set(_WAIT_EVENTS.get(step.get("event", ""), set())) & _WATCHED_EVENTS
 
 
+# The step ops whose tool takes `then` (wait_for observes nothing after it)
+_STEP_TAKES_THEN = ("pointer", "keyboard", "hypr", "click_ui")
+
+
 def _dispatch_step(step: dict[str, Any]) -> Any:
     op = step.get("op")
     handler = _SEQ_HANDLERS.get(op)
     if handler is None:
         raise ValueError(f"unknown step op {op!r}: {'|'.join(_SEQ_HANDLERS)}")
-    # `then` is handled once for the whole sequence, never per step
+    # `then` is handled once for the whole sequence, never per step: a step
+    # runs with "none" whatever it says and whatever its tool's default is,
+    # so it never takes an observation of its own (and never pastes one into
+    # the sequence's head line, which the journal records)
     params = {k: v for k, v in step.items() if k not in ("op", "then")}
+    if op in _STEP_TAKES_THEN:
+        params["then"] = "none"
     try:
         return handler(**params)
     except TypeError as exc:
@@ -3339,7 +3348,8 @@ def _check_steps(steps: list[dict[str, Any]]) -> None:
     """Refuse an unknown op, or a missing or unknown action or event, in ANY
     step before step 0 runs. Found only when its turn came, a typo in step 3
     left steps 0 to 2 delivered. A step's own `then` is not checked:
-    _dispatch_step drops it, so refusing it would break calls that work."""
+    _dispatch_step replaces it with "none", so refusing it would break calls
+    that work."""
     for i, step in enumerate(steps):
         problem = _step_problem(step)
         if problem is not None:

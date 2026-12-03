@@ -793,10 +793,31 @@ def _stale(entries: list[dict[str, Any]]) -> list[str]:
     return sorted(wanted - live)
 
 
+# The replayable tools that take `then`
+_TAKES_THEN = ("pointer", "keyboard", "click_ui", "hypr", "use_bind")
+
+
 def _replay_args(entry: dict[str, Any]) -> dict[str, Any]:
-    """The recorded call, minus the `then=` observation (replay reports
-    its own progress and a snapshot per step would bury it)."""
-    return {k: v for k, v in _args_of(entry).items() if k != "then"}
+    """The recorded call with no `then=` observation: replay reports its own
+    progress, and a snapshot or a capture of the screen per step would bury
+    it. `then` is set to "none" rather than dropped, so a tool whose default
+    observes still observes nothing here."""
+    args = {k: v for k, v in _args_of(entry).items() if k != "then"}
+    if entry.get("tool") in _TAKES_THEN:
+        args["then"] = "none"
+    return args
+
+
+def _head_line(result: Any) -> str:
+    """The first line of a tool result's head: the str itself, or the text
+    of the first block of a list, never the repr of the blocks (which would
+    carry an image's base64 or an observation's values to the terminal)."""
+    if isinstance(result, list):
+        head = getattr(result[0], "text", "") if result else ""
+    else:
+        head = result if isinstance(result, str) else str(result)
+    lines = _safe(head).splitlines()
+    return lines[0] if lines else ""
 
 
 def _redacted_steps(entries: list[dict[str, Any]]) -> list[int]:
@@ -1013,8 +1034,7 @@ def replay(argv: list[str]) -> int:
                   "through the journal")
             return 1
         done += 1
-        head = _safe(result if isinstance(result, str) else str(result)).splitlines()
-        print(f"  {seq:>5}  {_safe(entry.get('tool'))}: {head[0] if head else ''}")
+        print(f"  {seq:>5}  {_safe(entry.get('tool'))}: {_head_line(result)}")
     print(f"\nreplayed {done} action(s)")
     return 0
 

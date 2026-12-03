@@ -549,7 +549,7 @@ def test_capture_stable_keeps_the_good_frame_through_one_last_failure(monkeypatc
     assert (data, meta["stable"]) == (b"b", False)
 
 
-def test_a_hung_grim_is_a_screenshot_error(monkeypatch):
+def test_a_hung_grim_is_a_screenshot_error(monkeypatch, real_grim):
     def hang(*a, **k):
         raise screenshot.subprocess.TimeoutExpired(cmd="grim", timeout=10)
 

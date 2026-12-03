@@ -5,7 +5,12 @@ its command line, and the compositor runs a batch as ';'-separated
 commands, so a window class chosen by an app could run a dispatch.
 """
 
+import pytest
+
 from hypruse import hyprctl, trust
+
+# conftest blocks hyprctl.notify; these tests stub hyprctl._run under it
+pytestmark = pytest.mark.usefixtures("real_notify")
 
 
 def _capture(monkeypatch):

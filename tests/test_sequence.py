@@ -466,11 +466,30 @@ def test_dispatch_wraps_bad_args(monkeypatch):
         srv._dispatch_step({"op": "pointer", "nonsense": 1})
 
 
-def test_dispatch_strips_then(monkeypatch):
+def test_dispatch_runs_every_step_with_then_none(monkeypatch):
+    # a step's own `then`, or its tool's default, would give each step an
+    # observation of its own and paste its blocks into the sequence head
     seen = {}
-    monkeypatch.setattr(srv, "_SEQ_HANDLERS", {"x": lambda **kw: seen.update(kw) or "ok"})
-    srv._dispatch_step({"op": "x", "action": "go", "then": "desktop"})
-    assert "then" not in seen and seen["action"] == "go"
+
+    def record(**kw):
+        seen.update(kw)
+        return "ok"
+
+    for op in ("pointer", "keyboard", "hypr", "click_ui"):
+        seen.clear()
+        monkeypatch.setattr(srv, "_SEQ_HANDLERS", {op: record})
+        srv._dispatch_step({"op": op, "action": "go", "then": "desktop"})
+        assert seen == {"action": "go", "then": "none"}
+        seen.clear()
+        srv._dispatch_step({"op": op, "action": "go"})
+        assert seen["then"] == "none"
+
+
+def test_dispatch_gives_wait_for_no_then(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(srv, "_SEQ_HANDLERS", {"wait_for": lambda **kw: seen.update(kw) or "ok"})
+    srv._dispatch_step({"op": "wait_for", "event": "window_open", "then": "desktop"})
+    assert "then" not in seen and seen["event"] == "window_open"
 
 
 def test_expected_signatures_mapping():
