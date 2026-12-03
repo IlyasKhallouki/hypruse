@@ -1177,6 +1177,105 @@ _POINTER_INSTEAD = (
 )
 
 
+def _scroll_target(window: str, sh: shots.Shot | None, background: bool | None
+                   ) -> tuple[dict[str, Any], bool]:
+    """The window a scroll is aimed at by `window` or by a shot's window,
+    and whether it runs in the background there. Not for the human's own
+    window (unless forced), nor for a shot whose address now belongs to
+    another window (the shot's own check refuses that)."""
+    client = _resolve_window(window or (sh.window if sh is not None else ""))
+    if not window and sh is not None and sh.stable_id and client.get("stableId") \
+            and str(client["stableId"]) != sh.stable_id:
+        return client, False
+    return client, bg.decide(client["address"] == _active_address(), background)
+
+
+def _scroll_in_background(
+    client: dict[str, Any], x: float | None, y: float | None, dy: float, dx: float,
+    mods: str, then: str, allow_auth: bool,
+) -> list[Any] | str:
+    """pointer(action='scroll') on a window the human is not in: its vertical
+    scroll bar's value set through accessibility, by about what a wheel
+    notch scrolls (GTK's page height to the power 2/3 per notch), then read
+    back. A window not on screen is captured once after, by itself, since
+    GTK 4 lays out a hidden window only when it draws, and until then its
+    controls keep their old positions."""
+    trust.guard_seat()
+    trust.guard_client(client)  # confinement (the agent's workspaces under the guarantee)
+    trust.guard_auth_client(client, allow_auth)
+    trust.guard_session_lock(True, allow_auth)
+    hinput.check_scroll(dy, dx)
+    addr, cls = client["address"], client.get("class", "")
+    if mods:
+        bg.refuse("a scroll with keys held needs the pointer", "scroll without mods")
+    if dx:
+        bg.refuse("only a vertical scroll can be done through a scroll bar")
+    bus = a11y.connect()
+    title, size = client.get("title", ""), tuple(client["size"])
+    app = a11y.app_for_pid(bus, client.get("pid"), title, size)
+    frame = _proven_frame(bus, client, app)
+    if frame is None:
+        bg.refuse(f"{cls} exposes no accessibility tree" if app is None
+                  else _UNSURE.format(addr=addr, cls=cls))
+    bars = [b for b in a11y.scroll_bars(bus, *frame) if b["max"] > b["min"]]
+    if not bars:
+        bg.refuse(f"{cls} shows no vertical scroll bar with somewhere to scroll")
+    bar = _pick_bar(bars, client, x, y)
+    step = max(1.0, bar["extent"][3] ** (2 / 3))
+    old = bar["value"]
+    new = min(max(old + dy * step, bar["min"]), bar["max"])
+    if new == old:
+        end = "bottom" if dy > 0 else "top"
+        return _acted(f"{cls} is already scrolled to the {end} (its vertical scroll bar reads "
+                      f"{old:g}); nothing was scrolled", then, window=addr, fallback=False)
+    if journal.dry_run():
+        return _acted(f"{_DRY} set the vertical scroll bar of {cls} from {old:g} to {new:g} "
+                      "through accessibility", then, window=addr)
+    seat = _seat_now()
+    if not a11y.set_value(bus, bar["svc"], bar["path"], new):
+        bg.refuse(f"{cls} refused the value of its scroll bar; nothing was scrolled")
+    reading = a11y.value_reading(bus, bar["svc"], bar["path"])
+    now = reading["value"] if reading is not None else new
+    fresh = _lay_out(client)
+    untouched, warning = _seat_report(seat)
+    paren = "no pointer, the human's focus untouched" if untouched else "no pointer"
+    _note_state(f"the vertical scroll bar of {cls}", f"{now:g}")
+    return _acted(f"scrolled {cls} through its vertical scroll bar from {old:g} to {now:g} "
+                  f"of {bar['max']:g} ({paren}){fresh}{warning}", then, window=addr,
+                  fallback=False)
+
+
+def _pick_bar(bars: list[dict[str, Any]], client: dict[str, Any], x: float | None,
+              y: float | None) -> dict[str, Any]:
+    """The scroll bar of the area at (x, y): a vertical bar sits at the right
+    edge of what it scrolls, so the nearest bar to the right whose height
+    spans y (with GTK 4's offset of up to about 25 px). With no point, or
+    none matching, the tallest bar: the main area's."""
+    if x is not None and y is not None:
+        px, py = x - client["at"][0], y - client["at"][1]
+        right = [b for b in bars if b["extent"][1] - 30 <= py <= sum(b["extent"][1::2]) + 30
+                 and sum(b["extent"][0::2]) + 30 >= px]
+        if right:
+            return min(right, key=lambda b: max(b["extent"][0] - px, 0))
+    return max(bars, key=lambda b: b["extent"][3])
+
+
+def _lay_out(client: dict[str, Any]) -> str:
+    """After a background scroll: capture a window that is not on screen
+    once, by itself, so it lays out at its new scroll (GTK 4 does only when
+    it draws). What the result says about positions."""
+    try:
+        monitors, clients = hyprctl.batch_query(["monitors", "clients"])
+        if shot._hidden_reason(client, monitors, clients) is None:
+            return ""  # on screen: it draws by itself
+        shot.capture(window=client["address"], scale=0.1)
+        trust.notify_capture()
+        time.sleep(0.05)  # the frame it drew for the capture
+    except Exception:
+        return "; its positions may lag until it is drawn"
+    return "; it was captured once so it laid out, and positions read now are fresh"
+
+
 def _pointer_policy(
     action: str,
     x: float | None,
@@ -1357,6 +1456,7 @@ def pointer(
     allow_auth: bool = False,
     background: bool | None = None,
     shot: str = "",
+    window: str = "",
 ) -> list[Any] | str:
     """Mouse in global coordinates, or with `shot` (an image's shot id) in
     that image's pixels, zooms included. click (optional x,y first; button
@@ -1369,7 +1469,9 @@ def pointer(
     refusal to click over an authentication dialog. The pointer is the
     human's cursor and never runs in the background: input that would land
     on a window other than the human's is refused (use click_ui there)
-    unless background=false. A point from a shot is refused, with a fresh
+    unless background=false. A scroll aimed at another window (`window`,
+    or a shot of it) sets its vertical scroll bar through accessibility
+    instead, with no pointer. A point from a shot is refused, with a fresh
     capture, when its window moved, resized or was replaced, or the screen
     around a click or drag target changed since the shot."""
     _check_then(then)
@@ -1378,6 +1480,8 @@ def pointer(
     # already is, so no guard or policy may refuse it: a hold must be endable,
     # and under HYPRUSE_STRICT the human's own mouse moves the seat meanwhile
     ending = action == "up" and x is None and y is None
+    if window and action != "scroll":
+        raise ValueError("window= aims a scroll; the other actions take x and y")
     sh = None
     problem = None
     if shot:
@@ -1387,6 +1491,15 @@ def pointer(
         x, y = shots.to_global(sh, x, y)
         if to_x is not None and to_y is not None:
             to_x, to_y = shots.to_global(sh, to_x, to_y)
+    if action == "scroll" and (window or (sh is not None and sh.window)):
+        client, behind = _scroll_target(window, sh, background)
+        if behind:
+            return _scroll_in_background(client, x, y, scroll_dy, scroll_dx, mods, then,
+                                         allow_auth)
+        if window and (x is None or y is None):  # the human's own window: its middle
+            x = client["at"][0] + client["size"][0] // 2
+            y = client["at"][1] + client["size"][1] // 2
+    if sh is not None:
         # a window that is gone or off screen refuses before anything else:
         # its points lie on whatever the screen shows there now. Not an up:
         # its drag changed the screen by design, and a refusal would leave
@@ -4284,12 +4397,18 @@ def _pointer_step_problem(step: dict[str, Any], desk: _Desk) -> str | None:
             hinput.check_clicks(bool(step.get("double")), bool(step.get("triple")))
         if action == "scroll":
             hinput.check_scroll(float(step.get("scroll_dy", 0)), float(step.get("scroll_dx", 0)))
+        elif step.get("window"):
+            return "window= aims a scroll; the other actions take x and y"
         if step.get("mods"):
             hinput.parse_mods(str(step["mods"]))
         points = [(float(px), float(py)) for px, py in ((x, y), (to_x, to_y))
                   if px is not None and py is not None]
     except (ValueError, TypeError, hinput.InputError) as exc:
         return str(exc)
+    if step.get("window"):
+        problem = _window_problem(step["window"], desk)
+        if problem is not None:
+            return problem
     monitors = desk.monitors()
     if monitors:
         for px, py in points:

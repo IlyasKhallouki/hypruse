@@ -1629,3 +1629,32 @@ def test_a_parent_role_is_read_through_the_parent_property():
     assert a11y.parent_role(bus, "app", "/cobalt") == 39
     bus.nodes[("app", "/cobalt")]["parent"] = ["app", "/gone"]  # it went away meanwhile
     assert a11y.parent_role(bus, "app", "/cobalt") == -1
+
+
+def test_the_scroll_bars_are_the_showing_vertical_ones_with_a_value():
+    F = ("app", "/frame")
+    value = {"ifaces": ["org.a11y.atspi.Value"], "children": []}
+    nodes = {
+        F: {"role": 23, "states": set(), "children": [("app", "/v"), ("app", "/h"),
+                                                      ("app", "/gone"), ("app", "/novalue")]},
+        ("app", "/v"): {**value, "role": 48, "states": {29, 25}, "extent": (780, 40, 12, 512),
+                        "cur": 100.0, "min": 0.0, "max": 900.0},
+        ("app", "/h"): {**value, "role": 48, "states": {14, 25}, "extent": (0, 590, 780, 12),
+                        "cur": 0.0, "min": 0.0, "max": 50.0},
+        ("app", "/gone"): {**value, "role": 48, "states": {29}, "extent": (0, 0, 12, 300),
+                           "cur": 0.0, "min": 0.0, "max": 50.0},  # not showing
+        ("app", "/novalue"): {"role": 48, "states": {29, 25}, "extent": (0, 0, 12, 300),
+                              "children": []},
+    }
+    bus = FakeBus(nodes)
+    real_prop = bus.prop
+
+    def prop(svc, path, iface, name):  # an element without Value refuses its properties
+        if name in ("CurrentValue", "MinimumValue", "MaximumValue") and "cur" not in \
+                bus.nodes[(svc, path)]:
+            raise a11y.CallRefused("Get failed: UnknownProperty")
+        return real_prop(svc, path, iface, name)
+
+    bus.prop = prop
+    assert a11y.scroll_bars(bus, *F) == [{"svc": "app", "path": "/v", "extent": (780, 40, 12, 512),
+                                          "value": 100.0, "min": 0.0, "max": 900.0}]

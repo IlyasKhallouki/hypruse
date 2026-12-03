@@ -2194,3 +2194,150 @@ def test_the_space_that_toggles_is_inside_a_dialog_scope(gtk4, wired_bg, monkeyp
                         lambda chords, addr: order.append(chords[-1][1]) or shortcuts(chords, addr))
     srv.click_ui(name="Amber", window="0xa")
     assert order == ["Tab", "arm", "space"]
+
+
+# --- a scroll aimed at another window: its scroll bar, through accessibility ----
+
+_BAR = {"svc": "app", "path": "/vbar", "extent": (780, 40, 12, 512), "value": 100.0,
+        "min": 0.0, "max": 900.0}
+
+
+@pytest.fixture
+def bars(wired_bg, monkeypatch):
+    """A window with one vertical scroll bar, on a workspace no monitor
+    shows; the value it is set to, and every capture taken of it."""
+    b = {"bars": [dict(_BAR)], "set": [], "captures": [], "hidden": "its workspace 99 is hidden",
+         "refuse_set": False}
+    monkeypatch.setattr(srv.a11y, "scroll_bars",
+                        lambda bus, svc, path: [dict(x) for x in b["bars"]])
+
+    def set_value(bus, svc, path, value):
+        b["set"].append((path, value))
+        return not b["refuse_set"]
+
+    def reading(bus, svc, path):
+        return {"value": b["set"][-1][1], "min": 0.0, "max": 900.0} if b["set"] else None
+
+    def capture(window="", scale=0.0, **k):
+        b["captures"].append((window, scale))
+        return b"", {}
+
+    monkeypatch.setattr(srv.a11y, "set_value", set_value)
+    monkeypatch.setattr(srv.a11y, "value_reading", reading)
+    monkeypatch.setattr(srv.shot, "_hidden_reason", lambda c, m, cl=None: b["hidden"])
+    monkeypatch.setattr(srv.shot, "capture", capture)
+    return b
+
+
+def test_a_scroll_at_a_hidden_window_sets_its_scroll_bar(bars, wired_bg):
+    out = str(srv.pointer("scroll", scroll_dy=3, window="0xa"))
+    ((path, value),) = bars["set"]
+    assert path == "/vbar" and value == pytest.approx(100 + 3 * 512 ** (2 / 3))
+    assert wired_bg["clicks"] == []  # no pointer
+    assert bars["captures"] == [("0xa", 0.1)]  # so it lays out at the new scroll
+    assert "scrolled gedit through its vertical scroll bar from 100 to" in out
+    assert "the human's focus untouched" in out and "positions read now are fresh" in out
+
+
+def test_a_scroll_up_goes_no_further_than_the_top(bars):
+    srv.pointer("scroll", scroll_dy=-50, window="0xa")
+    assert bars["set"] == [("/vbar", 0.0)]
+
+
+def test_a_scroll_with_nowhere_to_go_sets_nothing(bars):
+    bars["bars"][0]["value"] = 900.0
+    out = str(srv.pointer("scroll", scroll_dy=2, window="0xa"))
+    assert bars["set"] == [] and "already scrolled to the bottom" in out
+
+
+def test_a_shown_window_is_not_captured(bars):
+    bars["hidden"] = None
+    out = str(srv.pointer("scroll", scroll_dy=1, window="0xa"))
+    assert bars["set"] and bars["captures"] == [] and "fresh" not in out
+
+
+def test_a_capture_that_fails_says_positions_may_lag(bars, monkeypatch):
+    def fail(**k):
+        raise srv.shot.ScreenshotError("no grim")
+
+    monkeypatch.setattr(srv.shot, "capture", fail)
+    out = str(srv.pointer("scroll", scroll_dy=1, window="0xa"))
+    assert bars["set"] and "positions may lag until it is drawn" in out
+
+
+def _shot_of_0xa(stable_id="77"):
+    return srv.shots.add(kind="window", origin=(100, 50), size=(800, 600), scale=1.0,
+                         image=(800, 600), window="0xa", stable_id=stable_id,
+                         window_rect=(100, 50, 800, 600))
+
+
+def test_a_shot_of_a_hidden_window_aims_the_scroll_there(bars, wired_bg, monkeypatch):
+    monkeypatch.setattr(srv, "_resolve_window", lambda w="": dict(CLIENT, stableId="77"))
+    out = str(srv.pointer("scroll", x=400, y=300, scroll_dy=1, shot=_shot_of_0xa().id))
+    assert bars["set"] and "scrolled gedit" in out and wired_bg["clicks"] == []
+
+
+def test_a_shot_whose_window_was_replaced_is_refused_as_before(bars, wired_bg, monkeypatch):
+    monkeypatch.setattr(srv, "_resolve_window", lambda w="": dict(CLIENT, stableId="78"))
+    monkeypatch.setattr(srv.hyprctl, "batch_query",
+                        lambda cmds: [MONS, [dict(CLIENT, stableId="78")]])
+    with pytest.raises(srv.trust.TrustError, match="belongs to another window"):
+        srv.pointer("scroll", x=400, y=300, scroll_dy=1, shot=_shot_of_0xa().id)
+    assert bars["set"] == []
+
+
+def test_the_bar_at_the_point_is_the_one_set(bars):
+    side = dict(_BAR, path="/side", extent=(200, 40, 10, 300))
+    bars["bars"] = [side, dict(_BAR)]
+    srv.pointer("scroll", x=100 + 100, y=50 + 100, scroll_dy=1, window="0xa")  # in the sidebar
+    assert bars["set"][0][0] == "/side"
+    srv.pointer("scroll", x=100 + 600, y=50 + 400, scroll_dy=1, window="0xa")  # in the main area
+    assert bars["set"][1][0] == "/vbar"
+
+
+def test_with_no_point_the_tallest_bar_is_set(bars):
+    bars["bars"] = [dict(_BAR, path="/side", extent=(200, 40, 10, 300)), dict(_BAR)]
+    srv.pointer("scroll", scroll_dy=1, window="0xa")
+    assert bars["set"][0][0] == "/vbar"
+
+
+def test_a_window_without_a_scroll_bar_is_refused(bars):
+    bars["bars"] = [dict(_BAR, min=0.0, max=0.0)]  # everything fits
+    with pytest.raises(srv.trust.TrustError, match="no vertical scroll bar with somewhere"):
+        srv.pointer("scroll", scroll_dy=1, window="0xa")
+
+
+@pytest.mark.parametrize(("kwargs", "match"), [
+    ({"mods": "ctrl"}, "keys held needs the pointer"),
+    ({"scroll_dx": 2}, "only a vertical scroll"),
+])
+def test_what_a_scroll_bar_cannot_do_is_refused(bars, kwargs, match):
+    with pytest.raises(srv.trust.TrustError, match=match):
+        srv.pointer("scroll", scroll_dy=1, window="0xa", **kwargs)
+    assert bars["set"] == []
+
+
+def test_a_refused_value_is_reported(bars):
+    bars["refuse_set"] = True
+    with pytest.raises(srv.trust.TrustError, match="refused the value of its scroll bar"):
+        srv.pointer("scroll", scroll_dy=1, window="0xa")
+
+
+def test_a_dry_run_scroll_sets_nothing(bars, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    out = str(srv.pointer("scroll", scroll_dy=1, window="0xa"))
+    assert bars["set"] == [] and bars["captures"] == [] and out.startswith(srv._DRY)
+
+
+def test_a_scroll_aimed_at_the_humans_window_uses_the_pointer_at_its_middle(bars, wired_bg):
+    wired_bg["active"] = "0xa"
+    wired_bg["window_at_point"] = "0xa"
+    srv.pointer("scroll", scroll_dy=1, window="0xa")
+    assert bars["set"] == []
+    assert wired_bg["clicks"] == [("scroll", {"dy": 1, "dx": 0, "x": 500, "y": 350,
+                                              "mods": []})]
+
+
+def test_window_is_only_for_a_scroll():
+    with pytest.raises(ValueError, match="window= aims a scroll"):
+        srv.pointer("click", x=1, y=1, window="0xa")

@@ -1633,6 +1633,37 @@ def parent_role(bus: Bus, svc: str, path: str) -> int:
     return _role_num(bus, str(psvc), str(ppath))
 
 
+def scroll_bars(
+    bus: Bus, svc: str, path: str, max_nodes: int = WALK_BUDGET
+) -> list[dict[str, Any]]:
+    """The window's showing vertical scroll bars that carry a value, in tree
+    order: each as {svc, path, extent, value, min, max}, the extents
+    window-relative. Their extents and values come in one round trip."""
+    walk = _Walk(bus, (svc, path), max_nodes, fields=("role", "states"))
+    found = [n for n in walk if walk.role(n) == SCROLL_BAR_ROLE
+             and {_STATE_VERTICAL, _STATE_SHOWING} <= walk.states(n)]
+    calls: list[tuple[str, ...]] = []
+    for bs, bp in found:
+        calls.append((bs, bp, _COMPONENT, "GetExtents", "u", str(COORD_WINDOW)))
+        calls += [(bs, bp, _PROPERTIES, "Get", "ss", _VALUE, name)
+                  for name in ("CurrentValue", "MinimumValue", "MaximumValue")]
+    replies = bus.call_many(calls) if calls else []
+    out = []
+    for k, (bs, bp) in enumerate(found):
+        ext, cur, low, high = replies[4 * k:4 * k + 4]
+        extent = _extents_from(ext)
+        try:
+            if any(isinstance(r, CallRefused) for r in (cur, low, high)):
+                continue
+            value, lo, hi = float(cur[0]), float(low[0]), float(high[0])
+        except (IndexError, ValueError, TypeError):
+            continue
+        if extent is not None and all(map(math.isfinite, (value, lo, hi))):
+            out.append({"svc": bs, "path": bp, "extent": extent, "value": value,
+                        "min": lo, "max": hi})
+    return out
+
+
 def do_action(bus: Bus, svc: str, path: str, index: int = 0) -> bool:
     """Invoke an accessible's action (default index 0, usually the click),
     with no pointer, so it works even when the window is not visible."""
