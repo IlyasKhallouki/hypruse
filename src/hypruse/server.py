@@ -1760,9 +1760,11 @@ def click_ui(
     human's window the real pointer clicks it. On any other window it runs
     in the background: the control's accessibility action presses it (a
     text field gets the app's focus) and the result reads it back; a control
-    with no action is refused there. With no control matching, a name finds
-    an element of another role that has an action (a web app's list row);
-    if that action only focuses it, the result says so: check with `ui`.
+    with no action is refused there, except a GTK 4 check box or radio,
+    which gets Tab and space sent to that window alone. With no control
+    matching, a name finds an element of another role that has an action
+    (a web app's list row); if that action only focuses it, the result says
+    so: check with `ui`.
     `background` forces one way (false takes over the human's
     screen). An ambiguous name returns the candidates: pass `index`
     (0-based) or a more specific name; a miss lists the nearest names.
@@ -2322,7 +2324,19 @@ def _click_in_background(
     # the reads that can refuse come before the dry run, so a rehearsal
     # refuses what the real run would
     bus = a11y.connect()
+    now = a11y.element_now(bus, svc, path) if not is_text and _gtk4(bus, svc) else None
+    if now is not None:
+        role = now["role_num"]
+        if role == a11y.COMBO_BOX_ROLE or (
+                role == a11y.TOGGLE_ROLE
+                and a11y.parent_role(bus, svc, path) == a11y.COMBO_BOX_ROLE):
+            # a GTK 4 DropDown's list is an xdg_popup, and Hyprland gives a
+            # grabbing popup the seat's keyboard until it closes
+            bg.refuse("GTK 4 opens its list as a popup that takes the human's keyboard "
+                      "until it closes")
     if not is_text and not a11y.has_action(bus, svc, path):
+        if now is not None and now["role_num"] in _KEYED_TOGGLES:
+            return _toggle_by_keys(client, desc, bus, svc, path, now, then)
         bg.refuse("this control has no accessibility action")
     # an action that only focuses (Qt WebEngine's list rows offer just
     # SetFocus) does not press: the result must not say it did
@@ -2366,6 +2380,210 @@ def _click_in_background(
             _note_state(desc, state)
     return _acted(msg + dialogs.note(scope) + warning, then, window=client["address"],
                   fallback=False)
+
+
+def _gtk4(bus: a11y.Bus, svc: str) -> bool:
+    kit, version = a11y.toolkit(bus, svc)
+    return kit.lower() == "gtk" and version.startswith("4.")
+
+
+# --- GTK 4 check boxes and radios, by keys ---------------------------------
+#
+# GTK 4 gives a check box and a radio button no accessibility action (it
+# binds only their activate signal, to space and Return) and refuses
+# GrabFocus, so a background press goes by keys sent to that window alone:
+# Tab to the control, then space. GTK 4 sends focus events only to a
+# registered listener, and hypruse registers none on the human's apps, so
+# after each key it reads the FOCUSED state of the window's focusable
+# controls in one batch. GTK reports the focus only while its window has
+# the keyboard, which sendshortcut gives it for the keys alone; when GTK
+# reports none, the route refuses rather than guess.
+
+_KEYED_TOGGLES = frozenset({a11y.CHECK_BOX_ROLE, a11y.RADIO_ROLE, a11y.TOGGLE_ROLE})
+_ROUTE_KEYS = ("Tab", "shift+Tab", "space", "Left", "Right", "Up", "Down")
+_FOCUS_POLLS = 4  # reads of the focus after a key, 0.05 s apart
+
+
+def _tab_stops(chain: list[dict[str, Any]]) -> list[int]:
+    """The indices of `chain` Tab stops at, as GTK 4 moves: sensitive
+    controls in tree order, and of each radio group (the radios of one
+    parent) only its selected radio, or every radio when none is."""
+    groups: dict[Any, list[int]] = {}
+    for i, n in enumerate(chain):
+        if n["role"] == a11y.RADIO_ROLE:
+            groups.setdefault(n["parent"], []).append(i)
+    stops = []
+    for i, n in enumerate(chain):
+        if a11y.STATE_SENSITIVE not in n["states"]:
+            continue
+        if n["role"] == a11y.RADIO_ROLE:
+            members = groups[n["parent"]]
+            chosen = [m for m in members if a11y.STATE_CHECKED in chain[m]["states"]]
+            if chosen and i not in chosen:
+                continue
+        stops.append(i)
+    return stops
+
+
+def _tabs_to(stops: list[int], focus: int, group: set[int]) -> tuple[int, bool, list[int]]:
+    """How many Tabs (forward) or Shift+Tabs take the focus from `focus` to
+    the first stop of `group` in that direction, and the stops it passes on
+    the way (each gets a key while it holds the focus). One key when the
+    group has no stop that way: the next read corrects."""
+    forward = focus < min(group)  # the focus is never inside the group here
+    if forward:
+        ahead = [s for s in stops if s > focus]
+        end = next((k for k, s in enumerate(ahead) if s in group), 0)
+    else:
+        ahead = [s for s in reversed(stops) if s < focus]
+        end = next((k for k, s in enumerate(ahead) if s in group), 0)
+    return end + 1, forward, ahead[:end]
+
+
+def _arrow_to(bus: a11y.Bus, here: dict[str, Any], there: dict[str, Any], forward: bool) -> str:
+    """The arrow that moves a radio group's focus from `here` toward
+    `there`: GTK 4 sorts the group by where its radios are drawn."""
+    a = a11y.element_now(bus, here["svc"], here["path"])
+    b = a11y.element_now(bus, there["svc"], there["path"])
+    if a and b and a["extent"] and b["extent"]:
+        dx, dy = b["extent"][0] - a["extent"][0], b["extent"][1] - a["extent"][1]
+        if abs(dx) >= abs(dy):
+            return "Right" if dx > 0 else "Left"
+        return "Down" if dy > 0 else "Up"
+    return "Right" if forward else "Left"
+
+
+def _focus_after(bus: a11y.Bus, chain: list[dict[str, Any]], last: int | None) -> int | None:
+    """The focused control's index after a key: read again every 0.05 s
+    until it differs from `last`, up to _FOCUS_POLLS reads; None when GTK
+    reports no focus at all."""
+    seen = None
+    for _ in range(_FOCUS_POLLS):
+        time.sleep(0.05)  # the app handles the key a moment after Hyprland sent it
+        seen = a11y.focused_among(bus, chain)
+        if seen is not None and seen != last:
+            return seen
+    return seen
+
+
+def _toggle_by_keys(
+    client: dict[str, Any], desc: str, bus: a11y.Bus, svc: str, path: str,
+    now: dict[str, Any], then: str,
+) -> list[Any] | str:
+    """click_ui on a GTK 4 check box, radio button or toggle button without
+    an action, in the background: Tab to it (into a radio's group, then
+    the arrows to it), then space, each key sent with sendshortcut to that
+    window alone. space goes only to the control when it reads focused,
+    and the toggle is read back. Refused, before any key, for a window that
+    cannot be told apart from another, and when the route would cross a
+    multi-line text field, where Tab types a tab."""
+    addr, cls = client["address"], client.get("class", "")
+    if client.get("xwayland"):
+        bg.refuse(f"{cls} is an XWayland window, and Hyprland sends background keys to the "
+                  "focused window instead")
+    title, size = client.get("title", ""), tuple(client["size"])
+    frame = _proven_frame(bus, client, a11y.app_for_pid(bus, client.get("pid"), title, size))
+    if frame is None:
+        bg.refuse(_UNSURE.format(addr=addr, cls=cls) + ", and its keys could reach the other "
+                  "window")
+    chain, complete = a11y.focus_chain(bus, *frame)
+    target = next((i for i, n in enumerate(chain) if (n["svc"], n["path"]) == (svc, path)), None)
+    if target is None:
+        more = "" if complete else " (it has more elements than hypruse reads)"
+        bg.refuse(f"{desc} is not among the controls Tab reaches in {cls}{more}")
+    me = chain[target]
+    radio = me["role"] == a11y.RADIO_ROLE
+    group = ({i for i, n in enumerate(chain)
+              if n["role"] == a11y.RADIO_ROLE and n["parent"] == me["parent"]}
+             if radio else {target})
+    checked = a11y.STATE_CHECKED in now["states"] or a11y.STATE_PRESSED in now["states"]
+    if radio and checked:
+        return _acted(f"{desc} in {cls} is already selected; no key was sent", then,
+                      window=addr, fallback=False)
+    stops = _tab_stops(chain)
+    layout = hyprctl.active_layout()
+    kmap = keymap.for_layout(*layout)
+    keys = {k: _layout_chords("key", "", k, kmap, layout, bg.refuse) for k in _ROUTE_KEYS}
+    _refuse_other_layout(bg.refuse)
+    focus = next((i for i, n in enumerate(chain) if a11y.STATE_FOCUSED in n["states"]), None)
+    if focus is None and any(n["takes_tab"] for n in chain):
+        bg.refuse(f"GTK 4 does not say which control of {cls} has its focus, and a Tab in "
+                  "its multi-line text field would type a tab there; no key was sent")
+    how = "Tab into its group, the arrows to it" if radio else "Tab to it"
+    if journal.dry_run():
+        return _acted(f"{_DRY} {how}, then press space on {desc} in {cls}, with keys sent to "
+                      "that window alone, reading the app's focus after each key", then,
+                      window=addr)
+    seat = _seat_now()
+    sent = 0
+
+    def send(key: str, n: int = 1) -> None:
+        nonlocal sent
+        _send_chords(keys[key] * n, addr)
+        sent += n
+
+    def stop(why: str) -> NoReturn:
+        keys_sent = "1 key was" if sent == 1 else f"{sent} keys were"
+        done = (f"{keys_sent} sent, which moved the app's own focus, and {desc} was not "
+                "toggled" if sent else "no key was sent")
+        bg.refuse(f"{why}; {done}", "ask the human")
+
+    lost = (f"GTK 4 reported no focused control in {cls} after the key (it reports the focus "
+            "only while its window has the keyboard), so hypruse cannot tell where the keys go")
+    if focus is None:
+        send("Tab")
+        focus = _focus_after(bus, chain, None)
+        if focus is None:
+            stop(lost)
+    steps = len(stops) + 2  # the batch, then single steps to correct it
+    first = True
+    while focus not in group:
+        if chain[focus]["takes_tab"]:
+            stop(f"the focus is in a multi-line text field of {cls}, where Tab types a tab")
+        if steps <= 0:
+            stop(f"Tab did not reach {desc} in {len(stops) + 2} steps")
+        steps -= 1
+        n, forward, passed = _tabs_to(stops, focus, group)
+        if not first:
+            n, passed = 1, []
+        if any(chain[i]["takes_tab"] for i in passed):
+            stop(f"the way to {desc} crosses a multi-line text field of {cls}, where Tab types "
+                 "a tab")
+        send("Tab" if forward else "shift+Tab", n)
+        first = False
+        focus = _focus_after(bus, chain, focus)
+        if focus is None:
+            stop(lost)
+    for _ in range(len(group) + 1):  # a radio: the arrows move and select within its group
+        if focus == target:
+            break
+        send(_arrow_to(bus, chain[focus], me, focus < target))
+        focus = _focus_after(bus, chain, focus)
+        if focus is None:
+            stop(lost)
+        if focus not in group:
+            stop(f"an arrow took the focus out of the group of {desc}")
+    if focus != target:
+        stop(f"the arrows did not reach {desc} in its group")
+    with _dialog_scope(client) as scope:
+        send("space")
+    after = checked
+    for _ in range(_FOCUS_POLLS):
+        time.sleep(0.05)
+        read = a11y.element_now(bus, svc, path)
+        if read is None:
+            break
+        after = a11y.STATE_CHECKED in read["states"] or a11y.STATE_PRESSED in read["states"]
+        if after != checked:
+            break
+    untouched, warning = _seat_report(seat)
+    paren = "no pointer, the human's focus untouched" if untouched else "no pointer"
+    state = f"checked={str(after).lower()}"
+    _note_state(desc, state)
+    seen = f"now: {state}" if after != checked else f"no change seen: {state}"
+    msg = (f"{'selected' if radio else 'toggled'} {desc} in {cls} with {sent} keys sent to that "
+           f"window alone ({how}, then space; {paren}); {seen}")
+    return _acted(msg + dialogs.note(scope) + warning, then, window=addr, fallback=False)
 
 
 def _set_control(

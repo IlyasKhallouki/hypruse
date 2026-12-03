@@ -1581,6 +1581,58 @@ def is_file_chooser(bus: Bus, svc: str, path: str) -> bool:
     return _role_num(bus, svc, path) == FILE_CHOOSER_ROLE
 
 
+# AtspiRole numbers and states the keyboard route for GTK 4 controls needs
+CHECK_BOX_ROLE, COMBO_BOX_ROLE, RADIO_ROLE, TOGGLE_ROLE = 7, 11, 44, 62
+SCROLL_BAR_ROLE = 48
+_TERMINAL_ROLE = 60
+_STATE_FOCUSABLE, _STATE_MULTI_LINE, _STATE_VERTICAL = 11, 17, 29
+STATE_CHECKED, STATE_PRESSED, STATE_SENSITIVE = _STATE_CHECKED, _STATE_PRESSED, _STATE_SENSITIVE
+STATE_FOCUSED = _STATE_FOCUSED
+
+
+def focus_chain(
+    bus: Bus, svc: str, path: str, max_nodes: int = WALK_BUDGET
+) -> tuple[list[dict[str, Any]], bool]:
+    """The window's FOCUSABLE elements in tree order, the order GTK 4's Tab
+    follows, each as {svc, path, role, states, parent, takes_tab}, and
+    whether the walk read the whole window. `takes_tab`: a multi-line text
+    field or a terminal, where Tab types instead of moving the focus."""
+    out: list[dict[str, Any]] = []
+    walk = _Walk(bus, (svc, path), max_nodes, fields=("role", "states"))
+    for node in walk:
+        states = walk.states(node)
+        if node == (svc, path) or _STATE_FOCUSABLE not in states:
+            continue
+        role = walk.role(node)
+        out.append({
+            "svc": node[0], "path": node[1], "role": role, "states": frozenset(states),
+            "parent": walk.parents.get(node),
+            "takes_tab": role == _TERMINAL_ROLE or (
+                role in _TEXT_ROLES and _STATE_MULTI_LINE in states),
+        })
+    return out, not walk.truncated
+
+
+def focused_among(bus: Bus, nodes: list[dict[str, Any]]) -> int | None:
+    """The index of the element among `nodes` that reports FOCUSED, their
+    states read in one round trip; None when none does. GTK 4 reports the
+    focus only while its window has the keyboard."""
+    if not nodes:
+        return None
+    replies = bus.call_many([(n["svc"], n["path"], _ACCESSIBLE, "GetState") for n in nodes])
+    return next((i for i, reply in enumerate(replies)
+                 if _STATE_FOCUSED in _read("states", reply)), None)
+
+
+def parent_role(bus: Bus, svc: str, path: str) -> int:
+    """The AtspiRole number of the element's parent, -1 when unreadable."""
+    try:
+        psvc, ppath = bus.prop(svc, path, _ACCESSIBLE, "Parent")
+    except (CallRefused, ValueError, TypeError):
+        return -1
+    return _role_num(bus, str(psvc), str(ppath))
+
+
 def do_action(bus: Bus, svc: str, path: str, index: int = 0) -> bool:
     """Invoke an accessible's action (default index 0, usually the click),
     with no pointer, so it works even when the window is not visible."""

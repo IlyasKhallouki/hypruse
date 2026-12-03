@@ -1960,3 +1960,237 @@ def test_a_changed_seat_still_says_where_the_focus_is_now(wired_bg, monkeypatch)
     wired_bg["seat_after"] = ({"address": "0xa"}, {"id": 99})
     out = str(srv.click_ui(name="Save", window="0xa"))
     assert "focused window changed during this action (now 0xa on workspace 99)" in out
+
+
+# --- GTK 4 check boxes and radios: Tab, then space, sent to the window alone ---
+
+_P_ROOT, _P_RADIOS = ("app", "/root"), ("app", "/radios")
+# (name, role, extra states, parent); every one focusable and sensitive
+_GTK4_CHAIN = [
+    ("Name", 79, set(), _P_ROOT),
+    ("Cobalt", 7, set(), _P_ROOT),
+    ("Amber", 7, set(), _P_ROOT),
+    ("Low", 44, {4}, _P_RADIOS),
+    ("Medium", 44, set(), _P_RADIOS),
+    ("High", 44, set(), _P_RADIOS),
+    ("Notes", 61, {17}, _P_ROOT),  # a multi-line text field: Tab types there
+    ("Late", 7, set(), _P_ROOT),
+]
+
+
+_BY_CODE = {"code:23": "Tab", "code:65": "space", "code:113": "Left", "code:114": "Right",
+            "code:111": "Up", "code:116": "Down"}
+
+
+@pytest.fixture
+def gtk4(wired_bg, monkeypatch):
+    """A GTK 4 window: its focusable controls, and a stand-in for how GTK
+    moves the focus and toggles on the keys sendshortcut sends. `reports`:
+    whether GTK says which control is focused (it does only while its
+    window has the keyboard)."""
+    g = {"focus": 0, "reports": True, "target": "Amber", "typed_tab": False, "stuck": False,
+         "states": [{11, 24, *extra} for _n, _r, extra, _p in _GTK4_CHAIN],
+         "parent_role": 39, "has_action": False}
+    wired_bg["toolkit"] = ("GTK", "4.24.0")
+
+    def chain():
+        # read as the walk reads it: FOCUSED where GTK reports the focus
+        return [{"svc": "app", "path": f"/{i}", "role": role,
+                 "states": frozenset(g["states"][i] | (
+                     {12} if g["reports"] and g["focus"] == i else set())),
+                 "parent": parent, "takes_tab": role == 61 and 17 in g["states"][i]}
+                for i, (_n, role, _e, parent) in enumerate(_GTK4_CHAIN)]
+
+    def ui_read(w="", name="", actionable=True, handles=False, offset=0):
+        i = next(k for k, row in enumerate(_GTK4_CHAIN) if row[0] == g["target"])
+        role = {7: "check box", 44: "radio button", 11: "combo box", 62: "toggle button"}.get(
+            _GTK4_CHAIN[i][1], "text")
+        return [{"role": role, "name": g["target"], "x": 150, "y": 80, "clickable": True,
+                 "_svc": "app", "_path": f"/{i}", "_field": False}]
+
+    def element_now(bus, svc, path):
+        i = int(path[1:])
+        states = set(g["states"][i])
+        if g["reports"] and g["focus"] == i:
+            states.add(12)
+        return {"name": _GTK4_CHAIN[i][0], "role_num": g.get("role_of", {}).get(
+                    i, _GTK4_CHAIN[i][1]),
+                "role": "", "states": frozenset(states), "extent": (100 + 80 * i, 200, 60, 20)}
+
+    def focused_among(bus, nodes):
+        return g["focus"] if g["reports"] else None
+
+    def stops():
+        return srv._tab_stops(chain())
+
+    def shortcuts(chords, addr):
+        wired_bg["shortcut_calls"] += 1
+        for mods, key in chords:
+            # a hyprland.conf session names each key by its keycode
+            key = _BY_CODE.get(key, key)
+            wired_bg["shortcuts"].append((mods, key, addr))
+            f = g["focus"]
+            if key == "Tab":
+                if f is not None and chain()[f]["takes_tab"]:
+                    g["typed_tab"] = True
+                    continue
+                if g["stuck"]:
+                    continue
+                st = stops()
+                if f is None:
+                    g["focus"] = st[0]
+                elif mods == "SHIFT":
+                    g["focus"] = max((s for s in st if s < f), default=st[-1])
+                else:
+                    g["focus"] = min((s for s in st if s > f), default=st[0])
+            elif key in ("Left", "Right", "Up", "Down"):
+                members = [k for k, row in enumerate(_GTK4_CHAIN) if row[3] == _P_RADIOS]
+                k = members.index(f) + (1 if key in ("Right", "Down") else -1)
+                g["focus"] = members[max(0, min(k, len(members) - 1))]
+                for m in members:  # an arrow selects the radio it lands on
+                    g["states"][m].discard(4)
+                g["states"][g["focus"]].add(4)
+            elif key == "space":
+                if _GTK4_CHAIN[f][1] == 44:
+                    g["states"][f].add(4)
+                else:
+                    g["states"][f] ^= {4}
+
+    monkeypatch.setattr(srv, "_ui_read", ui_read)
+    monkeypatch.setattr(srv.a11y, "focus_chain", lambda bus, svc, path: (chain(), True))
+    monkeypatch.setattr(srv.a11y, "element_now", element_now)
+    monkeypatch.setattr(srv.a11y, "focused_among", focused_among)
+    monkeypatch.setattr(srv.a11y, "has_action", lambda bus, svc, path: g["has_action"])
+    monkeypatch.setattr(srv.a11y, "parent_role", lambda bus, svc, path: g["parent_role"])
+    monkeypatch.setattr(srv.hyprctl, "send_shortcuts", shortcuts)
+    return g
+
+
+def _keys(wired_bg):
+    return [(m, k) for m, k, _addr in wired_bg["shortcuts"]]
+
+
+def test_a_gtk4_check_box_is_toggled_by_tab_then_space(gtk4, wired_bg):
+    out = str(srv.click_ui(name="Amber", window="0xa"))
+    assert _keys(wired_bg) == [("", "Tab"), ("", "Tab"), ("", "space")]
+    assert {addr for _m, _k, addr in wired_bg["shortcuts"]} == {"0xa"}
+    assert 4 in gtk4["states"][2] and wired_bg["actions"] == []
+    assert "toggled check box 'Amber'" in out and "with 3 keys sent to that window alone" in out
+    assert "now: checked=true" in out and "focus untouched" in out
+
+
+def test_the_tabs_go_out_in_one_batch(gtk4, wired_bg):
+    srv.click_ui(name="Amber", window="0xa")
+    assert wired_bg["shortcut_calls"] == 2  # the two Tabs, then space
+
+
+def test_backwards_is_shift_tab(gtk4, wired_bg):
+    gtk4["focus"], gtk4["target"] = 3, "Cobalt"
+    srv.click_ui(name="Cobalt", window="0xa")
+    assert _keys(wired_bg) == [("SHIFT", "Tab"), ("SHIFT", "Tab"), ("", "space")]
+    assert 4 in gtk4["states"][1]
+
+
+def test_a_radio_is_reached_through_its_group_with_the_arrows(gtk4, wired_bg):
+    gtk4["focus"], gtk4["target"] = 2, "High"
+    out = str(srv.click_ui(name="High", window="0xa"))
+    # Tab stops only on the group's selected radio, then the arrows move to it
+    assert _keys(wired_bg) == [("", "Tab"), ("", "Right"), ("", "Right"), ("", "space")]
+    assert [4 in gtk4["states"][i] for i in (3, 4, 5)] == [False, False, True]
+    assert "selected radio button 'High'" in out and "now: checked=true" in out
+
+
+def test_a_radio_already_selected_gets_no_key(gtk4, wired_bg):
+    gtk4["target"] = "Low"
+    out = str(srv.click_ui(name="Low", window="0xa"))
+    assert wired_bg["shortcuts"] == [] and "already selected" in out
+
+
+def test_with_the_focus_unknown_one_tab_is_sent_and_the_focus_read(gtk4, wired_bg):
+    gtk4["focus"] = None  # GTK says nothing until the window has the keyboard
+    gtk4["states"][6].discard(17)  # and no field where a Tab would type
+    srv.click_ui(name="Amber", window="0xa")
+    assert _keys(wired_bg)[0] == ("", "Tab") and _keys(wired_bg)[-1] == ("", "space")
+    assert 4 in gtk4["states"][2]
+
+
+def test_gtk_reporting_no_focus_after_a_tab_is_refused_without_space(gtk4, wired_bg):
+    gtk4["reports"] = False
+    gtk4["states"][6].discard(17)
+    with pytest.raises(srv.trust.TrustError, match="reported no focused control") as exc:
+        srv.click_ui(name="Amber", window="0xa")
+    assert "1 key was sent, which moved the app's own focus" in str(exc.value)
+    assert _keys(wired_bg) == [("", "Tab")] and 4 not in gtk4["states"][2]
+
+
+def test_an_unknown_focus_in_a_window_with_a_text_view_sends_no_key(gtk4, wired_bg):
+    gtk4["reports"] = False
+    with pytest.raises(srv.trust.TrustError, match="would type a tab there; no key was sent"):
+        srv.click_ui(name="Amber", window="0xa")
+    assert wired_bg["shortcuts"] == []
+
+
+def test_a_way_that_crosses_a_text_view_is_refused_before_any_key(gtk4, wired_bg):
+    gtk4["focus"], gtk4["target"] = 2, "Late"
+    with pytest.raises(srv.trust.TrustError, match="crosses a multi-line text field"):
+        srv.click_ui(name="Late", window="0xa")
+    assert wired_bg["shortcuts"] == [] and not gtk4["typed_tab"]
+
+
+def test_a_focus_inside_a_text_view_is_refused(gtk4, wired_bg):
+    gtk4["focus"], gtk4["target"] = 6, "Amber"
+    with pytest.raises(srv.trust.TrustError, match="the focus is in a multi-line text field"):
+        srv.click_ui(name="Amber", window="0xa")
+    assert wired_bg["shortcuts"] == [] and not gtk4["typed_tab"]
+
+
+def test_space_is_never_sent_to_a_control_that_does_not_read_focused(gtk4, wired_bg):
+    gtk4["stuck"] = True  # Tab moves nothing
+    with pytest.raises(srv.trust.TrustError, match="Tab did not reach"):
+        srv.click_ui(name="Amber", window="0xa")
+    assert ("", "space") not in _keys(wired_bg) and 4 not in gtk4["states"][2]
+
+
+def test_a_dry_run_of_the_route_sends_nothing(gtk4, wired_bg, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    out = str(srv.click_ui(name="Amber", window="0xa"))
+    assert wired_bg["shortcuts"] == [] and "Tab to it, then press space" in out
+
+
+def test_a_gtk4_dropdown_is_refused_in_the_background(gtk4, wired_bg):
+    gtk4["role_of"] = {2: 11}  # a combo box
+    with pytest.raises(srv.trust.TrustError, match="popup that takes the human's keyboard"):
+        srv.click_ui(name="Amber", window="0xa")
+    assert wired_bg["shortcuts"] == [] and wired_bg["actions"] == []
+
+
+def test_the_button_inside_a_gtk4_dropdown_is_refused_too(gtk4, wired_bg):
+    # it has a click action, which would open the popup
+    gtk4["role_of"], gtk4["has_action"], gtk4["parent_role"] = {2: 62}, True, 11
+    with pytest.raises(srv.trust.TrustError, match="popup that takes the human's keyboard"):
+        srv.click_ui(name="Amber", window="0xa")
+    assert wired_bg["actions"] == []
+
+
+def test_a_gtk4_button_with_an_action_is_still_pressed(gtk4, wired_bg):
+    gtk4["role_of"], gtk4["has_action"] = {2: 43}, True
+    srv.click_ui(name="Amber", window="0xa")
+    assert wired_bg["actions"] == [("app", "/2")] and wired_bg["shortcuts"] == []
+
+
+def test_a_gtk3_control_without_an_action_is_still_refused(gtk4, wired_bg):
+    wired_bg["toolkit"] = ("gtk", "3.24.52")
+    with pytest.raises(srv.trust.TrustError, match="no accessibility action"):
+        srv.click_ui(name="Amber", window="0xa")
+    assert wired_bg["shortcuts"] == []
+
+
+def test_the_space_that_toggles_is_inside_a_dialog_scope(gtk4, wired_bg, monkeypatch,
+                                                         lua_session):
+    order = []
+    monkeypatch.setattr(srv.hyprctl, "eval_lua", lambda code: order.append("arm"))
+    shortcuts = srv.hyprctl.send_shortcuts
+    monkeypatch.setattr(srv.hyprctl, "send_shortcuts",
+                        lambda chords, addr: order.append(chords[-1][1]) or shortcuts(chords, addr))
+    srv.click_ui(name="Amber", window="0xa")
+    assert order == ["Tab", "arm", "space"]

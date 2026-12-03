@@ -1579,3 +1579,53 @@ def test_nearest_names_never_offer_a_text_fields_contents():
     report = {}
     a11y.find_elements(bus, *root, name="my secret drafts", report=report)
     assert report["near"] == []
+
+
+# --- GTK 4 controls by keys: the focus chain ------------------------------------
+
+
+def _form():
+    """A GTK 4 form: a frame holding a box of focusable controls, one of
+    them a multi-line text field, and a label that takes no focus."""
+    F, BOX = ("app", "/frame"), ("app", "/box")
+    kids = {
+        ("app", "/name"): {"role": 61, "states": {11, 24}},
+        ("app", "/label"): {"role": 29, "states": {24}},
+        ("app", "/cobalt"): {"role": 7, "states": {11, 24, 12}},
+        ("app", "/notes"): {"role": 61, "states": {11, 24, 17}},
+        ("app", "/term"): {"role": 60, "states": {11, 24}},
+    }
+    nodes = {F: {"role": 23, "states": {11}, "children": [BOX]},
+             BOX: {"role": 39, "states": set(), "children": list(kids)}}
+    for node, info in kids.items():
+        nodes[node] = {**info, "children": [], "parent": list(BOX)}
+    return FakeBus(nodes), F
+
+
+def test_the_focus_chain_lists_focusable_controls_in_tree_order():
+    bus, frame = _form()
+    chain, complete = a11y.focus_chain(bus, *frame)
+    assert complete
+    assert [n["path"] for n in chain] == ["/name", "/cobalt", "/notes", "/term"]  # not the frame
+    assert [n["takes_tab"] for n in chain] == [False, False, True, True]
+    assert chain[1]["parent"] == ("app", "/box") and chain[1]["role"] == 7
+
+
+def test_the_focused_control_is_read_in_one_batch():
+    bus, frame = _form()
+    chain, _ = a11y.focus_chain(bus, *frame)
+    calls = []
+    many = bus.call_many
+    bus.call_many = lambda c: calls.append(len(c)) or many(c)
+    assert a11y.focused_among(bus, chain) == 1
+    assert calls == [4]
+    bus.nodes[("app", "/cobalt")]["states"].discard(12)  # GTK 4 in a window without the keyboard
+    assert a11y.focused_among(bus, chain) is None
+    assert a11y.focused_among(bus, []) is None
+
+
+def test_a_parent_role_is_read_through_the_parent_property():
+    bus, _ = _form()
+    assert a11y.parent_role(bus, "app", "/cobalt") == 39
+    bus.nodes[("app", "/cobalt")]["parent"] = ["app", "/gone"]  # it went away meanwhile
+    assert a11y.parent_role(bus, "app", "/cobalt") == -1
