@@ -632,8 +632,8 @@ def exit_for(tool: str, result: Any) -> int:
         return EXIT_OK
     if isinstance(result, list) and result and _is_block(result[0]):
         head = getattr(result[0], "text", "") or ""
-        if tool == "click_ui" and " is ambiguous (" in head:
-            return EXIT_NORESULT
+        if tool == "click_ui" and (" is ambiguous (" in head or head.startswith("no matching ")):
+            return EXIT_NORESULT  # a miss sends the nearest names as a second block
         if tool == "sequence" and ": stopped after" in head.split("\n", 1)[0]:
             return EXIT_NORESULT
     return EXIT_OK

@@ -253,3 +253,10 @@ def no_remembered_reads(monkeypatch):
     """click_ui presses from no read another test made: the memory of the
     agent's recent reads starts empty in every test."""
     monkeypatch.setattr(server, "_ui_memory", {})
+
+
+@pytest.fixture(autouse=True)
+def hidden_note_unsaid(monkeypatch):
+    """No window has had its not-on-screen note yet: the server says it once
+    a session, and each test is a session of its own."""
+    monkeypatch.setattr(server, "_hidden_noted", set())

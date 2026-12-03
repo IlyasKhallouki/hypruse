@@ -1002,7 +1002,7 @@ def test_a_press_in_a_window_its_tree_cannot_tell_apart_is_refused(wired_bg):
 
 
 def test_ui_read_hands_out_controls_only_from_a_proven_frame(wired_bg, monkeypatch):
-    def find(bus, s_, p, name="", actionable=True, max_results=60):
+    def find(bus, s_, p, name="", actionable=True, max_results=60, **_):
         return ([{"role": "push button", "name": "Save", "extent": (10, 10, 20, 20),
                   "clickable": True, "svc": s_, "path": p + "/save"}], False)
 
@@ -1340,7 +1340,7 @@ def test_an_unproven_window_with_a_password_field_anywhere_refuses_typing(wired_
 
 
 def test_ui_of_an_unproven_window_says_its_controls_may_be_anothers(wired_bg, monkeypatch):
-    def find(bus, s_, p, name="", actionable=True, max_results=60):
+    def find(bus, s_, p, name="", actionable=True, max_results=60, **_):
         return ([{"role": "push button", "name": "Save", "extent": (10, 10, 20, 20),
                   "clickable": True, "svc": s_, "path": p + "/save"}], False)
 
@@ -1600,9 +1600,13 @@ def recall(wired_bg, monkeypatch):
     monkeypatch.setattr(srv, "_ui_read", REAL_UI_READ)
     state = {"walks": 0, "elements": [dict(SAVE)], "now": None, "checks": 0}
 
-    def find(bus, svc, path, name="", actionable=True, max_results=60):
+    def find(bus, svc, path, name="", actionable=True, max_results=60, page_only=False,
+             report=None):
         state["walks"] += 1
-        return [dict(e) for e in state["elements"] if name.lower() in e["name"].lower()], False
+        if report is not None and page_only and state.get("chrome"):
+            report["chrome"] = state["chrome"]
+        match = srv.a11y.name_matcher(name)
+        return [dict(e) for e in state["elements"] if match(e["name"])], False
 
     def element_now(bus, svc, path):
         state["checks"] += 1
@@ -1744,6 +1748,23 @@ def test_a_read_filtered_on_another_name_is_not_used(recall, wired_bg):
     srv.ui(window="0xa", name="Sa")
     srv.click_ui(name="Save", window="0xa")
     assert recall["walks"] == 2
+
+
+def test_a_read_that_left_the_browser_chrome_out_is_not_used(recall, wired_bg, monkeypatch):
+    # the chrome's controls were not listed, so the read cannot say the name
+    # picks one control
+    monkeypatch.setattr(srv, "_browser", lambda cls: True)
+    recall["chrome"] = 5
+    srv.ui(window="0xa")
+    srv.click_ui(name="Save", window="0xa")
+    assert recall["walks"] == 2
+
+
+def test_a_name_from_a_read_folds_as_a_walk_folds(recall, wired_bg):
+    recall["elements"] = [dict(SAVE, name="Save-As")]
+    srv.ui(window="0xa", name="save as")
+    srv.click_ui(name="SAVE_AS", window="0xa")
+    assert recall["walks"] == 1 and wired_bg["actions"] == [("app", "/save")]
 
 
 def test_a_partial_read_is_not_used(recall, wired_bg, monkeypatch):

@@ -624,3 +624,15 @@ def test_a_steps_own_then_is_still_not_checked(wired, monkeypatch):
     steps = [{"op": "keyboard", "action": "key", "keys": "esc", "then": "Desktop"}]
     out = srv.sequence(steps, then="none")
     assert [s["op"] for s in wired] == ["keyboard"] and "all 1/1" in _head(out)
+
+
+def test_a_step_that_answers_in_blocks_reports_its_head_line_only(wired, monkeypatch):
+    # a click_ui miss sends its nearest names, and an ambiguous name its
+    # candidates with their values, as a second block: in a sequence that
+    # second block would land in the sequence's own head line
+    _stream(monkeypatch, [])
+    monkeypatch.setattr(srv, "_dispatch_step", lambda step: [
+        srv._text("no matching 'Sav' elements in yad"), srv._text("nearest names: 'Save'")])
+    out = srv.sequence([{"op": "click_ui", "name": "Sav"}], then="none")
+    assert "[0] click_ui : no matching 'Sav' elements in yad" in _head(out)
+    assert "nearest names" not in _head(out)

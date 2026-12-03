@@ -517,18 +517,15 @@ def capture(
     meta["image"] = [iw, ih]
     meta["format"] = fmt
     meta["scale"] = round(factor, 6)
-    meta["coords"] = "click a target at global = geometry[:2] + image_pixel / scale"
+    # the map back (global = geometry[:2] + pixel / scale) is in the tool's
+    # description and the instructions: it no longer rides on every image
     if meta.get("visible") is False:
-        meta["coords"] += (
-            f"; but the window is not on screen ({hidden}), so these coordinates point at "
-            f"whatever is shown there. {_hidden_hint(c, hidden, 'to click by pixels')}, "
-            "then capture again before clicking, since bringing it forward can move it"
-        )
         # Hyprland marks a window on a hidden workspace suspended, and many
         # apps (kitty, ghostty) stop drawing while suspended
         meta["note"] = (
-            "not on screen: many apps stop drawing while hidden, so this may "
-            "show the window as it last looked, not as it is now."
+            f"not on screen ({hidden}): it may show how it last looked, and a click at "
+            f"these points hits what is shown there. "
+            f"{_hidden_hint(c, hidden, 'to click by pixels')}, then capture again"
         )
     return data, meta
 

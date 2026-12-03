@@ -18,8 +18,11 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
 import subprocess
+from collections.abc import Callable, Iterable
+from difflib import SequenceMatcher
 from typing import Any
 
 from hypruse import dbuswire, journal
@@ -51,6 +54,7 @@ COORD_WINDOW = 1  # ATSPI_COORD_TYPE_WINDOW: extents relative to the toplevel
 _STATE_ENABLED, _STATE_SENSITIVE, _STATE_SHOWING, _STATE_VISIBLE = 8, 24, 25, 30
 _STATE_FOCUSED = 12
 _STATE_EDITABLE = 7
+_STATE_BUSY = 3  # a web document that is still loading
 
 # AtspiRelationType: a label names a field through these
 _REL_LABEL_FOR, _REL_LABELLED_BY = 1, 2
@@ -122,6 +126,61 @@ ACTIONABLE_ROLE_NUMS = frozenset(
         88,  # link
     }
 )
+
+# A browser's own chrome is what it draws around the page: tab strip,
+# toolbar, address bar, bookmarks. A read of the page can leave it out.
+DOC_WEB_ROLE = 95  # document web: a page, or a frame inside one
+_CHROME_SIGNS = frozenset({38, 63})  # page tab list, tool bar: a browser draws these
+# drawn by the browser over its page, and kept with it: an alert or a
+# dialog is something the page waits on
+_OVER_PAGE = frozenset({2, 16, 101, 102})  # alert, dialog, notification, info bar
+# the names an empty search offers as nearest: names of controls, labels,
+# headings and rows, never a text field's contents
+# label, list item, table cell, heading, tree item
+_NEAR_ROLES = ACTIONABLE_ROLE_NUMS | {29, 32, 56, 83, 91}
+_NEAR_MAX = 3000  # distinct names a walk keeps for the comparison
+
+
+def fold_name(text: str) -> str:
+    """A name as a search compares it: case, and runs of spaces, hyphens and
+    underscores, count alike ("release notes" finds "release-notes-1.4.md")."""
+    return re.sub(r"[\s_-]+", " ", text.casefold()).strip()
+
+
+def name_matcher(name: str) -> Callable[[str], bool]:
+    """Whether an accessible name contains `name`, folded. A name that is
+    only separators ("-") is matched as it is, or it would match everything."""
+    want = fold_name(name)
+    if want:
+        return lambda nm: want in fold_name(nm)
+    raw = name.casefold()
+    return lambda nm: raw in nm.casefold()
+
+
+def same_name(a: str, b: str) -> bool:
+    """An exact match, folded the way a search folds."""
+    fa, fb = fold_name(a), fold_name(b)
+    return fa == fb if (fa or fb) else a.casefold() == b.casefold()
+
+
+def nearest_names(name: str, names: Iterable[str], n: int = 5) -> list[str]:
+    """Up to `n` of `names` most like `name`, best first: a cheap string
+    similarity plus a bonus for whole words in common. Nothing far off."""
+    want = fold_name(name) or name.casefold()
+    words = set(want.split())
+    sm = SequenceMatcher(autojunk=False)
+    sm.set_seq2(want)
+    scored: list[tuple[float, int, str]] = []
+    for i, nm in enumerate(names):
+        got = fold_name(nm)[:80]
+        if not got:
+            continue
+        sm.set_seq1(got)
+        shared = len(words & set(got.split())) / max(len(words), 1)
+        score = sm.ratio() + shared / 2
+        if score >= 0.5:
+            scored.append((-score, i, nm))
+    return [nm for _s, _i, nm in sorted(scored)[:n]]
 
 
 def _busctl(address: str, verb: str, *args: str) -> Any:
@@ -920,17 +979,27 @@ def find_elements(
     actionable: bool = True,
     max_nodes: int = WALK_BUDGET,
     max_results: int = 60,
+    page_only: bool = False,
+    report: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Depth-first over a window's subtree, returning (matching elements,
     truncated). Elements carry logical WINDOW-relative extents (the caller
     adds the window origin). Chromium web bounds are calibrated against
     their native container; the toolkit's raw units stay inside this module.
-    Filters by `name` substring (case-insensitive) and, when
+    Filters by `name` (contained, folded as fold_name folds) and, when
     `actionable`, to interactive roles. `truncated` is True when the walk hit
     the max_nodes budget before exhausting the tree, so the caller can tell
     'nothing there' from 'stopped early' instead of reporting a false
-    absence."""
-    needle = name.lower()
+    absence.
+
+    `page_only` leaves a browser's own chrome out: when the walk met a web
+    document and, outside every document, a tab strip or a toolbar, the
+    elements outside the documents are not returned (an alert or dialog
+    stays). Without both, nothing is left out. `report`, when given, gets
+    `chrome`: how many elements were left out; and on an empty result
+    `busy`: whether a web document is still loading, and for a name `near`:
+    up to 5 names the walk read that are most like it."""
+    match = name_matcher(name) if name else None
     results: list[dict[str, Any]] = []
     # named elements in a role not listed: the ones with an action stand in
     # when no listed control matches
@@ -940,35 +1009,57 @@ def find_elements(
     # time: a result's states, extents, role name and value in one round
     # trip with the others' instead of one call after another
     pending: list[tuple[str, str, int, str]] = []
+    # where each result and pending element came in the walk: elements held
+    # back outside the page go back in order when it is not a browser's
+    order: list[int] = []
+    pending_at: list[int] = []
+    held: list[tuple[int, tuple[str, str, int, str]]] = []
+    outside = 0  # elements outside every document, held or not
+    in_page: set[tuple[str, str]] = set()
+    docs: list[tuple[str, str]] = []
+    signs = False
+    near: dict[str, None] = {}  # the names read, in order, for an empty search
 
     def flush() -> None:
-        for (svc, path, _r, _n), item in zip(pending, _elements(bus, pending), strict=True):
+        built = _elements(bus, pending)
+        for at, (svc, path, _r, _n), item in zip(pending_at, pending, built, strict=True):
             if item is not None and len(results) < max_results:
                 seen.add((svc, path))
                 results.append(item)
+                order.append(at)
         pending.clear()
+        pending_at.clear()
 
     walk = _Walk(bus, (app_svc, app_path), max_nodes, state_roles=_TEXT_ROLES)
     transforms: dict[tuple[str, str], _ExtentTransform] = {}
     chromium = None
-    for svc, path in walk:
+    for position, (svc, path) in enumerate(walk):
         if len(results) >= max_results:
             break
         node = (svc, path)
         role_num = walk.role(node)  # also gates the value read below
         parent = walk.parents.get(node)
         transform = transforms.get(parent)
-        if role_num == 95 and parent is not None and transform is None:  # document web
+        if role_num == DOC_WEB_ROLE and parent is not None and transform is None:
             if chromium is None:
                 chromium = toolkit(bus, app_svc)[0].lower() == "chromium"
             if chromium:
                 transform = _document_transform(bus, node, parent)
         if transform is not None:
             transforms[node] = transform
+        if role_num == DOC_WEB_ROLE and len(docs) < 8:
+            docs.append(node)
+        if page_only:
+            if role_num in _OVER_PAGE or role_num == DOC_WEB_ROLE or parent in in_page:
+                in_page.add(node)
+            elif role_num in _CHROME_SIGNS:
+                signs = True
         nm = walk.name((svc, path))
-        if (needle and needle not in nm.lower()) or (svc, path) in seen:
+        if match is not None and nm and role_num in _NEAR_ROLES and len(near) < _NEAR_MAX:
+            near.setdefault(nm[:200], None)
+        if (match is not None and not match(nm)) or (svc, path) in seen:
             continue
-        if needle and role_num == _LABEL_ROLE:
+        if match is not None and role_num == _LABEL_ROLE:
             # a name search: the field this label names (GTK's entries are
             # unnamed text, named only by the label beside them). The queue
             # goes first, so results keep walk order and `seen` is current.
@@ -982,6 +1073,7 @@ def find_elements(
                     # walk may stop before it reaches the field
                     transforms.setdefault((field["svc"], field["path"]), transforms[node])
                 results.append(field)
+                order.append(position)
             if actionable:
                 continue  # the label itself is not something to click
         editable = role_num in _TEXT_ROLES and _STATE_EDITABLE in walk.states(node)
@@ -989,22 +1081,38 @@ def find_elements(
             # a name can still find a control in a role the list leaves out (a
             # web app's list row or cell) when it has an action, but only when
             # no listed control matches: a name that found one keeps finding it
-            if needle and len(fallback) < _FALLBACK_CANDIDATES:
+            if match is not None and len(fallback) < _FALLBACK_CANDIDATES:
                 fallback.append((svc, path, role_num, nm))  # checked after the walk, in batches
             continue
         if editable and not nm:
             nm = next((_name(bus, ls, lp) for ls, lp in
                        _related(bus, svc, path, _REL_LABELLED_BY)), "")
-        if not nm and not needle and role_num not in _VALUE_BEARING_ROLES:
+        if not nm and match is None and role_num not in _VALUE_BEARING_ROLES:
             # unnamed and valueless: nothing to target or report. An unnamed
             # slider or checkbox still carries a reading worth returning.
             continue
+        if page_only and node not in in_page:
+            # the browser's own, or an app's that has no page: decided at the
+            # end unless the walk already met both a page and a tab strip
+            outside += 1
+            if not (docs and signs) and len(held) < max_results:
+                held.append((position, (svc, path, role_num, nm)))
+            continue
         pending.append((svc, path, role_num, nm))
+        pending_at.append(position)
         # never more queued than the cap has room for: when they all build,
         # the walk stops where reading one at a time stopped
         if len(pending) >= min(_ELEMENT_BATCH, max_results - len(results)):
             flush()
     flush()
+    browser = page_only and bool(docs) and signs
+    if held and not browser:
+        merged = list(zip(order, results, strict=True))
+        built = _elements(bus, [cand for _at, cand in held])
+        merged += [(at, item) for (at, _c), item in zip(held, built, strict=True)
+                   if item is not None]
+        merged.sort(key=lambda pair: pair[0])  # stable: a label's fields keep their order
+        results = [item for _at, item in merged][:max_results]
     if not results and fallback:
         results = _with_actions(bus, fallback, max_results)
     for item in results:
@@ -1014,7 +1122,24 @@ def find_elements(
             x, y, w, h = item["extent"]
             item["extent"] = (round(lx + (x - px) / sx), round(ly + (y - py) / sy),
                               max(1, round(w / sx)), max(1, round(h / sy)))
+    if report is not None:
+        report["chrome"] = outside if browser else 0
+        if not results:
+            report["busy"] = _loading(bus, docs)
+            if match is not None:
+                report["near"] = nearest_names(name, near)
     return results, walk.truncated and len(results) < max_results
+
+
+def _loading(bus: Bus, docs: list[tuple[str, str]]) -> bool:
+    """Whether one of these web documents says it is still loading."""
+    if not docs:
+        return False
+    try:
+        replies = bus.call_many([(svc, path, _ACCESSIBLE, "GetState") for svc, path in docs])
+    except A11yError:
+        return False  # only a hint: a failed read says nothing either way
+    return any(_STATE_BUSY in _read("states", reply) for reply in replies)
 
 
 _ELEMENT_BATCH = 32  # elements whose details one batch of calls reads
