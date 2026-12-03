@@ -32,7 +32,8 @@ src/hypruse/
                  primitives (DoAction, GrabFocus, InsertText, read-back)
   dbuswire.py    minimal D-Bus client for the accessibility bus: one socket
                  per process, EXTERNAL auth, one method call at a time;
-                 busctl finds the bus and takes over when it cannot connect
+                 busctl finds the bus once (a11y.connect keeps it while its
+                 socket opens) and takes over when it cannot connect
   background.py  background mode: the policy (HYPRUSE_BACKGROUND, the
                  background= argument, the automatic rule) and the agent's
                  workspace range (HYPRUSE_AGENT_WORKSPACES / _FILL)
@@ -204,6 +205,14 @@ ask the human.
   `keyboard` falls back to sendshortcut, which Hyprland aims by address.
 - `click_ui` resolves the control as before, with its AT-SPI service and
   path kept (marks store them too, so a mark works in the background).
+  Right after the agent's own whole read of the window (`ui`, `marks` or a
+  then='ui' view, `_kept_reads`), `_recalled_control` takes the control
+  from that read instead of walking: only when no acting call ran since,
+  the read is under 30 s old, the window keeps its class, size and pid,
+  no Hyprland event named it on the kept feed, and the name picks one
+  control. `a11y.element_now` then reads the control's name, role,
+  states and extents in one round trip, and any difference walks as
+  before. Never for `value=` or `text=`, and never for a text field.
   `_click_in_background` runs the guards and the reads that can refuse
   (the action check, GTK 3 with `misc:focus_on_activate`) before the dry-run
   return, then calls the control's `DoAction`, or `GrabFocus` for a text

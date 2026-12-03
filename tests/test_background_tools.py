@@ -1,6 +1,8 @@
 """The acting tools in background mode: what each does to a window the human
 is not in, with every desktop and accessibility call stubbed."""
 
+import contextlib
+
 import pytest
 
 from hypruse import server as srv
@@ -1541,3 +1543,171 @@ def test_a_gtk3_field_in_a_window_nothing_set_is_refused_under_the_option(wired_
     with pytest.raises(srv.trust.TrustError, match="focus_on_activate"):
         srv.click_ui(name="Name", window="0xa")
     assert wired_bg["grabbed"] == []
+
+
+# --- click_ui presses from the agent's own recent read -------------------------------
+
+SAVE = {"role": "push button", "name": "Save", "extent": (10, 20, 80, 30), "clickable": True,
+        "svc": "app", "path": "/save", "field": False, "states": frozenset({8, 24, 25, 30}),
+        "raw_extent": (10, 20, 80, 30)}
+
+
+@pytest.fixture
+def recall(wired_bg, monkeypatch):
+    """The real _ui_read over a stubbed tree, counting its walks, and a live
+    check of a control that answers as it was read unless told otherwise."""
+    monkeypatch.setattr(srv, "_ui_read", REAL_UI_READ)
+    state = {"walks": 0, "elements": [dict(SAVE)], "now": None, "checks": 0}
+
+    def find(bus, svc, path, name="", actionable=True, max_results=60):
+        state["walks"] += 1
+        return [dict(e) for e in state["elements"] if name.lower() in e["name"].lower()], False
+
+    def element_now(bus, svc, path):
+        state["checks"] += 1
+        if state["now"] is not None:
+            return state["now"]
+        e = next(e for e in state["elements"] if e["path"] == path)
+        return {"name": e["name"], "role": e["role"], "role_num": 43, "states": e["states"],
+                "extent": e["raw_extent"]}
+
+    monkeypatch.setattr(srv.a11y, "find_elements", find)
+    monkeypatch.setattr(srv.a11y, "element_now", element_now)
+    return state
+
+
+def test_a_click_after_a_read_presses_without_walking_again(recall, wired_bg):
+    srv.ui(window="0xa")
+    assert recall["walks"] == 1
+    out = srv.click_ui(name="Save", window="0xa")
+    assert recall["walks"] == 1 and recall["checks"] == 1  # one live check, no walk
+    assert wired_bg["actions"] == [("app", "/save")]
+    assert out.startswith("pressed push button 'Save' through its accessibility action")
+
+
+def test_the_reply_is_the_one_a_walk_gives(recall, wired_bg):
+    srv.ui(window="0xa")
+    reused = srv.click_ui(name="Save", window="0xa")
+    walked = srv.click_ui(name="Save", window="0xa")  # the press above forgot the read
+    assert recall["walks"] == 2 and reused == walked
+
+
+@pytest.mark.parametrize("change", [
+    {"extent": (10, 60, 80, 30)},  # it moved
+    {"name": "Save as"},  # renamed
+    {"role": "toggle button"},
+    {"states": frozenset({8, 24, 30})},  # no longer showing
+])
+def test_any_difference_in_the_live_check_walks_again(recall, wired_bg, change):
+    srv.ui(window="0xa")
+    now = {"name": "Save", "role": "push button", "role_num": 43,
+           "states": SAVE["states"], "extent": SAVE["raw_extent"]}
+    recall["now"] = {**now, **change}
+    srv.click_ui(name="Save", window="0xa")
+    assert recall["walks"] == 2
+
+
+def test_a_control_that_no_longer_answers_walks_again(recall, wired_bg, monkeypatch):
+    srv.ui(window="0xa")
+    monkeypatch.setattr(srv.a11y, "element_now", lambda bus, svc, path: None)
+    srv.click_ui(name="Save", window="0xa")
+    assert recall["walks"] == 2
+
+
+def test_an_action_since_the_read_walks_again(recall, wired_bg):
+    srv.ui(window="0xa")
+    srv.keyboard("key", keys="ctrl+s", window="0xa")
+    srv.click_ui(name="Save", window="0xa")
+    assert recall["walks"] == 2
+
+
+def test_a_view_after_an_action_is_a_read_to_press_from(recall, wired_bg):
+    srv.click_ui(name="Save", window="0xa", then="ui")  # walks, presses, reads again
+    walks = recall["walks"]
+    srv.click_ui(name="Save", window="0xa")
+    assert recall["walks"] == walks
+
+
+def test_an_old_read_walks_again(recall, wired_bg, monkeypatch):
+    srv.ui(window="0xa")
+    later = srv.time.monotonic() + srv._UI_MEMORY_SECONDS + 1
+    monkeypatch.setattr(srv.time, "monotonic", lambda: later)
+    srv.click_ui(name="Save", window="0xa")
+    assert recall["walks"] == 2
+
+
+def test_a_resized_window_walks_again(recall, wired_bg, monkeypatch):
+    srv.ui(window="0xa")
+    monkeypatch.setattr(srv, "_resolve_window", lambda w="": dict(CLIENT, size=[900, 600]))
+    srv.click_ui(name="Save", window="0xa")
+    assert recall["walks"] == 2
+
+
+def test_a_hyprland_event_about_the_window_walks_again(recall, wired_bg, monkeypatch):
+    class Feed:
+        alive, seq, items = True, 3, []
+
+        def complete_since(self, mark):
+            return True
+
+        def since(self, mark):
+            return [i for i in self.items if i[0] > mark]
+
+    feed = Feed()
+    monkeypatch.setattr(srv, "_KEEP_FEED", True)
+    monkeypatch.setattr(srv, "_feed", {"feed": feed, "mark": None, "used": set()})
+    srv.ui(window="0xa")
+    feed.items.append((4, "windowtitlev2", {"address": "0xb", "title": "other window"}))
+    srv.click_ui(name="Save", window="0xa")
+    assert recall["walks"] == 1  # an event about another window changes nothing
+    srv.ui(window="0xa")
+    feed.items.append((5, "windowtitlev2", {"address": "0xA", "title": "a new page"}))
+    srv.click_ui(name="Save", window="0xa")
+    assert recall["walks"] == 3
+
+
+def test_a_set_never_presses_from_a_read(recall, wired_bg):
+    # text= and value= always walk: the password check is never skipped
+    wired_bg["focused_after"] = True
+    recall["elements"] = [dict(SAVE, role="entry", name="Name", path="/name", field=True)]
+    srv.ui(window="0xa")
+    with contextlib.suppress(Exception):  # whatever the set does, it walked first
+        srv.click_ui(name="Name", window="0xa", text="Ada")
+    assert recall["walks"] == 2 and recall["checks"] == 0
+
+
+def test_a_text_field_is_never_pressed_from_a_read(recall, wired_bg):
+    recall["elements"] = [dict(SAVE, role="entry", name="Name", path="/name", field=True)]
+    srv.ui(window="0xa")
+    srv.click_ui(name="Name", window="0xa")
+    assert recall["walks"] == 2 and recall["checks"] == 0
+
+
+def test_a_name_the_read_does_not_settle_walks(recall, wired_bg):
+    recall["elements"] = [dict(SAVE), dict(SAVE, name="Save all", path="/all",
+                                           extent=(10, 60, 80, 30), raw_extent=(10, 60, 80, 30))]
+    srv.ui(window="0xa")
+    srv.click_ui(name="Save", window="0xa")  # the exact name settles it
+    assert recall["walks"] == 1
+    srv.ui(window="0xa")
+    out = srv.click_ui(name="Sav", window="0xa")  # two candidates: the walk lists them
+    assert recall["walks"] == 3 and "ambiguous" in str(out)
+    srv.ui(window="0xa")
+    srv.click_ui(name="Sav", window="0xa", index=1)  # an index into the same list
+    assert recall["walks"] == 4 and wired_bg["actions"][-1] == ("app", "/all")
+    srv.click_ui(name="Nothing", window="0xa")  # none: the walk may find another role
+    assert recall["walks"] == 5
+
+
+def test_a_read_filtered_on_another_name_is_not_used(recall, wired_bg):
+    srv.ui(window="0xa", name="Sa")
+    srv.click_ui(name="Save", window="0xa")
+    assert recall["walks"] == 2
+
+
+def test_a_partial_read_is_not_used(recall, wired_bg, monkeypatch):
+    find = srv.a11y.find_elements
+    monkeypatch.setattr(srv.a11y, "find_elements", lambda *a, **k: (find(*a, **k)[0], True))
+    srv.ui(window="0xa")  # cut short: another Save may lie beyond
+    srv.click_ui(name="Save", window="0xa")
+    assert recall["walks"] == 2

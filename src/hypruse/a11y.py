@@ -231,6 +231,9 @@ class Bus:
     def __init__(self, address: str):
         self.address = address
         self._busctl = False  # set once the socket could not be reached
+        # svc -> (ToolkitName, Version): a unique bus name is never reused on
+        # a bus, so what its app said stays true while the connection lives
+        self.toolkits_seen: dict[str, tuple[str, str]] = {}
 
     def _wire(self) -> dbuswire.Connection | None:
         if self._busctl:
@@ -316,8 +319,31 @@ class Bus:
             return None
 
 
+# The connection to the accessibility bus, kept while its socket can be
+# reached: asking the session bus for the address spawned busctl on every
+# call, and the kept Bus also remembers each app's toolkit.
+_kept: Bus | None = None
+
+
 def connect() -> Bus:
-    return Bus(bus_address())
+    """The accessibility bus. Its address is asked of the session bus once
+    and kept while a socket to it can be opened; when it cannot (the bus
+    restarted at another address), it is asked again."""
+    global _kept
+    kept = _kept
+    if kept is not None:
+        try:
+            dbuswire.connection(kept.address)
+            return kept
+        except dbuswire.Unreachable:
+            _kept = None
+    bus = Bus(bus_address())
+    try:
+        dbuswire.connection(bus.address)
+    except dbuswire.Unreachable:
+        return bus  # busctl carries its calls; nothing to keep
+    _kept = bus
+    return bus
 
 
 def apps(bus: Bus) -> list[tuple[str, str]]:
@@ -682,6 +708,11 @@ WALK_BUDGET = 6000
 
 _PROPERTIES = "org.freedesktop.DBus.Properties"
 _PREFETCH = 64  # objects whose basics one round trip asks for
+# container roles whose children a Qt walk counts before listing them: list,
+# table, tree, tree table, document spreadsheet, list box
+_CONTAINER_ROLES = frozenset({31, 55, 65, 66, 92, 98})
+_STATE_MANAGES_DESCENDANTS = 31
+_MANAGED_CHILDREN = 1000  # children a container that makes them on demand may list
 
 
 def _state_bits(words: Any) -> set[int]:
@@ -715,6 +746,7 @@ class _Walk:
                  state_roles: frozenset[int] = frozenset()):
         self._bus, self._root, self._max = bus, root, max_nodes
         self._state_roles = state_roles
+        self._guard: bool | None = None  # whether children need checking first (Qt)
         self.parents: dict[tuple[str, str], tuple[str, str]] = {}
         self._want = tuple(dict.fromkeys((*fields, "children")))  # the walk itself needs children
         self._info: dict[tuple[str, str], dict[str, Any]] = {}
@@ -741,7 +773,47 @@ class _Walk:
             self._fetch([node], (key,))
         return self._info[node][key]
 
+    def _guarded(self) -> bool:
+        """Whether a container's children must be counted before they are
+        listed. Qt's bridge lists every child however many there are (a
+        spreadsheet's cells), where the ATK bridge refuses past 65536."""
+        if self._guard is None:
+            self._guard = toolkit(self._bus, self._root[0])[0].lower().startswith("qt")
+        return self._guard
+
     def _fetch(self, nodes: list[tuple[str, str]], keys: tuple[str, ...]) -> None:
+        if "children" in keys and self._guarded():
+            first = tuple(k for k in keys if k != "children")
+            self._fetch_keys(nodes, first if "role" in first else (*first, "role"))
+            self._fetch_children(nodes)
+            return
+        self._fetch_keys(nodes, keys)
+
+    def _fetch_children(self, nodes: list[tuple[str, str]]) -> None:
+        """Children for `nodes`, whose roles are read, without listing a
+        container that would flood the walk: one in a container role with
+        more children than a walk reads, or one that makes its children on
+        demand (MANAGES_DESCENDANTS) with more than _MANAGED_CHILDREN. Those
+        read as having none, as the ATK bridge's refusal does."""
+        need = [n for n in nodes if "children" not in self._info[n]]
+        big = [n for n in need if self._info[n].get("role") in _CONTAINER_ROLES]
+        calls: list[tuple[str, ...]] = []
+        for svc, path in big:
+            calls += [(svc, path, _PROPERTIES, "Get", "ss", _ACCESSIBLE, "ChildCount"),
+                      (svc, path, _ACCESSIBLE, "GetState")]
+        replies = self._bus.call_many(calls) if calls else []
+        listed = [n for n in need if n not in big]
+        for i, node in enumerate(big):
+            count, states = _count(replies[2 * i]), _read("states", replies[2 * i + 1])
+            managed = _STATE_MANAGES_DESCENDANTS in states
+            if 0 <= count <= WALK_BUDGET and not (managed and count > _MANAGED_CHILDREN):
+                listed.append(node)
+            else:
+                self._info[node]["children"] = []
+        if listed:
+            self._fetch_keys(listed, ("children",))
+
+    def _fetch_keys(self, nodes: list[tuple[str, str]], keys: tuple[str, ...]) -> None:
         calls: list[tuple[str, ...]] = []
         plan: list[tuple[tuple[str, str], str]] = []
         for node in nodes:
@@ -765,7 +837,7 @@ class _Walk:
             text_nodes = [n for n in nodes if self._info[n].get("role") in self._state_roles
                           and "states" not in self._info[n]]
             if text_nodes:
-                self._fetch(text_nodes, ("states",))
+                self._fetch_keys(text_nodes, ("states",))
 
     def __iter__(self):
         stack: list[tuple[str, str]] = [self._root]
@@ -860,7 +932,9 @@ def find_elements(
     absence."""
     needle = name.lower()
     results: list[dict[str, Any]] = []
-    fallback: list[dict[str, Any]] = []  # named, with an action, in a role not listed
+    # named elements in a role not listed: the ones with an action stand in
+    # when no listed control matches
+    fallback: list[tuple[str, str, int, str]] = []
     seen: set[tuple[str, str]] = set()  # a field found through its label is not listed twice
     # elements the main path will build, in walk order, built a batch at a
     # time: a result's states, extents, role name and value in one round
@@ -901,17 +975,13 @@ def find_elements(
             flush()
             if len(results) >= max_results:
                 break
-            for fs, fp in _related(bus, svc, path, _REL_LABEL_FOR):
-                if (fs, fp) in seen:
-                    continue
-                field = _element(bus, fs, fp, _role_num(bus, fs, fp), nm, actionable=True)
-                if field is not None:
-                    seen.add((fs, fp))
-                    if node in transforms:
-                        # a label and its field share a document, and the
-                        # walk may stop before it reaches the field
-                        transforms.setdefault((fs, fp), transforms[node])
-                    results.append(field)
+            for field in _labelled_fields(bus, svc, path, nm, seen):
+                seen.add((field["svc"], field["path"]))
+                if node in transforms:
+                    # a label and its field share a document, and the
+                    # walk may stop before it reaches the field
+                    transforms.setdefault((field["svc"], field["path"]), transforms[node])
+                results.append(field)
             if actionable:
                 continue  # the label itself is not something to click
         editable = role_num in _TEXT_ROLES and _STATE_EDITABLE in walk.states(node)
@@ -919,11 +989,8 @@ def find_elements(
             # a name can still find a control in a role the list leaves out (a
             # web app's list row or cell) when it has an action, but only when
             # no listed control matches: a name that found one keeps finding it
-            if needle and len(fallback) < max_results and _has_actions(bus, svc, path):
-                item = _element(bus, svc, path, role_num, nm, actionable=False)
-                if item is not None:
-                    item["action"] = action_name(bus, svc, path)
-                    fallback.append(item)
+            if needle and len(fallback) < _FALLBACK_CANDIDATES:
+                fallback.append((svc, path, role_num, nm))  # checked after the walk, in batches
             continue
         if editable and not nm:
             nm = next((_name(bus, ls, lp) for ls, lp in
@@ -938,7 +1005,8 @@ def find_elements(
         if len(pending) >= min(_ELEMENT_BATCH, max_results - len(results)):
             flush()
     flush()
-    results = results or fallback
+    if not results and fallback:
+        results = _with_actions(bus, fallback, max_results)
     for item in results:
         transform = transforms.get((item["svc"], item["path"]))
         if transform is not None:
@@ -990,8 +1058,104 @@ def _elements(bus: Bus, cands: list[tuple[str, str, int, str]]) -> list[dict[str
             "svc": svc,
             "path": path,
             "field": (role in _TEXT_ROLES or role == PASSWORD_ROLE) and _STATE_EDITABLE in states,
+            # as read, for a later check that the element is still this one
+            "states": frozenset(states),
+            "raw_extent": extents,
         })
     return out
+
+
+_FALLBACK_CANDIDATES = 600  # named elements in unlisted roles a name search keeps to check
+
+
+def _labelled_fields(
+    bus: Bus, svc: str, path: str, nm: str, seen: set[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    """The actionable fields a label names (LABEL_FOR), as find_elements
+    records, named by the label: their roles in one round trip, then their
+    details batched, where each was read with calls one after another."""
+    targets = [t for t in _related(bus, svc, path, _REL_LABEL_FOR) if t not in seen]
+    if not targets:
+        return []
+    roles = [_read("role", r) for r in
+             bus.call_many([(ts, tp, _ACCESSIBLE, "GetRole") for ts, tp in targets])]
+    items = _elements(bus, [(ts, tp, role, nm) for (ts, tp), role in zip(targets, roles,
+                                                                         strict=True)])
+    out = []
+    for role, item in zip(roles, items, strict=True):
+        if item is None:
+            continue
+        editable = role in _TEXT_ROLES and _STATE_EDITABLE in item["states"]
+        if role in ACTIONABLE_ROLE_NUMS or editable:
+            out.append(item)
+    return out
+
+
+def _with_actions(
+    bus: Bus, cands: list[tuple[str, str, int, str]], max_results: int
+) -> list[dict[str, Any]]:
+    """The candidates (svc, path, role, name) that have an action, as
+    find_elements records with the action's name, in walk order, at most
+    `max_results`. Read a batch at a time: interfaces, then the action
+    count, then the details, then the action's name, where each candidate
+    took 4 to 7 calls one after another."""
+    out: list[dict[str, Any]] = []
+    for start in range(0, len(cands), _PREFETCH):
+        chunk = cands[start:start + _PREFETCH]
+        ifaces = bus.call_many([(cs, cp, _ACCESSIBLE, "GetInterfaces") for cs, cp, _r, _n in chunk])
+        acting = [c for c, reply in zip(chunk, ifaces, strict=True)
+                  if "Action" in _interfaces_from(reply)]
+        if not acting:
+            continue
+        counts = bus.call_many([(cs, cp, _PROPERTIES, "Get", "ss", _ACTION, "NActions")
+                                for cs, cp, _r, _n in acting])
+        acting = [c for c, reply in zip(acting, counts, strict=True) if _count(reply) > 0]
+        built = [(c, item) for c, item in zip(acting, _elements(bus, acting), strict=True)
+                 if item is not None]
+        names = bus.call_many([(item["svc"], item["path"], _ACTION, "GetName", "i", "0")
+                               for _c, item in built])
+        for (_c, item), reply in zip(built, names, strict=True):
+            item["action"] = "" if isinstance(reply, CallRefused) else _first_str(reply)
+            out.append(item)
+            if len(out) >= max_results:
+                return out
+    return out
+
+
+def _count(reply: Any) -> int:
+    """A count property's reply (NActions, ChildCount), -1 when unreadable."""
+    try:
+        return -1 if isinstance(reply, CallRefused) else int(reply[0])
+    except (IndexError, ValueError, TypeError):
+        return -1
+
+
+def _first_str(reply: Any) -> str:
+    try:
+        return str(reply[0])
+    except (IndexError, TypeError):
+        return ""
+
+
+def element_now(bus: Bus, svc: str, path: str) -> dict[str, Any] | None:
+    """The element's name, role (number and name), states and window
+    extents, read live in one round trip; None when it no longer answers.
+    For a check that a control read earlier is still the same one before it
+    is pressed."""
+    replies = bus.call_many([
+        (svc, path, _PROPERTIES, "Get", "ss", _ACCESSIBLE, "Name"),
+        (svc, path, _ACCESSIBLE, "GetRole"),
+        (svc, path, _ACCESSIBLE, "GetRoleName"),
+        (svc, path, _ACCESSIBLE, "GetState"),
+        (svc, path, _COMPONENT, "GetExtents", "u", str(COORD_WINDOW)),
+    ])
+    if any(isinstance(r, CallRefused) for r in replies[:2] + replies[3:4]):
+        return None
+    role = _read("role", replies[1])
+    return {"name": _read("name", replies[0]), "role_num": role,
+            "role": _role_name_from(replies[2], role),
+            "states": frozenset(_read("states", replies[3])),
+            "extent": _extents_from(replies[4])}
 
 
 def _values_of(
@@ -1109,6 +1273,8 @@ def _element(
         # (GTK4 says "text box"), and pressing a field's action activates it
         "field": (role_num in _TEXT_ROLES or role_num == PASSWORD_ROLE)
         and _STATE_EDITABLE in states,
+        "states": frozenset(states),
+        "raw_extent": ext,
     }
 
 
@@ -1140,11 +1306,6 @@ def current_value(bus: Bus, svc: str, path: str) -> dict[str, Any]:
         return element_value(bus, svc, path, _role_num(bus, svc, path), _states(bus, svc, path))
     except CallRefused:
         return {}
-
-
-def _has_actions(bus: Bus, svc: str, path: str) -> bool:
-    # the interface first: NActions on an object without one is an error
-    return "Action" in _interfaces(bus, svc, path) and has_action(bus, svc, path)
 
 
 def action_name(bus: Bus, svc: str, path: str, index: int = 0) -> str:
@@ -1192,13 +1353,21 @@ def text_of(bus: Bus, svc: str, path: str) -> str:
 
 def toolkit(bus: Bus, svc: str) -> tuple[str, str]:
     """(ToolkitName, Version) of the app on `svc`, ("", "") when unknown.
-    GTK 3 says ("gtk", "3.24.52"), GTK 4 ("GTK", "4.22.4"), Qt ("Qt", "6.11.1")."""
+    GTK 3 says ("gtk", "3.24.52"), GTK 4 ("GTK", "4.22.4"), Qt ("Qt", "6.11.1").
+    Read once per app on a kept Bus (connect), where every walk, insert and
+    focus check used to ask again."""
+    seen = getattr(bus, "toolkits_seen", None)
+    if isinstance(seen, dict) and svc in seen:
+        return seen[svc]
     try:
         name = bus.prop(svc, _ROOT, "org.a11y.atspi.Application", "ToolkitName")
         version = bus.prop(svc, _ROOT, "org.a11y.atspi.Application", "Version")
-        return str(name), str(version)
+        out = (str(name), str(version))
     except CallRefused:
         return "", ""
+    if isinstance(seen, dict):
+        seen[svc] = out
+    return out
 
 
 def insert_text(bus: Bus, svc: str, path: str, text: str) -> bool:

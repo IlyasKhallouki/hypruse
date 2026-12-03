@@ -246,3 +246,10 @@ def real_grim(monkeypatch):
 def real_notify(monkeypatch):
     """The real hyprctl.notify, for a test that stubs hyprctl._run under it."""
     monkeypatch.setattr(hyprctl, "notify", REAL_NOTIFY)
+
+
+@pytest.fixture(autouse=True)
+def no_remembered_reads(monkeypatch):
+    """click_ui presses from no read another test made: the memory of the
+    agent's recent reads starts empty in every test."""
+    monkeypatch.setattr(server, "_ui_memory", {})

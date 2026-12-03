@@ -42,6 +42,22 @@ All notable changes to this project are documented here. The format follows
 - Other tool calls run while `wait_for` blocks. A `ui` call the agent sent
   alongside a 20 s wait used to sit behind it until the wait ended. A wait
   inside a `sequence` still holds the other calls back.
+- `click_ui(name=...)` right after your own `ui`, `marks` or `then='ui'`
+  read of the same window presses the control from that read instead of
+  reading the whole tree again, which takes 8 to 12 s in a large app. It
+  checks the one control live first, in one round trip: its name, role,
+  states and position must be as read. Anything else reads the tree again,
+  as before: a difference, another action in between, a read over 30 s
+  old, a window that changed size or class, a Hyprland event about the
+  window, or a name the read does not settle on one control. Setting a
+  value or text, and a text field, always read the tree, so the password
+  check is never skipped.
+- Reading accessibility trees costs fewer calls. The accessibility bus
+  address is asked once and kept while it answers, where every call
+  started a `busctl` process. Each app's toolkit is read once. A name
+  search that finds a label reads the fields it names in batches, and one
+  that falls back to elements in other roles checks them in batches after
+  the walk, where each took 4 to 7 calls in turn.
 
 ### Fixed
 
@@ -67,6 +83,11 @@ All notable changes to this project are documented here. The format follows
   (`ctrl+l` in the step before) is waited for, up to 0.3 s. A password
   field still needs `allow_auth=true`, and so do keys sent to a window
   with a password field among its fields.
+- A walk of a Qt app's tree no longer lists a container with more
+  children than a walk reads (6000), or one that makes its children on
+  demand with more than 1000 of them. Qt's bridge lists every child
+  however many there are, so a LibreOffice sheet on the Qt backend could
+  stall the read. The ATK bridge already refuses past 65536.
 
 ## [0.16.1] - 2026-11-30
 

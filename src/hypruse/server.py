@@ -492,6 +492,110 @@ _UNSURE = ("its accessibility tree cannot tell which window is {addr} (another w
 UI_PAGE = 60
 
 
+# --- the agent's own recent reads, which click_ui may press from ---------------
+#
+# A `ui` read, a `marks` legend or a then='ui' view of a window, kept for
+# _UI_MEMORY_SECONDS so that click_ui(name=...) right after it presses the
+# control the agent just saw without walking the tree again (8 to 12 s in a
+# large app). Only a whole read of actionable controls from a proven frame
+# is kept, and any acting call forgets it. Before pressing, click_ui reads
+# the control's name, role, states and extents live in one round trip and
+# walks as before on any difference. Never for text= or value=, and never
+# for a text field: typing paths always walk, password check included.
+
+_UI_MEMORY_SECONDS = 30.0
+_ui_memory: dict[str, dict[str, Any]] = {}
+_action_gen = 0  # counts acting calls: a read from before the last one is not pressed from
+_reads = threading.local()  # .kept: the read under way is one the agent sees
+
+
+@contextlib.contextmanager
+def _kept_reads() -> Any:
+    """The _ui_read calls inside are reads the agent sees (ui, marks, a
+    then='ui' view after an action), which click_ui may press from. A
+    click_ui's own lookup, made before its press, is not kept."""
+    _reads.kept = True
+    try:
+        yield
+    finally:
+        _reads.kept = False
+
+
+def _remember_read(client: dict[str, Any], name: str, elements: list[dict[str, Any]]) -> None:
+    feed = _feed["feed"] if _KEEP_FEED else None
+    _ui_memory[client["address"]] = {
+        "class": client.get("class"), "size": tuple(client.get("size") or ()),
+        "pid": client.get("pid"), "when": time.monotonic(), "gen": _action_gen,
+        "feed": feed, "seq": feed.seq if feed is not None else 0,
+        "filter": name.lower(), "items": list(elements)}
+
+
+def _changed_since(rec: dict[str, Any], address: str) -> bool:
+    """Whether Hyprland reported anything about the window since the read
+    (a new title is a new page), or can no longer say."""
+    feed = rec["feed"]
+    if feed is None:
+        return False  # no events kept when it was read: the other checks decide
+    if feed is not _feed["feed"] or not feed.alive or not feed.complete_since(rec["seq"]):
+        return True
+    addr = address.lower()
+    return any(str(p.get("address", "")).lower() == addr for _seq, _n, p in feed.since(rec["seq"]))
+
+
+def _recalled_control(client: dict[str, Any], name: str, index: int) -> dict[str, Any] | None:
+    """The control click_ui(name=, index=) would find, from the agent's own
+    read of this window when it still holds, or None to walk the tree.
+    It holds when no acting call ran since, the read is under
+    _UI_MEMORY_SECONDS old, the window has the same class, size and process
+    and no Hyprland event named it, the name picks one control the read
+    listed in full, and that control, read live now, has the same name,
+    role, states and extents."""
+    addr = client["address"]
+    rec = _ui_memory.get(addr)
+    if rec is None:
+        return None
+    # the click_ui asking has counted itself already: no other acting call
+    # may have started since the read
+    if (rec["gen"] != _action_gen - 1 or time.monotonic() - rec["when"] > _UI_MEMORY_SECONDS
+            or rec["class"] != client.get("class") or rec["pid"] != client.get("pid")
+            or rec["size"] != tuple(client.get("size") or ()) or _changed_since(rec, addr)):
+        _ui_memory.pop(addr, None)
+        return None
+    needle = name.lower()
+    if rec["filter"] not in ("", needle):
+        return None  # a read filtered on another name says nothing of this one
+    matches = [e for e in rec["items"] if needle in e["name"].lower()]
+    pool = [e for e in matches if e["name"].lower() == needle] or matches
+    if index >= len(pool):
+        return None  # the walk refuses the index, as before
+    if index >= 0:
+        pool = [pool[index]]
+    if len(pool) != 1:
+        return None  # none (the walk may find one in another role) or several
+    e = pool[0]
+    if e.get("field") or e["role"] in _TEXT_ROLE_NAMES or "raw_extent" not in e:
+        return None
+    try:
+        now = a11y.element_now(a11y.connect(), e["svc"], e["path"])
+    except a11y.A11yError:
+        return None
+    if now is None or (now["name"], now["role"], now["states"], now["extent"]) != (
+            e["name"], e["role"], e["states"], e["raw_extent"]):
+        _ui_memory.pop(addr, None)
+        return None
+    ax, ay = client["at"]
+    ex, ey, ew, eh = e["extent"]
+    control: dict[str, Any] = {"role": e["role"], "name": e["name"],
+                               "x": ax + ex + ew // 2, "y": ay + ey + eh // 2}
+    if not e["clickable"]:
+        control["clickable"] = False
+    for key in ("value", "percent", "checked", "action"):
+        if key in e:
+            control[key] = e[key]
+    control.update(_svc=e["svc"], _path=e["path"], _field=False)
+    return control
+
+
 def _ui_read(
     window: str = "", name: str = "", actionable: bool = True, handles: bool = False,
     offset: int = 0,
@@ -526,6 +630,7 @@ def _ui_read(
     ax, ay = client["at"]
     aw, ah = client["size"]
     out = []
+    kept: list[dict[str, Any]] = []  # the elements listed, as read, for _remember_read
     for e in page:
         ex, ey, ew, eh = e["extent"]
         x, y = ax + ex + ew // 2, ay + ey + eh // 2
@@ -534,6 +639,7 @@ def _ui_read(
         # and clicking it would land on some other window
         if not (ax <= x < ax + aw and ay <= y < ay + ah):
             continue
+        kept.append(e)
         item: dict[str, Any] = {"role": e["role"], "name": e["name"], "x": x, "y": y}
         if not e["clickable"]:  # said only when false: true on nearly every row said nothing
             item["clickable"] = False
@@ -564,6 +670,9 @@ def _ui_read(
             tail += (f"; more follow and may still have controls, {nxt}" if dropped
                      else f"; more follow, {nxt}")
         return f"no {what} elements in {cls}{where}{tail}"
+    if getattr(_reads, "kept", False) and exact is not None and actionable and not offset \
+            and not truncated and not more:
+        _remember_read(client, name, kept)
     left_out = f", {dropped} of them left out because they {outside}" if dropped else ""
     if exact is None and not handles:
         out.append({"note": "these controls may be another window's: "
@@ -610,7 +719,8 @@ def ui(
     if offset < 0:
         raise ValueError(f"offset {offset}: it counts elements from 0")
     safety.touch("ui")
-    view = _with_hidden_note(window, _ui_read(window, name, actionable, offset=offset))
+    with _kept_reads():
+        view = _with_hidden_note(window, _ui_read(window, name, actionable, offset=offset))
     trust.remember_seat()  # a fresh read re-arms the strict seat guard
     return view
 
@@ -729,7 +839,8 @@ def marks(window: str = "", name: str = "") -> list[Any] | str:
     safety.touch("marks")
     client = _resolve_window(window)
     addr = client["address"]
-    elements = _ui_read(addr, name=name, handles=True)
+    with _kept_reads():
+        elements = _ui_read(addr, name=name, handles=True)
     if isinstance(elements, str):
         return elements
     data, meta = _grab_env(window=addr, stable=True)
@@ -821,7 +932,8 @@ def _acted(msg: str, then: str, window: str = "", fallback: bool = True) -> list
             return [head, _text(f"screenshot failed: {exc}")]
     if then == "ui":
         try:
-            view = _with_hidden_note(window, _ui_read(window))
+            with _kept_reads():
+                view = _with_hidden_note(window, _ui_read(window))
         except Exception as exc:  # the observation must never mask the action's success
             view = f"ui read failed: {exc}"
             gone = window and not any(
@@ -965,6 +1077,8 @@ def _live_feed() -> events.EventFeed | None:
 def _note_action() -> tuple[Any, set[int]]:
     """An acting call is starting: from here on, events may be its doing.
     Returns the mark it replaced, for _undo_action."""
+    global _action_gen
+    _action_gen += 1  # a read from before this call is not pressed from (_recalled_control)
     feed = _live_feed()
     seq = feed.seq if feed is not None else 0
     with _feed_lock:
@@ -1529,12 +1643,16 @@ def click_ui(
             control["_field"] = item["field"]
     else:
         client = _resolve_window(window)
-        elements = _ui_read(client["address"], name=name, handles=True)
+        # the agent's own read of the window, checked live, when it holds;
+        # it already applied the name and the index
+        recalled = None if setting else _recalled_control(client, name, index)
+        elements = ([recalled] if recalled is not None
+                    else _ui_read(client["address"], name=name, handles=True))
         if isinstance(elements, str):
             return elements
         exact = [e for e in elements if e["name"].lower() == name.lower()]
         pool = exact or elements
-        if index >= 0:
+        if index >= 0 and recalled is None:
             if index >= len(pool):
                 raise ValueError(f"index {index} out of range: {len(pool)} candidates")
             pool = [pool[index]]

@@ -172,6 +172,8 @@ class FakeBus:
             return node.get("n_actions", 1)
         if name == "CaretOffset":  # likewise a property
             return node.get("caret", 0)
+        if name == "ChildCount":
+            return node.get("child_count", len(node.get("children", [])))
         if name in ("CurrentValue", "MinimumValue", "MaximumValue"):
             return node[{"CurrentValue": "cur", "MinimumValue": "min", "MaximumValue": "max"}[name]]
         return node.get("name", "")
@@ -1269,3 +1271,153 @@ def test_the_set_calls_refuse_in_a_dry_run(monkeypatch):
     with pytest.raises(Exception, match="(?i)dry"):
         a11y.set_text(bus, *s, "x")
     assert a11y.value_reading(bus, *s)["value"] == 20.0
+
+
+# --- cheap read fixes: the kept bus, batched lookups, guarded containers ----------
+
+REAL_CONNECT = a11y.connect  # conftest stubs it for every test
+
+
+def test_the_bus_address_is_asked_once_and_kept(monkeypatch):
+    asked = []
+    monkeypatch.setattr(a11y, "_kept", None)
+    monkeypatch.setattr(a11y, "bus_address", lambda: asked.append(1) or "unix:path=/a11y")
+    monkeypatch.setattr(a11y.dbuswire, "connection", lambda address: object())
+    first = REAL_CONNECT()
+    assert REAL_CONNECT() is first and asked == [1]  # no busctl on the second call
+
+
+def test_a_bus_that_moved_is_asked_for_again(monkeypatch):
+    addresses = iter(["unix:path=/old", "unix:path=/new"])
+    monkeypatch.setattr(a11y, "_kept", None)
+    monkeypatch.setattr(a11y, "bus_address", lambda: next(addresses))
+    reachable = {"unix:path=/old", "unix:path=/new"}
+
+    def connection(address):
+        if address not in reachable:
+            raise a11y.dbuswire.Unreachable(address)
+        return object()
+
+    monkeypatch.setattr(a11y.dbuswire, "connection", connection)
+    assert REAL_CONNECT().address == "unix:path=/old"
+    reachable.discard("unix:path=/old")  # the bus restarted elsewhere
+    assert REAL_CONNECT().address == "unix:path=/new"
+
+
+def test_a_bus_only_busctl_reaches_is_not_kept(monkeypatch):
+    asked = []
+    monkeypatch.setattr(a11y, "_kept", None)
+    monkeypatch.setattr(a11y, "bus_address", lambda: asked.append(1) or "unix:path=/a11y")
+
+    def unreachable(address):
+        raise a11y.dbuswire.Unreachable(address)
+
+    monkeypatch.setattr(a11y.dbuswire, "connection", unreachable)
+    REAL_CONNECT()
+    REAL_CONNECT()
+    assert asked == [1, 1] and a11y._kept is None
+
+
+def test_a_kept_bus_reads_each_apps_toolkit_once():
+    bus = a11y.Bus("unix:path=/a11y")
+    reads = []
+    bus.prop = lambda svc, path, iface, name: reads.append(name) or (
+        "Qt" if name == "ToolkitName" else "6.11.1")
+    assert a11y.toolkit(bus, ":1.5") == ("Qt", "6.11.1")
+    assert a11y.toolkit(bus, ":1.5") == ("Qt", "6.11.1")
+    assert reads == ["ToolkitName", "Version"]
+
+
+def test_a_label_search_builds_its_fields_in_a_few_round_trips():
+    # three fields named by one label; each used to cost 5 to 7 calls in turn
+    nodes = {("app", "/root"): {"role": 75, "name": "app", "children": [("app", "/label")]},
+             ("app", "/label"): {"role": 29, "name": "Email", "children": [],
+                                 "relations": [(1, [("app", f"/f{i}") for i in range(3)])]}}
+    for i in range(3):
+        nodes[("app", f"/f{i}")] = {"role": 79, "name": "", "extent": (i, 0, 10, 10),
+                                    "states": ALL_STATES | {7}, "children": [],
+                                    "ifaces": ["org.a11y.atspi.Text"], "text": f"v{i}"}
+    bus = _Counting(nodes)
+    found, _ = a11y.find_elements(bus, "app", "/root", name="email")
+    assert [(e["path"], e["name"], e.get("value")) for e in found] == [
+        ("/f0", "Email", "v0"), ("/f1", "Email", "v1"), ("/f2", "Email", "v2")]
+    assert bus.single == ["GetRelationSet"], bus.single
+    assert bus.trips <= 8, bus.trips
+
+
+def test_the_fallback_search_checks_its_candidates_in_batches():
+    # 40 static rows that match the name: each used to cost 4 to 7 calls in turn
+    nodes = {("app", "/root"): {"role": 75, "name": "app",
+                                "children": [("app", f"/r{i}") for i in range(40)]}}
+    for i in range(40):
+        nodes[("app", f"/r{i}")] = {
+            "role": 116, "name": f"Chat {i}", "extent": (0, i, 10, 10), "states": ALL_STATES,
+            "children": [], "ifaces": ["org.a11y.atspi.Action"] if i % 2 else [],
+            "actions": ["press"]}
+    bus = _Counting(nodes)
+    found, _ = a11y.find_elements(bus, "app", "/root", name="chat")
+    assert [e["name"] for e in found] == [f"Chat {i}" for i in range(1, 40, 2)]
+    assert all(e["action"] == "press" for e in found)
+    assert bus.single == [] and bus.trips <= 8, (bus.trips, bus.single)
+    # a listed control that matches wins, and the candidates are never checked
+    nodes[("app", "/r0")]["role"] = 43
+    bus = _Counting(nodes)
+    found, _ = a11y.find_elements(bus, "app", "/root", name="chat")
+    assert [e["name"] for e in found] == ["Chat 0"] and "action" not in found[0]
+
+
+class _Listing(FakeBus):
+    def __init__(self, nodes, toolkits):
+        super().__init__(nodes, toolkits=toolkits)
+        self.listed = []
+
+    def call(self, svc, path, iface, method, *sig):
+        if method == "GetChildren":
+            self.listed.append(path)
+        return super().call(svc, path, iface, method, *sig)
+
+
+def _sheet(child_count, managed=False):
+    nodes = {("app", "/root"): {"role": 75, "name": "app", "children": [("app", "/doc")]},
+             ("app", "/doc"): {"role": 92, "name": "Sheet", "children": [("app", "/table"),
+                                                                        ("app", "/ok")]},
+             ("app", "/table"): {"role": 55, "name": "Sheet1", "child_count": child_count,
+                                 "states": ALL_STATES | ({31} if managed else set()),
+                                 "children": [("app", "/a1")]},
+             ("app", "/a1"): {"role": 43, "name": "A1", "extent": (0, 0, 9, 9),
+                              "states": ALL_STATES, "children": []},
+             ("app", "/ok"): {"role": 43, "name": "OK", "extent": (0, 20, 9, 9),
+                              "states": ALL_STATES, "children": []}}
+    return nodes
+
+
+@pytest.mark.parametrize("count,managed,listed", [
+    (17_179_869_184, False, False),  # a spreadsheet's whole grid
+    (7000, False, False),  # more than a walk reads
+    (5000, True, False),  # made on demand, and many
+    (200, True, True),  # a GTK-style tree view: few rows, listed as before
+    (5000, False, True),
+])
+def test_a_qt_walk_counts_a_containers_children_before_listing_them(count, managed, listed):
+    bus = _Listing(_sheet(count, managed), toolkits={"app": "Qt"})
+    found, _ = a11y.find_elements(bus, "app", "/root")
+    assert ("/table" in bus.listed) is listed
+    assert [e["name"] for e in found] == (["A1", "OK"] if listed else ["OK"])
+
+
+def test_other_toolkits_list_containers_without_counting():
+    # the ATK bridge already refuses a list past 65536 children
+    bus = _Listing(_sheet(17_179_869_184, managed=True), toolkits={"app": "gtk"})
+    found, _ = a11y.find_elements(bus, "app", "/root")
+    assert "/table" in bus.listed and [e["name"] for e in found] == ["A1", "OK"]
+
+
+def test_element_now_reads_a_control_in_one_round_trip():
+    bus = _Counting({("app", "/save"): {"role": 43, "name": "Save", "role_name": "push button",
+                                        "extent": (10, 20, 80, 30), "states": ALL_STATES,
+                                        "children": []}})
+    now = a11y.element_now(bus, "app", "/save")
+    assert now == {"name": "Save", "role_num": 43, "role": "push button",
+                   "states": frozenset(ALL_STATES), "extent": (10, 20, 80, 30)}
+    assert bus.trips == 1
+    assert a11y.element_now(bus, "app", "/gone") is None

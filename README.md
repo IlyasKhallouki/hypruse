@@ -442,7 +442,12 @@ Dry run and replay compose in the obvious direction: let the agent work with `HY
 Measured on a live session (Hyprland 0.55, 1080p, 20 windows): `desktop`
 ~20 ms (one batched `hyprctl` call), workspace/window dispatch ~10-20 ms, full-monitor screenshot ~65 ms
 (fast JPEG default; ~800 ms if you ask for lossless PNG, grim's zlib
-path dominates), region/zoom captures well under that. If tool
+path dominates), region/zoom captures well under that. A large app's
+accessibility tree takes seconds to read, so `click_ui` right after the
+agent's own `ui` or `marks` read of that window presses from it: it checks
+the one control live (name, role, states, position) and reads the whole
+tree again only when something differs, another action came between, or
+the read is over 30 s old. If tool
 calls *feel* slow, it is almost certainly the MCP **approval prompt** in
 front of each call, not the server. Allowlist the tools you trust and the
 latency disappears. Claude Code (`.claude/settings.json`):
