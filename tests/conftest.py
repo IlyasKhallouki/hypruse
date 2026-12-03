@@ -41,12 +41,15 @@ def no_ambient_journal(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_shots_carried_over(monkeypatch):
-    """Every test starts with no screenshot ids and its own counter.
+    """Every test starts with no screenshot ids, its own counter, and no
+    reference captures.
 
     Same rule: a verb's restore installs a counter kept in the runtime
-    directory's state file, which must not outlive the test that set it up.
+    directory's state file, and the server's keeps grim running in the
+    background; neither may outlive the test that set it up.
     """
     shots.reset()
+    monkeypatch.setattr(shots, "keep_pixels", False)
     yield
     shots.reset()
 

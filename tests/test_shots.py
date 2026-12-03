@@ -1,11 +1,12 @@
 """Screenshot ids (shots): every image carries an id, the server keeps its
-transform, and a pointer takes the image's own pixels."""
+transform, a pointer takes the image's own pixels, and a point from a shot
+that no longer shows where things are is refused before anything is sent."""
 
 import json
 
 import pytest
 
-from hypruse import cli_state, screenshot, shots, verbs
+from hypruse import cli_state, screenshot, shots, trust, verbs
 from hypruse import server as srv
 
 MONITORS = [{"name": "eDP-1", "id": 0, "x": 0, "y": 0, "width": 1920, "height": 1080,
@@ -128,6 +129,16 @@ def test_a_capture_names_the_grim_arguments_that_repeat_it(monkeypatch):
     assert meta["_shot"]["views"] == {"eDP-1": [0, 0, 1440, 900, 2.0, 2, None]}
 
 
+def test_a_raw_capture_reads_grims_ppm(monkeypatch):
+    seen = []
+    monkeypatch.setattr(screenshot, "_grim",
+                        lambda args: seen.append(args) or b"P6\n2 1\n255\n" + bytes(range(6)))
+    assert screenshot.capture_raw(["-o", "eDP-1"]) == (2, 1, bytes(range(6)))
+    assert seen == [["-t", "ppm", "-o", "eDP-1"]]
+    with pytest.raises(screenshot.ScreenshotError):
+        screenshot.parse_ppm(b"P6\n2 2\n255\n\x00")
+
+
 def test_pointer_clicks_a_shot_pixel_at_its_global_point(monkeypatch, clicks):
     _desk(monkeypatch)
     sh = _monitor_shot(scale=0.5)
@@ -221,3 +232,165 @@ def test_the_shot_flag_reaches_pointer_and_zoom():
     ns = verbs.build_parser().parse_args(["zoom", "10", "20", "--shot", "s3"])
     assert verbs.normalize("zoom", ns)[0]["shot"] == "s3"
 
+
+# --- 2. stale targets -----------------------------------------------------------------
+
+
+def test_a_moved_window_is_refused_with_a_fresh_capture(monkeypatch, clicks, captures):
+    _desk(monkeypatch, clients=[{**APP, "at": [140, 50]}])
+    sh = _window_shot()
+    with pytest.raises(trust.TrustError) as exc:
+        srv.pointer("click", x=10, y=10, shot=sh.id)
+    assert "moved or resized since shot s1" in str(exc.value)
+    assert "read the point again from shot s2" in str(exc.value)
+    assert _meta(exc.value.fresh)["shot"] == "s2" and captures == ["0xa1"]
+    assert clicks == []
+
+
+def test_a_replaced_window_is_refused(monkeypatch, clicks, captures):
+    _desk(monkeypatch, clients=[{**APP, "stableId": "18000099"}])
+    sh = _window_shot()
+    with pytest.raises(trust.TrustError, match="belongs to another window"):
+        srv.pointer("click", x=10, y=10, shot=sh.id)
+    assert clicks == []
+
+
+def test_a_monitor_on_another_workspace_is_refused(monkeypatch, clicks, captures):
+    sh = _monitor_shot()
+    _desk(monkeypatch, monitors=[{**MONITORS[0], "activeWorkspace": {"id": 4}}])
+    with pytest.raises(trust.TrustError, match="shows another workspace"):
+        srv.pointer("click", x=10, y=10, shot=sh.id)
+    assert clicks == []
+
+
+def test_a_hidden_window_is_refused_without_any_capture(monkeypatch, clicks, captures):
+    _desk(monkeypatch, clients=[HIDDEN_APP])
+    sh = _window_shot(HIDDEN_APP)
+    with pytest.raises(trust.TrustError) as exc:
+        srv.pointer("click", x=10, y=10, shot=sh.id)
+    assert "not on screen" in str(exc.value) and "click_ui" in str(exc.value)
+    assert exc.value.fresh is None and captures == [] and clicks == []
+
+
+def test_a_pointer_refused_in_the_background_captures_nothing(monkeypatch, clicks, captures):
+    monkeypatch.setenv("HYPRUSE_BACKGROUND", "1")
+    _desk(monkeypatch, clients=[{**APP, "at": [140, 50]}])
+    sh = _window_shot()
+    with pytest.raises(trust.TrustError, match="cannot be done in the background"):
+        srv.pointer("click", x=10, y=10, shot=sh.id)
+    assert captures == [] and clicks == []
+
+
+def _image(w, h, fill=(255, 255, 255)):
+    return bytearray(bytes(fill) * (w * h))
+
+
+def _paint(img, w, x0, y0, x1, y1, rgb):
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            img[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes(rgb)
+
+
+W = H = 100
+BOX = (26, 26, 75, 75)  # 49x49 around (50, 50)
+
+
+def test_the_same_pixels_are_no_change():
+    a = _image(W, H)
+    assert not shots.box_changed(bytes(a), bytes(a), W, H, BOX, 1.0)
+
+
+def test_a_blinking_caret_is_no_move():
+    a, b = _image(W, H), _image(W, H)
+    _paint(b, W, 50, 40, 52, 58, (0, 0, 0))  # a 2 px caret
+    assert not shots.box_changed(bytes(a), bytes(b), W, H, BOX, 1.0)
+
+
+def test_a_button_that_moved_into_the_box_is_a_change():
+    a, b = _image(W, H), _image(W, H)
+    _paint(b, W, 35, 40, 70, 60, (40, 90, 200))
+    assert shots.box_changed(bytes(a), bytes(b), W, H, BOX, 1.0)
+
+
+def test_a_faint_border_that_moved_across_the_box_is_a_change():
+    # what moved Forgejo's commit field away from a click in its middle: a
+    # one pixel border 33 levels darker, diluted below the threshold by the mean
+    a, b = _image(W, H), _image(W, H)
+    _paint(a, W, 0, 32, W, 33, (222, 222, 222))
+    _paint(b, W, 0, 70, W, 71, (222, 222, 222))
+    assert shots.box_changed(bytes(a), bytes(b), W, H, BOX, 1.0)
+
+
+def _reference(sh, img):
+    shots._pixels[sh.id] = (W, H, bytes(img))
+
+
+def _pixel_shot():
+    return shots.add(kind="region", origin=(0, 0), size=(W, H), scale=1.0, image=(W, H),
+                     views=shots.views_of(MONITORS, (0, 0, W, H)), raw=("-g", "0,0 100x100"))
+
+
+def test_a_target_that_moved_and_holds_still_is_stale():
+    sh = _pixel_shot()
+    _reference(sh, _image(W, H))
+    moved = _image(W, H)
+    _paint(moved, W, 35, 40, 70, 60, (40, 90, 200))
+    frames = iter([bytes(moved), bytes(moved)])
+    got = shots.stale_points(sh, [(50, 50), (5, 95)], grab=lambda a: (W, H, next(frames)),
+                             sleep=lambda s: None)
+    assert got == [(50, 50)]
+
+
+def test_content_that_keeps_changing_is_not_a_move():
+    sh = _pixel_shot()
+    _reference(sh, _image(W, H))
+    one, two = _image(W, H), _image(W, H)
+    _paint(one, W, 35, 40, 70, 60, (40, 90, 200))
+    _paint(two, W, 35, 40, 70, 60, (200, 40, 40))
+    frames = iter([bytes(one), bytes(two)])
+    assert shots.stale_points(sh, [(50, 50)], grab=lambda a: (W, H, next(frames)),
+                              sleep=lambda s: None) == []
+
+
+def test_without_pixels_only_the_place_is_checked():
+    sh = _pixel_shot()  # the CLI, or a reference that was never taken
+    assert shots.stale_points(sh, [(50, 50)], grab=lambda a: pytest.fail("captured")) is None
+
+
+def test_references_stay_in_memory_within_their_budget(monkeypatch):
+    monkeypatch.setattr(shots, "keep_pixels", True)
+    monkeypatch.setattr(shots, "PIXEL_BUDGET", 2 * W * H * 3)
+    monkeypatch.setattr(shots.capture, "capture_raw", lambda args: (W, H, bytes(_image(W, H))))
+    made = [_pixel_shot() for _ in range(3)]
+    for sh in made:
+        shots.keep_reference(sh)
+        shots.await_references()  # what the next tool call does
+    assert shots.reference(made[0].id) is None  # the oldest went first
+    assert shots.reference(made[2].id) is not None
+
+
+def test_a_click_whose_target_moved_is_refused_with_a_fresh_capture(monkeypatch, clicks,
+                                                                     captures):
+    _desk(monkeypatch)
+    sh = _monitor_shot(scale=1.0)
+    monkeypatch.setattr(srv.shots, "stale_points", lambda s, pts: [pts[0]])
+    with pytest.raises(trust.TrustError) as exc:
+        srv.pointer("click", x=10, y=10, shot=sh.id)
+    assert "the screen around (10, 10) changed since shot s1" in str(exc.value)
+    assert exc.value.fresh and clicks == []
+
+
+def test_the_mcp_wrapper_returns_the_refusal_with_its_capture(monkeypatch, clicks, captures):
+    _desk(monkeypatch, clients=[{**APP, "at": [140, 50]}])
+    sh = _window_shot()
+    out = srv._one_at_a_time(srv.pointer)("click", x=10, y=10, shot=sh.id)
+    assert out[0].text.startswith("refused: window 0xa1 moved or resized since shot s1")
+    assert json.loads(out[-1].text)["shot"] == "s2"
+
+
+def test_a_shot_point_is_unreplayable():
+    from hypruse import cli
+
+    entries = [{"tool": "pointer", "seq": 3, "args": {"action": "click", "x": 1, "y": 2,
+                                                      "shot": "s1"}}]
+    assert cli._unreplayable(entries) == ["seq 3: a point from a shot needs a live screenshot"]

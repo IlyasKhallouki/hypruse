@@ -521,6 +521,9 @@ def run(tool: str, kwargs: dict[str, Any], *, json_out: bool = False,
     try:
         result = getattr(server, tool)(**kwargs)
     except (trust.TrustError, hyprctl.RequestRefused) as exc:
+        fresh = getattr(exc, "fresh", None)
+        if fresh:  # a stale shot's refusal: the new capture to read the point from
+            print(render(tool, fresh))
         return _fail("refused", str(exc), EXIT_REFUSED)
     except (ValueError, TypeError) as exc:
         return _fail("error", str(exc), EXIT_ERROR)

@@ -362,6 +362,7 @@ def _register_shot(meta: dict[str, Any], client: dict[str, Any] | None = None) -
     ordered = {"shot": sh.id, **meta}
     meta.clear()
     meta.update(ordered)
+    shots.keep_reference(sh)
 
 
 def _deliver_capture(
@@ -438,6 +439,9 @@ def zoom(
     client = None
     if shot:
         sh = shots.get(shot)
+        problem = _shot_problem(sh)
+        if problem is not None:
+            raise trust.TrustError(f"{problem.text}; take a new screenshot")
         x, y = shots.to_global(sh, x, y)
         window = window or sh.window
     if window:
@@ -930,6 +934,87 @@ def _layer_note(x: float | None, y: float | None) -> str:
     )
 
 
+def _shot_problem(sh: shots.Shot) -> shots.Problem | None:
+    """Why a shot no longer shows where things are (shots.place_problem),
+    read from the compositor now. A desktop that cannot be read refuses:
+    the point could not be checked."""
+    try:
+        monitors, clients = hyprctl.batch_query(["monitors", "clients"])
+    except Exception as exc:
+        return shots.Problem(f"shot {sh.id} cannot be checked against the desktop ({exc})",
+                             fresh=False)
+    return shots.place_problem(sh, clients or [], monitors or [])
+
+
+def _fresh_capture(sh: shots.Shot) -> list[Any] | None:
+    """A new capture of what a stale shot showed, for the refusal to carry,
+    so the agent reads the point again without another call; None when
+    that capture fails."""
+    try:
+        if sh.window and sh.kind in ("window", "marks"):
+            return _deliver_capture(window=sh.window)
+        if sh.kind == "monitor":
+            mons = hyprctl.query("monitors")
+            m = next((m for m in mons if m.get("name") == sh.monitor), None)
+            if m is None or m.get("focused"):
+                return _deliver_capture()
+            x, y, w, h = hyprctl.logical_rect(m)
+            return _deliver_capture(region=f"{x},{y},{w}x{h}")
+        x, y = (round(v) for v in sh.origin)
+        w, h = (round(v) for v in sh.size)
+        client = None
+        if sh.window:
+            client = next((c for c in hyprctl.query("clients")
+                           if c.get("address") == sh.window), None)
+        extra = {"target": "zoom"} if sh.kind == "zoom" else None
+        return _deliver_capture(region=f"{x},{y},{w}x{h}", extra=extra, shot_client=client)
+    except Exception:
+        return None
+
+
+def _stale(sh: shots.Shot, problem: shots.Problem) -> trust.TrustError:
+    """The refusal of a point from a stale shot, carrying a fresh capture
+    (`fresh` content blocks) where one helps. The MCP wrapper returns the
+    capture with the reason; the CLI prints both."""
+    blocks = _fresh_capture(sh) if problem.fresh else None
+    new = _shot_id_of(blocks)
+    if new:
+        msg = f"{problem.text}, so nothing was sent; read the point again from shot {new}, below"
+    elif problem.fresh:
+        msg = f"{problem.text}, so nothing was sent; take a new screenshot"
+    else:
+        msg = f"{problem.text}; nothing was sent"
+    err = trust.TrustError(msg)
+    err.fresh = blocks  # type: ignore[attr-defined]
+    return err
+
+
+def _shot_id_of(blocks: list[Any] | None) -> str:
+    for block in blocks or []:
+        text = getattr(block, "text", "")
+        if text.startswith("{"):
+            with contextlib.suppress(ValueError):
+                meta = json.loads(text)
+                if isinstance(meta, dict) and isinstance(meta.get("shot"), str):
+                    return meta["shot"]
+    return ""
+
+
+def _check_targets(sh: shots.Shot, points: list[tuple[float, float]]) -> None:
+    """Before a click or a drag from a shot, compare the box around each
+    target with the shot's pixels (shots.stale_points) and refuse, with a
+    fresh capture, when the target moved or was redrawn. Skipped while the
+    session is locked, when no window may be captured."""
+    if trust.session_locked():
+        return
+    stale = shots.stale_points(sh, points)
+    if stale:
+        x, y = stale[0]
+        raise _stale(sh, shots.Problem(
+            f"the screen around ({x:.0f}, {y:.0f}) changed since shot {sh.id}, so the target "
+            "may have moved"))
+
+
 _POINTER_INSTEAD = (
     "to press a named control in another window, use click_ui with window= (it "
     "works there through the accessibility tree, without the pointer)"
@@ -1008,13 +1093,17 @@ def pointer(
     the human's own cursor, so it never runs in the background: it is
     refused where the input would land on a window other than the one the
     human is in (press controls there with click_ui), unless
-    `background=false`."""
+    `background=false`. A point from a shot is refused, with a fresh
+    capture, when its window moved, resized or was replaced, or the screen
+    around a click or drag target changed since the shot."""
     _check_then(then)
     safety.touch(f"pointer:{action}")
     # an up with no point only ends a hold hypruse made, where the cursor
     # already is, so no guard or policy may refuse it: a hold must be endable,
     # and under HYPRUSE_STRICT the human's own mouse moves the seat meanwhile
     ending = action == "up" and x is None and y is None
+    sh = None
+    problem = None
     if shot:
         if x is None or y is None:
             raise ValueError(f"shot={shot!r} needs x and y in that image's pixels")
@@ -1022,10 +1111,22 @@ def pointer(
         x, y = shots.to_global(sh, x, y)
         if to_x is not None and to_y is not None:
             to_x, to_y = shots.to_global(sh, to_x, to_y)
+        # a window that is gone or off screen refuses before anything else:
+        # its points lie on whatever the screen shows there now. Not an up:
+        # its drag changed the screen by design, and a refusal would leave
+        # the button held (a sequence checks an up's point before its down)
+        if action != "up":
+            problem = _shot_problem(sh)
+        if problem is not None and not problem.fresh:
+            raise _stale(sh, problem)
     if not ending:
         trust.guard_seat()
     if action in get_args(PointerAction) and not ending:  # else the ValueError below
         _pointer_policy(action, x, y, to_x, to_y, background)
+    if sh is not None and problem is not None:
+        # after the policy: a capture for an action that runs on the human's
+        # screen, never for one refused in the background
+        raise _stale(sh, problem)
     # HYPRUSE_DRYRUN runs every check below and then delivers nothing, so
     # `plan` describes what each branch was about to do. The guards stay
     # exactly where they are: a dry run whose refusals differ from the
@@ -1064,6 +1165,8 @@ def pointer(
         note = note or _layer_note(x, y)
         kind = {1: "", 2: "double-", 3: "triple-"}[count]
         plan = f"{keys}{kind}click {button} at {_at(x, y)}"
+        if sh is not None:
+            _check_targets(sh, [(x, y)])  # type: ignore[list-item]
         if not dry:
             hinput.click(x, y, button=button, double=double, triple=triple, mods=held)
     elif action == "drag":
@@ -1075,6 +1178,8 @@ def pointer(
         trust.guard_pointer(to_x, to_y, allow_auth)  # the drag ends elsewhere; guard that too
         note = note or _layer_note(x, y)
         plan = f"{keys}drag {button} from {_at(x, y)} to {_at(to_x, to_y)}"
+        if sh is not None:
+            _check_targets(sh, [(x, y), (to_x, to_y)])  # type: ignore[list-item]
         if not dry:
             hinput.drag(x, y, to_x, to_y, button=button, mods=held)  # type: ignore[arg-type]
     elif action == "scroll":
@@ -1094,6 +1199,8 @@ def pointer(
         plan = f"press and hold {button} at {_at(x, y)}"
         after = (f"; the {button} button stays held until action='up', or until "
                  "this hypruse process ends")
+        if sh is not None:
+            _check_targets(sh, [(x, y)])  # type: ignore[list-item]
         if dry:  # the rehearsal holds it too, so what follows refuses alike
             hinput.rehearse_down(button)
         else:
@@ -3673,11 +3780,17 @@ def _one_at_a_time(fn: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(fn)  # the SDK reads the signature and docstring through this
     def call(*args: Any, **kwargs: Any) -> Any:
         with _TOOL_LOCK:
+            # a shot's reference pixels are captured after its reply went
+            # out; no input may land before they are (shots.keep_reference)
+            shots.await_references()
             try:
                 return _compact(fn(*args, **kwargs))
             except tool_error:
                 raise
             except Exception as exc:
+                fresh = getattr(exc, "fresh", None)
+                if fresh:  # a stale shot's refusal, with the capture to read again
+                    return _compact([_text(f"refused: {exc}"), *fresh])
                 # DryRunError is a RuntimeError, but its own message calls it
                 # a hypruse bug, so it is logged like one; the model still
                 # reads its message as is.
@@ -3774,6 +3887,9 @@ def main() -> None:
     journal.start(__version__)  # HYPRUSE_JOURNAL: open the session record
     safety.on_shutdown(journal.stop)  # closed on the SIGTERM path too
     trust.init_marking()  # HYPRUSE_MARK: install the agent-owned border rule
+    # one long process, so a shot's pixels outlive its call; read-only mode
+    # has no pointer to check them for
+    shots.keep_pixels = not READONLY
     app().run()
 
 

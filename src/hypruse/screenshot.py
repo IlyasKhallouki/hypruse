@@ -437,6 +437,41 @@ def _monitor_name(
     return str(m.get("name", "")) if m else ""
 
 
+def parse_ppm(data: bytes) -> tuple[int, int, bytes]:
+    """(width, height, RGB bytes) of a binary PPM, the format grim writes
+    with -t ppm: no encoding, so comparing two captures costs no decoder."""
+    if not data.startswith(b"P6"):
+        raise ScreenshotError("not a binary PPM")
+    fields: list[int] = []
+    i, n = 2, len(data)
+    while len(fields) < 3:
+        while i < n and data[i] in b" \t\r\n":
+            i += 1
+        if data[i:i + 1] == b"#":
+            while i < n and data[i] not in b"\r\n":
+                i += 1
+            continue
+        j = i
+        while j < n and data[j] not in b" \t\r\n":
+            j += 1
+        try:
+            fields.append(int(data[i:j]))
+        except ValueError as exc:
+            raise ScreenshotError("unreadable PPM header") from exc
+        i = j
+    w, h, maxval = fields
+    pixels = data[i + 1:i + 1 + w * h * 3]
+    if maxval != 255 or len(pixels) != w * h * 3:
+        raise ScreenshotError("unexpected PPM layout")
+    return w, h, pixels
+
+
+def capture_raw(args: list[str]) -> tuple[int, int, bytes]:
+    """The capture grim makes with these arguments, as raw RGB: what a
+    shot's pixels are compared with before a click from it (shots)."""
+    return parse_ppm(_grim(["-t", "ppm", *args]))
+
+
 def capture(
     window: str = "",
     region: str = "",
