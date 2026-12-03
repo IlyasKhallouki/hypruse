@@ -1782,3 +1782,126 @@ def test_a_partial_read_is_not_used(recall, wired_bg, monkeypatch):
     srv.ui(window="0xa")  # cut short: another Save may lie beyond
     srv.click_ui(name="Save", window="0xa")
     assert recall["walks"] == 2
+
+
+# --- dialog scopes: a chooser a background press opens stays off the human's screen
+
+
+@pytest.fixture
+def scoped(wired_bg, monkeypatch, lua_session):
+    """A Lua session where every eval and every scheduled end is recorded,
+    in order with the presses and keys."""
+    s = {"order": [], "later": []}
+    monkeypatch.setattr(srv.hyprctl, "eval_lua", lambda code: s["order"].append(
+        ("end" if code.startswith("local f") else "arm", code)))
+    monkeypatch.setattr(srv.dialogs, "_later", lambda delay, fn: s["later"].append((delay, fn)))
+    do_action = srv.a11y.do_action
+
+    def pressed(*a, **k):
+        s["order"].append(("press", None))
+        return do_action(*a, **k)
+
+    monkeypatch.setattr(srv.a11y, "do_action", pressed)
+    shortcuts = srv.hyprctl.send_shortcuts
+
+    def keys(chords, addr):
+        s["order"].append(("keys", None))
+        return shortcuts(chords, addr)
+
+    monkeypatch.setattr(srv.hyprctl, "send_shortcuts", keys)
+    return s
+
+
+def test_a_background_press_arms_a_scope_before_it_and_ends_it_later(scoped):
+    srv.click_ui(name="Save", window="0xa")
+    assert [kind for kind, _ in scoped["order"]] == ["arm", "press"]
+    arm = scoped["order"][0][1]
+    assert 'local ws = "99"' in arm and "no_initial_focus = true" in arm
+    ((delay, end),) = scoped["later"]
+    assert delay == 2.0
+    end()
+    assert scoped["order"][-1][0] == "end"
+
+
+def test_a_press_on_a_hyprland_conf_session_arms_nothing(wired_bg, monkeypatch):
+    sent = []
+    monkeypatch.setattr(srv.hyprctl, "eval_lua", lambda code: sent.append(code))
+    srv.click_ui(name="Save", window="0xa")
+    assert sent == [] and wired_bg["actions"]
+
+
+def test_focusing_a_field_or_a_focus_only_action_arms_nothing(scoped, wired_bg):
+    wired_bg["action_name"] = "SetFocus"
+    srv.click_ui(name="Save", window="0xa")
+    assert [kind for kind, _ in scoped["order"]] == ["press"]
+
+
+def test_a_dry_run_arms_nothing(scoped, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    srv.click_ui(name="Save", window="0xa")
+    assert scoped["order"] == [] and scoped["later"] == []
+
+
+def test_a_press_that_fails_still_ends_its_scope(scoped, wired_bg, monkeypatch):
+    monkeypatch.setattr(srv.a11y, "do_action", lambda *a, **k: False)
+    with pytest.raises(srv.trust.TrustError):
+        srv.click_ui(name="Save", window="0xa")
+    assert [kind for kind, _ in scoped["order"]] == ["arm"] and len(scoped["later"]) == 1
+
+
+def test_the_reply_says_where_a_chooser_opened(scoped, wired_bg, monkeypatch):
+    class Feed:
+        alive, seq = True, 5
+
+        def complete_since(self, mark):
+            return True
+
+        def since(self, mark):
+            return [(6, "openwindow", {"address": "0xc", "workspace": "99",
+                                       "class": "xdg-desktop-portal-gtk", "title": "Open Files"})]
+
+    monkeypatch.setattr(srv, "_live_feed", lambda: Feed())
+    out = str(srv.click_ui(name="Save", window="0xa"))
+    assert "a file chooser opened on workspace 99" in out
+
+
+def test_without_a_feed_a_new_chooser_is_told_from_the_client_list(scoped, wired_bg,
+                                                                   monkeypatch):
+    chooser = {"address": "0xc", "class": "xdg-desktop-portal-gtk",
+               "workspace": {"id": 99, "name": "99"}}
+    query = srv.hyprctl.query
+
+    def clients(what):
+        if what == "clients" and any(k == "press" for k, _ in scoped["order"]):
+            return [*query(what), chooser]
+        return query(what)
+
+    monkeypatch.setattr(srv.hyprctl, "query", clients)
+    out = str(srv.click_ui(name="Save", window="0xa"))
+    assert "a file chooser opened on workspace 99" in out
+
+
+def test_no_chooser_no_note(scoped):
+    assert "file chooser" not in str(srv.click_ui(name="Save", window="0xa"))
+
+
+@pytest.mark.parametrize(("keys", "armed"), [
+    ("Return", True), ("space", True), ("ctrl+o", True), ("ctrl+shift+s", True),
+    ("Tab", False), ("a", False), ("alt+f", False),
+])
+def test_keys_that_can_press_or_run_a_shortcut_arm_a_scope(scoped, keys, armed):
+    srv.keyboard("key", keys=keys, window="0xa")
+    kinds = [kind for kind, _ in scoped["order"]]
+    assert kinds == (["arm", "keys"] if armed else ["keys"])
+
+
+def test_typed_text_with_a_newline_arms_a_scope(scoped, wired_bg):
+    srv.keyboard("type", text="ok\n", window="0xa")
+    assert [kind for kind, _ in scoped["order"]][:2] == ["arm", "keys"]
+
+
+def test_keys_to_a_window_on_a_workspace_a_rule_cannot_name_arm_nothing(scoped, monkeypatch):
+    monkeypatch.setattr(srv, "_resolve_window", lambda w="": dict(
+        CLIENT, workspace={"id": -99, "name": "special:my vault"}))
+    srv.keyboard("key", keys="Return", window="0xa")
+    assert [kind for kind, _ in scoped["order"]] == ["keys"]

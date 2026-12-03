@@ -23,13 +23,14 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Literal, NoReturn, get_args
 
 from hypruse import (
     __version__,
     a11y,
+    dialogs,
     events,
     hyprctl,
     journal,
@@ -2000,6 +2001,29 @@ def _send_chords(chords: list[tuple[str, str]], addr: str, named: bool = True) -
             "key (the window may have closed)") from None
 
 
+# keys that press the focused control or run a shortcut, so they can open a
+# dialog: Return, the keypad's Enter and space (also by keycode, as a
+# hyprland.conf session or an unnamed key sends them), and any ctrl chord
+_DIALOG_KEYS = frozenset({"return", "kp_enter", "space", "code:36", "code:104", "code:65"})
+
+
+def _may_open_dialog(chords: list[tuple[str, str]]) -> bool:
+    return any("CTRL" in mods.split() or key.lower() in _DIALOG_KEYS for mods, key in chords)
+
+
+@contextlib.contextmanager
+def _dialog_scope(client: dict[str, Any], armed: bool = True) -> Iterator[Any]:
+    """A background press inside a dialog scope (dialogs.arm): on a Lua
+    session a file chooser it opens maps silently on the window's own
+    workspace, not on the human's in front of them. The scope ends about
+    2 s after the press returns, or at the first chooser that maps."""
+    scope = dialogs.arm(client, _live_feed()) if armed else None
+    try:
+        yield scope
+    finally:
+        dialogs.release(scope)
+
+
 def _keyboard_in_background(
     client: dict[str, Any], action: str, text: str, keys: str, then: str, allow_auth: bool
 ) -> list[Any] | str:
@@ -2156,13 +2180,15 @@ def _keyboard_in_background(
     if journal.dry_run():
         return _acted(f"{_DRY} send {what} to {addr} with sendshortcut", then, window=addr)
     seat = _seat_now()
-    _send_chords(chords, addr)
+    with _dialog_scope(client, _may_open_dialog(chords)) as scope:
+        _send_chords(chords, addr)
     untouched, warning = _seat_report(seat)
     paren = " (the human's focus untouched)" if untouched else ""
     # keys land on whatever control the app has focused, which in a hidden
     # window is not the field text went into through accessibility
     return _acted(f"sent {what} to {addr} ({cls}) with sendshortcut, to the control the app "
-                  f"has focused{paren}{warning}", then, window=addr, fallback=False)
+                  f"has focused{paren}{dialogs.note(scope)}{warning}", then, window=addr,
+                  fallback=False)
 
 
 def _showing_fields(
@@ -2229,15 +2255,16 @@ def _set_chooser_location(
     after = a11y.text_of(bus, field[0], field[1])
     seen = _text_read_back(before, after, text)
     _note_state(where, f"holds {len(after)} characters")
-    pressed = ""
-    if chords:
-        _send_chords(chords, addr)
+    pressed, scope = "", None
+    if chords:  # Return can open a dialog of its own (replace the file?)
+        with _dialog_scope(client) as scope:
+            _send_chords(chords, addr)
         pressed = ", then pressed Return with sendshortcut"
     untouched, warning = _seat_report(seat)
     paren = " (the human's focus untouched)" if untouched else ""
     return _acted(f"{shown}set {where} to {len(text)} characters through the accessibility "
-                  f"interface{pressed}{paren}; {seen}{warning}", then, window=addr,
-                  fallback=False)
+                  f"interface{pressed}{paren}; {seen}{dialogs.note(scope)}{warning}", then,
+                  window=addr, fallback=False)
 
 
 def _read_back(before: str, after: str, text: str) -> str:
@@ -2311,7 +2338,9 @@ def _click_in_background(
                       then, window=client["address"])
     seat = _seat_now()
     before = a11y.current_value(bus, svc, path)
-    ok = a11y.grab_focus(bus, svc, path) if is_text else a11y.do_action(bus, svc, path)
+    # a press can open a file chooser; focusing cannot
+    with _dialog_scope(client, not (is_text or focus_only)) as scope:
+        ok = a11y.grab_focus(bus, svc, path) if is_text else a11y.do_action(bus, svc, path)
     if not ok:
         bg.refuse("the app did not accept the accessibility action")
     time.sleep(0.05)  # let the app apply it before reading back
@@ -2335,7 +2364,8 @@ def _click_in_background(
             msg += "; no change seen"
         if state:
             _note_state(desc, state)
-    return _acted(msg + warning, then, window=client["address"], fallback=False)
+    return _acted(msg + dialogs.note(scope) + warning, then, window=client["address"],
+                  fallback=False)
 
 
 def _set_control(
