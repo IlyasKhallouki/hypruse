@@ -59,10 +59,10 @@ All notable changes to this project are documented here. The format follows
   that falls back to elements in other roles checks them in batches after
   the walk, where each took 4 to 7 calls in turn.
 - A screenshot or `zoom` of a window that is not on screen no longer
-  tells the agent first to bring it forward with
-  `hypr(action='focus_window')`, which takes over your screen. It now offers
-  `click_ui` and `keyboard(window=...)` first, which work on the window
-  where it is, and says that `focus_window` takes over your screen.
+  tells the agent to bring it forward with `hypr(action='focus_window')`
+  first. It now offers `click_ui` and `keyboard(window=...)`, which work
+  on the window where it is, and warns that `focus_window` takes over
+  your screen.
 
 ### Fixed
 
@@ -92,7 +92,8 @@ All notable changes to this project are documented here. The format follows
   children than a walk reads (6000), or one that makes its children on
   demand with more than 1000 of them. Qt's bridge lists every child
   however many there are, so a LibreOffice sheet on the Qt backend could
-  stall the read. The ATK bridge already refuses past 65536.
+  stall the read. The ATK bridge already refuses a list of more than
+  65536 children.
 
 ## [0.16.1] - 2026-11-30
 
