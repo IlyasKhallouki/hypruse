@@ -1905,3 +1905,58 @@ def test_keys_to_a_window_on_a_workspace_a_rule_cannot_name_arm_nothing(scoped, 
         CLIENT, workspace={"id": -99, "name": "special:my vault"}))
     srv.keyboard("key", keys="Return", window="0xa")
     assert [kind for kind, _ in scoped["order"]] == ["keys"]
+
+
+# --- the human's focus, judged from Hyprland's events since the action --------
+
+
+class _Feed:
+    """The kept event feed, holding the events given, numbered after 5."""
+
+    def __init__(self, *events, complete=True):
+        self.alive, self.seq, self.complete = True, 5, complete
+        self.items = [(6 + i, name, payload) for i, (name, payload) in enumerate(events)]
+
+    def complete_since(self, mark):
+        return self.complete
+
+    def since(self, mark):
+        return [i for i in self.items if i[0] > mark]
+
+
+def test_a_window_that_took_the_focus_and_gave_it_back_is_a_warning(wired_bg, monkeypatch):
+    # the seat reads the same before and after: a portal chooser held the
+    # human's focus for 0.14 s while a listener moved it away
+    feed = _Feed(("activewindowv2", {"address": "0xchooser"}),
+                 ("activewindowv2", {"address": "0xhuman"}))
+    monkeypatch.setattr(srv, "_live_feed", lambda: feed)
+    out = str(srv.click_ui(name="Save", window="0xa"))
+    assert "focus untouched" not in out
+    assert "WARNING: 0xchooser took the human's focus during this action and gave it back" in out
+
+
+def test_events_naming_only_the_humans_own_window_leave_the_focus_untouched(
+    wired_bg, monkeypatch
+):
+    # Hyprland re-announces the human's window after a silent map
+    feed = _Feed(("openwindow", {"address": "0xc", "workspace": "99",
+                                 "class": "xdg-desktop-portal-gtk"}),
+                 ("activewindowv2", {"address": "0xHUMAN"}),
+                 ("activewindowv2", {"address": ""}))
+    monkeypatch.setattr(srv, "_live_feed", lambda: feed)
+    out = str(srv.keyboard("key", keys="ctrl+n", window="0xa"))
+    assert "the human's focus untouched" in out and "WARNING" not in out
+
+
+def test_a_feed_that_dropped_events_falls_back_to_the_snapshot(wired_bg, monkeypatch):
+    feed = _Feed(("activewindowv2", {"address": "0xchooser"}), complete=False)
+    monkeypatch.setattr(srv, "_live_feed", lambda: feed)
+    assert "focus untouched" in str(srv.click_ui(name="Save", window="0xa"))
+
+
+def test_a_changed_seat_still_says_where_the_focus_is_now(wired_bg, monkeypatch):
+    feed = _Feed(("activewindowv2", {"address": "0xa"}))
+    monkeypatch.setattr(srv, "_live_feed", lambda: feed)
+    wired_bg["seat_after"] = ({"address": "0xa"}, {"id": 99})
+    out = str(srv.click_ui(name="Save", window="0xa"))
+    assert "focused window changed during this action (now 0xa on workspace 99)" in out

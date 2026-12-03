@@ -2600,35 +2600,64 @@ def _typed_over_state(after: Any, text: str) -> str:
     return "holds other text than given"
 
 
-def _seat_now() -> tuple[Any, Any] | None:
+def _seat_now() -> tuple[Any, Any, Any] | None:
     """The human's active window and workspace, read around a background
-    action so its result claims only what was checked; None if unreadable."""
+    action so its result claims only what was checked, and where the kept
+    event feed stood then ((feed, number), or None outside the MCP server);
+    None if unreadable."""
     try:
         active, ws = hyprctl.batch_query(["activewindow", "activeworkspace"])
-        return (active or {}).get("address"), (ws or {}).get("id", (ws or {}).get("name"))
+        seat = (active or {}).get("address"), (ws or {}).get("id", (ws or {}).get("name"))
     except Exception:
         return None
+    feed = _live_feed()
+    return (*seat, (feed, feed.seq) if feed is not None else None)
+
+
+def _focus_taken(before: tuple[Any, Any, Any]) -> str | None:
+    """The window that took the human's focus since `before` was read, by
+    the kept feed's activewindowv2 events: its address, "" when none did,
+    None when the feed cannot say (no feed, or it dropped events). A window
+    that held the focus for 0.14 s and gave it back reads the same before
+    and after, and keys the human typed meanwhile went to it."""
+    mark = before[2]
+    if mark is None:
+        return None
+    feed, seq = mark
+    if not feed.alive or not feed.complete_since(seq):
+        return None
+    human = str(before[0] or "").lower()
+    for _seq, name, payload in feed.since(seq):
+        addr = str(payload.get("address", "")).lower()
+        if name == "activewindowv2" and addr and addr != human:
+            return str(payload["address"])
+    return ""
 
 
 _SEAT_SETTLE = 0.2
 
 
-def _seat_report(before: tuple[Any, Any] | None) -> tuple[bool, str]:
+def _seat_report(before: tuple[Any, Any, Any] | None) -> tuple[bool, str]:
     """(untouched, warning) for a background result: it may say the human's
-    focus was untouched only when the seat read the same before and after,
-    and says what changed when it did not (an app can open or activate a
-    window of its own in response)."""
+    focus was untouched only when the seat read the same before and after
+    and, where the MCP server keeps Hyprland's events, no other window took
+    the focus in between; it says what changed when it did not (an app can
+    open or activate a window of its own in response)."""
     if before is None:
         return False, ""
     time.sleep(_SEAT_SETTLE)  # an app opens or activates a window a beat later
     after = _seat_now()
     if after is None:
         return False, ""
-    if after == before:
-        return True, ""
-    return False, (f"; WARNING: the human's focused window changed during this action (now "
-                   f"{after[0]} on workspace {after[1]}), so it may have opened or activated "
-                   "a window")
+    if after[:2] != before[:2]:
+        return False, (f"; WARNING: the human's focused window changed during this action "
+                       f"(now {after[0]} on workspace {after[1]}), so it may have opened or "
+                       "activated a window")
+    taken = _focus_taken(before)
+    if taken:
+        return False, (f"; WARNING: {taken} took the human's focus during this action and "
+                       "gave it back, so keys they typed meanwhile went to it")
+    return True, ""
 
 
 def _focus_on_activate(address: str = "") -> int | None:
