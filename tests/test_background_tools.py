@@ -96,6 +96,9 @@ def wired_bg(monkeypatch):
     monkeypatch.setattr(srv.a11y, "showing_fields", showing_fields)
     s["chooser"] = False
     monkeypatch.setattr(srv.a11y, "is_file_chooser", lambda bus, svc, path: s["chooser"])
+    s["layers"] = {}  # field path -> the name of the box it sits in
+    monkeypatch.setattr(srv.a11y, "parent_name",
+                        lambda bus, svc, path: s["layers"].get(path, ""))
     texts = {"field": ""}
 
     def insert(bus, svc, path, text):
@@ -594,6 +597,7 @@ def chooser(wired_bg, monkeypatch):
     wired_bg["chooser"] = True
     wired_bg["fields"] = [("svc", "/location", 61), ("svc", "/search", 61),
                           ("svc", "/other", 61)]
+    wired_bg["layers"] = {"/location": "Location Layer", "/search": "Search Layer"}
     texts = {"/location": ""}
     wired_bg["set"] = []
 
@@ -666,6 +670,43 @@ def test_a_chooser_dry_run_says_it_would_press_ctrl_l(chooser, monkeypatch):
                    "location field of its file chooser, then set that field to 42 characters "
                    "through the accessibility interface and press Return")
     assert chooser["shortcuts"] == [] and chooser["set"] == []
+
+
+def test_a_showing_search_field_is_left_for_the_location_field(chooser, monkeypatch):
+    # in search mode the search field shows: ctrl+l leaves search mode and
+    # shows the location field, and the path never lands in the search
+    chooser["showing"] = {"/search"}
+    sent = []
+
+    def shortcuts(chords, addr):
+        sent.extend(chords)
+        chooser["showing"] = {"/location"}
+
+    monkeypatch.setattr(srv.hyprctl, "send_shortcuts", shortcuts)
+    out = srv.keyboard("type", text=PATH, window="0xa")
+    assert sent == [("CTRL", "code:46")] and chooser["set"] == [("/location", PATH)]
+    assert "set the location field" in out
+
+
+def test_ctrl_l_is_never_sent_while_the_location_field_shows(chooser):
+    # a second ctrl+l would hide the field the agent showed with the first
+    chooser["showing"] = {"/location"}
+    srv.keyboard("type", text=PATH, window="0xa")
+    assert chooser["shortcuts"] == []
+
+
+def test_a_focused_field_of_a_chooser_is_set_whole_too(chooser, monkeypatch):
+    chooser["focused_text"] = ("svc", "/location", 61)
+    out = srv.keyboard("type", text=PATH, window="0xa")
+    assert chooser["set"] == [("/location", PATH)] and chooser["inserted"] == []
+    assert out.startswith("set the location field of the file chooser in gedit")
+
+
+def test_a_field_the_chooser_does_not_name_is_called_a_text_field(chooser):
+    chooser["layers"] = {}
+    chooser["showing"] = {"/other"}
+    out = srv.keyboard("type", text=PATH, window="0xa")
+    assert out.startswith("set the text field of the file chooser in gedit")
 
 
 def test_a_window_that_is_no_chooser_keeps_inserting_at_the_caret(wired_bg, monkeypatch):

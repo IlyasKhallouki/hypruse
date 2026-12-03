@@ -172,6 +172,8 @@ class FakeBus:
             return node.get("n_actions", 1)
         if name == "CaretOffset":  # likewise a property
             return node.get("caret", 0)
+        if name == "Parent":
+            return node.get("parent", ["", "/"])
         if name == "ChildCount":
             return node.get("child_count", len(node.get("children", [])))
         if name in ("CurrentValue", "MinimumValue", "MaximumValue"):
@@ -674,6 +676,19 @@ def test_showing_fields_keeps_the_fields_laid_out_on_screen():
     fields = [("app", "/search", 61), ("app", "/loc", 61), ("app", "/gone", 61)]
     assert a11y.showing_fields(FakeBus(nodes), fields) == [("app", "/loc", 61)]
     assert a11y.showing_fields(FakeBus(nodes), []) == []
+
+
+def test_a_fields_box_is_named_by_its_parent():
+    nodes = {("app", "/loc"): {"role": 61, "name": "", "children": [],
+                               "parent": ["app", "/layer"]},
+             ("app", "/layer"): {"role": 20, "name": "Location Layer", "children": []}}
+    assert a11y.parent_name(FakeBus(nodes), "app", "/loc") == "Location Layer"
+
+    class Gone(FakeBus):
+        def prop(self, svc, path, iface, name):
+            raise a11y.CallRefused("Get failed: UnknownObject")
+
+    assert a11y.parent_name(Gone(nodes), "app", "/loc") == ""
 
 
 def test_a_file_chooser_is_told_by_its_windows_role():

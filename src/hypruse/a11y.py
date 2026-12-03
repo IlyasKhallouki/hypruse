@@ -1434,6 +1434,18 @@ def showing_fields(
             if _STATE_SHOWING in _read("states", reply)]
 
 
+def parent_name(bus: Bus, svc: str, path: str) -> str:
+    """The accessible name of the element's parent, "" when unreadable. GTK
+    3's file chooser puts its location field in a box named "Location
+    Layer", which tells it from the search field."""
+    try:
+        ref = bus.prop(svc, path, _ACCESSIBLE, "Parent")
+        psvc, ppath = ref
+    except (CallRefused, ValueError, TypeError):
+        return ""
+    return _name(bus, str(psvc), str(ppath))
+
+
 FILE_CHOOSER_ROLE = 19  # AtspiRole FILE_CHOOSER: GTK's file dialog reports it on its window
 
 

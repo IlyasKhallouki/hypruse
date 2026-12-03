@@ -428,7 +428,7 @@ sendshortcut on the keyboard layout, and a combo always goes through
 sendshortcut. A GTK file chooser never gets a path key by key, since its
 location field completes as it is typed and garbles it: the path replaces
 the location field's text through the accessibility interface, after a
-ctrl+l that shows the field when it is hidden, and a trailing newline is
+ctrl+l that shows the field when it is hidden or the search field shows, and a trailing newline is
 pressed as Return after it.
 
 Output, on the human's window:

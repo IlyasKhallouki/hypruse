@@ -240,7 +240,8 @@ ask the human.
   that is not one. A GTK file chooser (its window's role is FILE_CHOOSER)
   never gets text key by key, since its location field completes inline:
   `_set_chooser_location` sets that field's whole text with
-  SetTextContents, after sending ctrl+l when no field shows, and presses
+  SetTextContents, after sending ctrl+l when no field shows or the
+  search field does (its box is not "Location Layer"), and presses
   Return after it for a trailing newline. Text with a newline, tab or
   backspace goes key by key, as wtype would press them, and the result
   describes the field without repeating it, since the journal stores

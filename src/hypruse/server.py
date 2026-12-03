@@ -1841,6 +1841,7 @@ def _keyboard_in_background(
             frame = _proven_frame(bus, client, app)
             unsure = app is not None and frame is None
             if frame is not None:
+                chooser = a11y.is_file_chooser(bus, *frame)
                 field = a11y.focused_text(bus, *frame)
                 if field is None:  # GTK reports no focus inside an inactive window
                     fields, complete = a11y.editable_fields(bus, *frame)
@@ -1851,7 +1852,6 @@ def _keyboard_in_background(
                         # of several, the one laid out where it can be seen is
                         # where text goes: a GTK file chooser shows its location
                         # field and hides its search field
-                        chooser = a11y.is_file_chooser(bus, *frame)
                         showing = _showing_fields(bus, fields)
                         field = showing[0] if len(showing) == 1 else None
             elif unsure:  # whatever window it is, a password field anywhere counts
@@ -1869,18 +1869,30 @@ def _keyboard_in_background(
         body = text[:-1] if enter else text
         keys_only = any(ch in keymap.CONTROL_CHARS for ch in body)
         shown = ""  # ctrl+l showed the location field
-        if chooser and field is None and not showing and not keys_only and bus is not None:
-            # its location field shows on ctrl+l, the shortcut a person uses
-            if journal.dry_run():
-                return _acted(f"{_DRY} press ctrl+l in {cls} to show the location field of its "
-                              f"file chooser, then set that field to {len(body)} characters "
-                              "through the accessibility interface"
-                              + (" and press Return" if enter else ""), then, window=addr)
-            _send_chords(_layout_chords("key", "", "ctrl+l", kmap, layout, bg.refuse), addr)
-            showing = _showing_fields(bus, fields, polls=10)
-            field = showing[0] if len(showing) == 1 else None
-            shown = "pressed ctrl+l to show its location field, then "
-            _refuse_password_typing(field, fields, unsure, among, several, cls, allow_auth)
+        layer = ""  # in a file chooser, the name of the box the field sits in
+        if chooser and not keys_only and bus is not None:
+            if field is not None:
+                layer = a11y.parent_name(bus, field[0], field[1])
+            if (field is None and not showing) or "search" in layer.lower():
+                # no field shows (or the search field does): ctrl+l, the
+                # shortcut a person uses, shows the location field and
+                # leaves search mode; never sent while it already shows,
+                # where it would hide it again
+                if journal.dry_run():
+                    return _acted(f"{_DRY} press ctrl+l in {cls} to show the location field "
+                                  f"of its file chooser, then set that field to {len(body)} "
+                                  "characters through the accessibility interface"
+                                  + (" and press Return" if enter else ""), then, window=addr)
+                if not fields:
+                    fields, complete = a11y.editable_fields(bus, *frame)
+                _send_chords(_layout_chords("key", "", "ctrl+l", kmap, layout, bg.refuse), addr)
+                showing = _showing_fields(bus, fields, polls=10)
+                field = showing[0] if len(showing) == 1 else None
+                layer = a11y.parent_name(bus, field[0], field[1]) if field is not None else ""
+                if "search" in layer.lower():
+                    field = None  # still the search field: refused below, never keyed
+                shown = "pressed ctrl+l to show its location field, then "
+                _refuse_password_typing(field, fields, unsure, among, several, cls, allow_auth)
         # a field picked as the only showing one takes accessibility text, but
         # it is not proven to be the control the app's keys go to
         picked = field is not None and len(fields) > 1
@@ -1888,9 +1900,12 @@ def _keyboard_in_background(
                 else f"the text field in {cls}")
         if field is not None and bus is not None and not keys_only:
             secret = field[2] == a11y.PASSWORD_ROLE  # never read, only typed with consent
-            if chooser and picked and not secret:
-                return _set_chooser_location(client, bus, field, body, enter, shown, then,
-                                             kmap, layout)
+            if chooser and not secret:
+                # GTK 3 names the box of the location field "Location Layer"
+                where = ("the location field" if layer == "Location Layer"
+                         else "the text field")
+                return _set_chooser_location(client, bus, field, body, enter, shown, where,
+                                             then, kmap, layout)
             if journal.dry_run():
                 return _acted(f"{_DRY} type {len(text)} characters into {into} through the "
                               "accessibility interface", then, window=addr)
@@ -2001,7 +2016,8 @@ def _refuse_password_typing(
 
 def _set_chooser_location(
     client: dict[str, Any], bus: a11y.Bus, field: tuple[str, str, int], text: str,
-    enter: bool, shown: str, then: str, kmap: keymap.Keymap, layout: tuple[str, str, str],
+    enter: bool, shown: str, where: str, then: str, kmap: keymap.Keymap,
+    layout: tuple[str, str, str],
 ) -> list[Any] | str:
     """A path typed into a hidden GTK file chooser: its location field, the
     only one showing, is set to the whole path through EditableText, since
@@ -2011,7 +2027,7 @@ def _set_chooser_location(
     nothing), so the path replaces it as typing into a freshly shown field
     does."""
     addr, cls = client["address"], client.get("class", "")
-    where = f"the location field of the file chooser in {cls}"
+    where = f"{where} of the file chooser in {cls}"
     ret = " and press Return" if enter else ""
     if journal.dry_run():
         return _acted(f"{_DRY} {shown}set {where} to {len(text)} characters through the "

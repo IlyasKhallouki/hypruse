@@ -78,7 +78,7 @@ All notable changes to this project are documented here. The format follows
   the benchmark one file pick took 31 calls this way. The path now goes
   into the location field whole, through the accessibility interface: the
   field's text is replaced, `ctrl+l` is pressed first when the field is
-  hidden, and a trailing newline is pressed as Return after it. A file
+  hidden or the search field shows, and a trailing newline is pressed as Return after it. A file
   chooser never gets a path key by key any more; when the field cannot be
   set, the typing is refused.
 - In other hidden GTK windows with several text fields, none of which
