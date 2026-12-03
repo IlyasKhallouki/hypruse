@@ -12,6 +12,33 @@ All notable changes to this project are documented here. The format follows
   is still loading (its web document reports busy), and lists up to 5 of
   the names the read found that are most like it. `click_ui` sends those
   names in a second block, so its first line stays the plain miss.
+- Every image hypruse returns (`screenshot`, `zoom`, `marks`, and
+  `then="screenshot"`) now has a short id, `s3`, first in its metadata.
+  `pointer`, `zoom` and a sequence's pointer steps take `shot="s3"` with a
+  point in that image's own pixels, zooms included, and hypruse does the
+  conversion, so the agent no longer works out
+  `geometry[:2] + pixel / scale`. Global coordinates work as before. The
+  shell verbs take `--shot sN` and keep the newest 16 ids in their state
+  file, handed out under its lock so two parallel captures never share
+  one. Thanks to @nyrda, whose hyprmasq showed shot ids with transforms the
+  server keeps.
+- A point from a shot is refused, with a fresh capture to read it again
+  from, when the shot's window closed, was replaced at its address, moved,
+  resized or left the screen, or its monitor shows another workspace. The
+  MCP server also keeps the pixels of its last few captures, in memory and
+  never on disk, and before a click or a drag from one it captures again
+  and compares a 49x49 box around each target: content that moved under a
+  pending click is refused, while a blinking caret or a video that keeps
+  changing is not. A window off screen is refused without any capture,
+  since the pointer cannot reach it, and nothing is captured for a pointer
+  action refused in the background. Thanks to @nyrda, whose hyprmasq
+  refuses a stale target this way and whose thresholds tell a moved edge
+  from a caret.
+- A `sequence` reply ends with one line giving the state of what its steps
+  set, from the values they already read back: a slider's value, a check
+  box's state, a field's length (never its text), for example
+  `end state, as the steps read it back: slider 'Volume' 50; check box
+  'Agree' checked=true`. It reads nothing itself.
 
 ### Changed
 
@@ -56,7 +83,8 @@ All notable changes to this project are documented here. The format follows
   states and position must be as read. Anything else reads the tree again,
   as before: a difference, another action in between, a read over 30 s
   old, a window that changed size or class, a Hyprland event about the
-  window, or a name the read does not settle on one control. Setting a
+  window, a browser read that left its tabs and toolbar out, or a name
+  the read does not settle on one control. Setting a
   value or text, and a text field, always read the tree, so the password
   check is never skipped.
 - Reading accessibility trees costs fewer calls. The accessibility bus
@@ -81,20 +109,31 @@ All notable changes to this project are documented here. The format follows
 - Names in `ui`, `marks` and `click_ui` match with case, spaces, hyphens
   and underscores counting alike, so "release notes" finds
   "release-notes-1.4.md".
-- A `marks` legend row now carries the mark, role, name, and the value or
-  checked state, without x and y: the image shows where each mark is, and
+- A `marks` legend row now carries the mark, role, name, the value or
+  checked state, and `clickable: false` on a hidden or disabled control,
+  without x and y: the image shows where each mark is, and
   `click_ui(mark=N)` clicks it. A 60-mark legend cost about 2,800 tokens.
   The CLI's legend, and a legend sent without an image (no ImageMagick),
   keep the points.
-- Capture metadata no longer repeats the sentence on mapping a pixel back
-  (the tool description has it), and a capture of a hidden window says
-  what it may show and what to do in one short note instead of two. Every
-  field is still there.
+- Capture metadata no longer carries the `coords` sentence on mapping a
+  pixel back: the shot id leads it, and the tool descriptions say how to
+  pass it or map a pixel by hand. A capture of a hidden window says what
+  it may show and what to do in one short note instead of two.
 - The tool descriptions are about 38% shorter (9,600 characters, from
   15,400), since a client sends them with every request. The rules stay,
   among them what to do after a refusal, `allow_auth` for password fields,
   and what each acting tool does in the background. Event and action names
   the schema already lists are no longer repeated.
+- A `sequence` reply has a new second line saying what reached the
+  desktop: `delivery: complete`, `delivery: none`, or `delivery: partial at
+  step 2 (steps 0-1 done)`. The first line is unchanged. A sequence that
+  clicks or drags from a shot compares every such target with its shot
+  once, before step 0, since later steps change the screen on purpose.
+- The server instructions no longer teach the coordinate arithmetic; they
+  say to pass `shot=` with image pixels. The room it left goes to what
+  changed elsewhere: `ui` in a browser lists the page only, `wait_for`
+  counts an event since your last action, and `sequence` checks all its
+  steps first and says how far delivery got.
 
 ### Fixed
 
@@ -130,6 +169,14 @@ All notable changes to this project are documented here. The format follows
   candidates, field values included, as Python object text into the
   sequence's first line, which is the line a journal records. A step now
   reports its first line only.
+- A `sequence` checked only each step's op and action before step 0, so a
+  point off every monitor or outside its image, keys that do not parse, a
+  character an XWayland window's keyboard layout has no key for, a window
+  that does not exist or a marks number that is gone was found only at its
+  turn, after the steps before it were sent. Every step's arguments are now
+  checked first, and a bad one refuses the whole sequence with nothing
+  sent. Thanks to @nyrda, whose hyprmasq checks a whole batch before any
+  of it is sent and reports delivery as none, partial or complete.
 
 ## [0.16.1] - 2026-11-30
 

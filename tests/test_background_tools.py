@@ -622,6 +622,15 @@ def test_a_path_goes_whole_into_the_showing_location_field(chooser):
     assert "alice" not in out
 
 
+def test_a_path_set_in_a_sequence_reads_back_its_length(chooser, monkeypatch):
+    notes = []
+    monkeypatch.setattr(srv, "_readbacks", notes)
+    chooser["showing"] = {"/location"}
+    srv.keyboard("type", text=PATH, window="0xa")
+    assert notes == [("the location field of the file chooser in gedit",
+                      "holds 42 characters")]
+
+
 def test_the_location_field_is_shown_with_ctrl_l_when_none_shows(chooser, monkeypatch):
     chooser["showing"] = set()
     sent = []

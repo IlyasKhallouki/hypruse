@@ -250,6 +250,17 @@ def test_a_web_input_takes_focus_and_its_text_is_typed_over_by_keys(web, lua_ses
     assert "Berlin" not in out
 
 
+def test_a_web_input_typed_over_reads_back_its_length_in_a_sequence(web, monkeypatch):
+    # the sequence's end-state line hears of it, as a length, never the text
+    notes = []
+    monkeypatch.setattr(srv, "_readbacks", notes)
+    srv.click_ui(name="Name", window="0xa", text="Berlin")
+    assert notes == [("text 'Name'", "holds 6 characters")]
+    web["after"] = "Bern"  # the page changed it as it came in
+    srv.click_ui(name="Name", window="0xa", text="Berlin")
+    assert notes[-1] == ("text 'Name'", "holds other text than given")
+
+
 def test_empty_text_selects_and_deletes(web, lua_session):
     web["after"] = ""
     out = srv.click_ui(name="Name", window="0xa", text="")

@@ -157,7 +157,7 @@ def test_keyboard_window_on_other_workspace_does_not_abort(wired, monkeypatch):
     monkeypatch.setattr(srv.hyprctl, "query", lambda cmd: {"name": "8"})  # focus landed on ws 8
     _stream(monkeypatch, [[("workspace", {"name": "8"})]])
     steps = [
-        {"op": "keyboard", "action": "type", "text": "echo hi", "window": "0xterm"},
+        {"op": "keyboard", "action": "type", "text": "echo hi", "window": "0xa7e"},
         {"op": "keyboard", "action": "key", "keys": "enter"},
     ]
     out = srv.sequence(steps, then="none")
@@ -171,7 +171,7 @@ def test_click_ui_step_focus_switch_is_excused(wired, monkeypatch):
     monkeypatch.setattr(srv.hyprctl, "query", lambda cmd: {"name": "5"})
     _stream(monkeypatch, [[("workspace", {"name": "5"})]])
     steps = [
-        {"op": "click_ui", "name": "Save", "window": "0xapp"},
+        {"op": "click_ui", "name": "Save", "window": "0xa99"},
         {"op": "keyboard", "action": "key", "keys": "enter"},
     ]
     out = srv.sequence(steps, then="none")
@@ -601,9 +601,14 @@ def test_a_config_reload_wait_without_a_match_still_passes_the_check():
                       {"op": "wait_for", "event": "config_reload", "match": ""}])
 
 
+# the arguments each value needs: the check reads them too
+_NEEDS = {"move": {"x": 1, "y": 2}, "drag": {"x": 1, "y": 2, "to_x": 3, "to_y": 4},
+          "scroll": {"scroll_dy": 1}, "type": {"text": "hi"}, "key": {"keys": "esc"}}
+
 _ACCEPTED = (
-    [{"op": "pointer", "action": a} for a in get_args(srv.PointerAction)]
-    + [{"op": "keyboard", "action": a} for a in get_args(srv.KeyboardAction)]
+    [{"op": "pointer", "action": a, **_NEEDS.get(a, {})} for a in get_args(srv.PointerAction)]
+    + [{"op": "keyboard", "action": a, **_NEEDS.get(a, {})}
+       for a in get_args(srv.KeyboardAction)]
     + [{"op": "hypr", "action": a} for a in get_args(srv.HyprAction)]
     + [{"op": "wait_for", "event": e} for e in get_args(srv.WaitEvent)]
     + [{"op": "click_ui", "name": "Save"}]

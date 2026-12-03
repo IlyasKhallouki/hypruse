@@ -27,7 +27,18 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal, NoReturn, get_args
 
-from hypruse import __version__, a11y, events, hyprctl, journal, keymap, safety, session, trust
+from hypruse import (
+    __version__,
+    a11y,
+    events,
+    hyprctl,
+    journal,
+    keymap,
+    safety,
+    session,
+    shots,
+    trust,
+)
 from hypruse import background as bg
 from hypruse import clipboard as clip
 from hypruse import input as hinput
@@ -63,8 +74,9 @@ windows, and a listed layer may be dormant, so `screenshot` when
 visibility matters. To click a control in an app, call `click_ui`
 first: it finds the control in the accessibility tree and clicks it in
 one call; value= or text= sets a slider, spin button or whole text
-field. `ui` lists controls with their current values; `marks` shows a
-numbered screenshot, then `click_ui(mark=N)`. When an app exposes no
+field. `ui` lists controls with their current values (in a browser,
+the page only); `marks` shows a numbered screenshot, then
+`click_ui(mark=N)`. When an app exposes no
 tree (terminals, canvas UIs, Chrome or Electron without a flag), use
 `screenshot`, `zoom` and `pointer`.
 
@@ -72,15 +84,14 @@ Acting tools take then='desktop'|'ui'|'screenshot' to return the result
 in the same call. `use_bind` runs a keybind from `binds`, except one
 marked `lua` (every bind on Hyprland 0.57+); `keyboard` never runs a
 compositor bind, so it is for app shortcuts.
-Block on `wait_for` instead of sleeping. `sequence` runs several steps
-in one call and stops if the desktop changes structurally; it misses a
-bare focus change, so give keyboard steps window=.
+Block on `wait_for` instead of sleeping; an event since your last
+action counts. `sequence` checks all steps, runs them in one call,
+stops if the desktop changes structurally and says how far delivery
+got. It misses a bare focus change, so give keyboard steps window=.
 
-Coordinates are Hyprland global logical pixels everywhere. Map a
-screenshot pixel back with its metadata: global = geometry[:2] + pixel /
-scale. For small targets: screenshot, estimate the point, `zoom` there,
-re-estimate by proportion on the zoomed image (scale about 1.0), click,
-then screenshot to confirm.
+Coordinates are global logical pixels; for a point read off an image,
+pass shot= with image pixels to `pointer` or `zoom` (zoom in on a small
+target first and click from the zoom's shot).
 
 A refusal says why and what to do instead: follow it rather than
 retrying unchanged. The human shares the cursor and keyboard: finish
@@ -337,6 +348,39 @@ def _package(data: bytes, meta: dict[str, Any]) -> list[Any]:
     ]
 
 
+def _register_shot(meta: dict[str, Any], client: dict[str, Any] | None = None) -> None:
+    """Give a capture its shot id: the server keeps how the image's pixels
+    map to the desktop (shots), and the metadata names the id first, for
+    pointer(shot=) and zoom(shot=). `client` is the window a region
+    capture is of (a zoom with window=). A capture without the private
+    `_shot` record (a test double) gets no id."""
+    info = meta.pop("_shot", None)
+    try:
+        gx, gy, gw, gh = (float(v) for v in meta["geometry"])
+        iw, ih = (int(v) for v in meta["image"])
+        scale = float(meta["scale"])
+    except (KeyError, TypeError, ValueError):
+        return
+    if not isinstance(info, dict) or scale <= 0:
+        return
+    addr, stable_id, rect = meta.get("window") or "", str(info.get("stable_id") or ""), None
+    if addr:
+        rect = (round(gx), round(gy), round(gw), round(gh))
+    elif client is not None:
+        addr, stable_id = client["address"], str(client.get("stableId") or "")
+        rect = (*client["at"], *client["size"])
+    sh = shots.add(
+        kind=str(meta.get("target") or "region"), origin=(gx, gy), size=(gw, gh), scale=scale,
+        image=(iw, ih), window=addr, stable_id=stable_id, window_rect=rect,
+        monitor=str(info.get("monitor") or ""), views=dict(info.get("views") or {}),
+        raw=tuple(str(a) for a in info.get("raw") or ()),
+    )
+    ordered = {"shot": sh.id, **meta}
+    meta.clear()
+    meta.update(ordered)
+    shots.keep_reference(sh)
+
+
 def _deliver_capture(
     window: str = "",
     region: str = "",
@@ -344,9 +388,11 @@ def _deliver_capture(
     extra: dict[str, Any] | None = None,
     stable: bool = False,
     lossless: bool = False,
+    shot_client: dict[str, Any] | None = None,
 ) -> list[Any]:
     data, meta = _grab_env(window, region, scale=scale, stable=stable, lossless=lossless)
     meta.update(extra or {})
+    _register_shot(meta, shot_client)
     trust.notify_capture()  # HYPRUSE_MARK: flash an on-screen notice, rate-limited
     trust.remember_seat()  # a fresh capture re-arms the strict seat guard
     return _package(data, meta)
@@ -362,17 +408,23 @@ def screenshot(
 ) -> list[Any]:
     """Capture the focused monitor, a window (`window`: "active" or an
     address, cheapest for one app) or a `region` "x,y,WxH". Returns the
-    image (or a file path) and metadata: global = geometry[:2] + pixel /
-    scale. A hidden or covered window is captured as itself (`source`
-    "window"; without grim -T a shown one is cropped from the screen,
-    `source` "screen", and a hidden one refused); `visible` says whether it
-    is drawn, and a hidden one may show how it last looked. Window captures
-    are refused while the session is locked. `scale` 0.1-1.0 downscales
-    (usually unset); `stable=true` waits up to 2 s for two matching frames;
-    `lossless=true` gives PNG. Before clicking a small control, `zoom`
-    there."""
+    image (or a file path) and metadata led by its `shot` id: pass shot=
+    with x,y in this image's pixels to pointer or zoom, or map a pixel
+    yourself, global = geometry[:2] + pixel / scale. A hidden or covered
+    window is captured as itself (`source` "window"; without grim -T a
+    shown one is cropped from the screen, `source` "screen", and a hidden
+    one refused); `visible` says whether it is drawn, and a hidden one may
+    show how it last looked. Window captures are refused while the session
+    is locked. `scale` 0.1-1.0 downscales (usually unset); `stable=true`
+    waits up to 2 s for two matching frames; `lossless=true` gives PNG.
+    Before clicking a small control, `zoom` there."""
     safety.touch("screenshot")
     return _deliver_capture(window, region, scale=scale, stable=stable, lossless=lossless)
+
+
+def _zoom_box(x: float, y: float, size: str, window: str) -> tuple[int, int, int, int]:
+    # the tools' `shot` parameter hides the screenshot module's name inside them
+    return shot.zoom_region(x, y, size, window)
 
 
 @journal.journaled("observe")
@@ -383,19 +435,32 @@ def zoom(
     window: str = "",
     stable: bool = False,
     lossless: bool = False,
+    shot: str = "",
 ) -> list[Any]:
-    """Native-resolution capture around a global point: screenshot, estimate
-    the target, zoom there, re-estimate on the zoomed image (scale about
-    1.0: global = geometry[:2] + pixel), then click. `size` "WxH" (default
-    480x360) is clamped to the screen, or to `window`. The metadata echoes
+    """Native-resolution capture around a point: screenshot, zoom at the
+    target with `shot` (the screenshot's id) and x,y in its pixels, then
+    click with the zoom's own shot id and x,y in the zoomed image's pixels.
+    Without `shot`, x,y are global. `size` "WxH" (default 480x360) is
+    clamped to the screen, or to `window`. The metadata echoes the global
     `point`; `stable` and `lossless` work as in screenshot."""
     safety.touch("zoom")
-    rx, ry, rw, rh = shot.zoom_region(x, y, size, window)
+    client = None
+    if shot:
+        sh = shots.get(shot)
+        problem = _shot_problem(sh)
+        if problem is not None:
+            raise trust.TrustError(f"{problem.text}; take a new screenshot")
+        x, y = shots.to_global(sh, x, y)
+        window = window or sh.window
+    if window:
+        client = _resolve_window(window)
+    rx, ry, rw, rh = _zoom_box(x, y, size, window)
     return _deliver_capture(
         region=f"{rx},{ry},{rw}x{rh}",
         lossless=lossless,
         extra={"target": "zoom", "point": [x, y]},
         stable=stable,
+        shot_client=client,
     )
 
 
@@ -910,6 +975,7 @@ def marks(window: str = "", name: str = "") -> list[Any] | str:
         # its integrations (Hermes) place marks by them
         legend = [{k: row[k] for k in _LEGEND_KEYS if k in row} for row in legend]
     meta["target"] = "marks"
+    _register_shot(meta)
     return [*_package(marked, meta), _text(_dump({"legend": legend, "hint": hint}))]
 
 
@@ -1015,6 +1081,93 @@ def _layer_note(x: float | None, y: float | None) -> str:
         f"; NOTE: the {covering['kind']} layer {covering['namespace']!r} covers "
         "this point, so the input went to it, not to any window beneath"
     )
+
+
+# The shot ids a sequence compared with the screen before its first step,
+# so its pointer steps do not capture again (sequence, _precheck_shots).
+_PRECHECKED: set[str] = set()
+
+
+def _shot_problem(sh: shots.Shot) -> shots.Problem | None:
+    """Why a shot no longer shows where things are (shots.place_problem),
+    read from the compositor now. A desktop that cannot be read refuses:
+    the point could not be checked."""
+    try:
+        monitors, clients = hyprctl.batch_query(["monitors", "clients"])
+    except Exception as exc:
+        return shots.Problem(f"shot {sh.id} cannot be checked against the desktop ({exc})",
+                             fresh=False)
+    return shots.place_problem(sh, clients or [], monitors or [])
+
+
+def _fresh_capture(sh: shots.Shot) -> list[Any] | None:
+    """A new capture of what a stale shot showed, for the refusal to carry,
+    so the agent reads the point again without another call; None when
+    that capture fails."""
+    try:
+        if sh.window and sh.kind in ("window", "marks"):
+            return _deliver_capture(window=sh.window)
+        if sh.kind == "monitor":
+            mons = hyprctl.query("monitors")
+            m = next((m for m in mons if m.get("name") == sh.monitor), None)
+            if m is None or m.get("focused"):
+                return _deliver_capture()
+            x, y, w, h = hyprctl.logical_rect(m)
+            return _deliver_capture(region=f"{x},{y},{w}x{h}")
+        x, y = (round(v) for v in sh.origin)
+        w, h = (round(v) for v in sh.size)
+        client = None
+        if sh.window:
+            client = next((c for c in hyprctl.query("clients")
+                           if c.get("address") == sh.window), None)
+        extra = {"target": "zoom"} if sh.kind == "zoom" else None
+        return _deliver_capture(region=f"{x},{y},{w}x{h}", extra=extra, shot_client=client)
+    except Exception:
+        return None
+
+
+def _stale(sh: shots.Shot, problem: shots.Problem) -> trust.TrustError:
+    """The refusal of a point from a stale shot, carrying a fresh capture
+    (`fresh` content blocks) where one helps. The MCP wrapper returns the
+    capture with the reason; the CLI prints both."""
+    blocks = _fresh_capture(sh) if problem.fresh else None
+    new = _shot_id_of(blocks)
+    if new:
+        msg = f"{problem.text}, so nothing was sent; read the point again from shot {new}, below"
+    elif problem.fresh:
+        msg = f"{problem.text}, so nothing was sent; take a new screenshot"
+    else:
+        msg = f"{problem.text}; nothing was sent"
+    err = trust.TrustError(msg)
+    err.fresh = blocks  # type: ignore[attr-defined]
+    return err
+
+
+def _shot_id_of(blocks: list[Any] | None) -> str:
+    for block in blocks or []:
+        text = getattr(block, "text", "")
+        if text.startswith("{"):
+            with contextlib.suppress(ValueError):
+                meta = json.loads(text)
+                if isinstance(meta, dict) and isinstance(meta.get("shot"), str):
+                    return meta["shot"]
+    return ""
+
+
+def _check_targets(sh: shots.Shot, points: list[tuple[float, float]]) -> None:
+    """Before a click or a drag from a shot, compare the box around each
+    target with the shot's pixels (shots.stale_points) and refuse, with a
+    fresh capture, when the target moved or was redrawn. Skipped where a
+    sequence already compared them, and while the session is locked, when
+    no window may be captured."""
+    if sh.id in _PRECHECKED or trust.session_locked():
+        return
+    stale = shots.stale_points(sh, points)
+    if stale:
+        x, y = stale[0]
+        raise _stale(sh, shots.Problem(
+            f"the screen around ({x:.0f}, {y:.0f}) changed since shot {sh.id}, so the target "
+            "may have moved"))
 
 
 _POINTER_INSTEAD = (
@@ -1202,28 +1355,53 @@ def pointer(
     then: Then = "none",
     allow_auth: bool = False,
     background: bool | None = None,
+    shot: str = "",
 ) -> list[Any] | str:
-    """Mouse in global coordinates. click (optional x,y first; button
-    left/right/middle, double, triple); move (x,y); drag (x,y to to_x,to_y holding button: the
-    reply cannot tell whether the app took the drop, so check); scroll
-    (scroll_dy notches, positive = content down); down, then up: a long
-    press, or a drag paced with moves. `mods` holds ctrl, shift, alt or
-    super (joined with +) through a click, drag or scroll. then='ui' reads
-    the focused window. `allow_auth=true` overrides the refusal to click
-    over an authentication dialog. The pointer is the human's cursor and
-    never runs in the background: input that would land on a window other
-    than the human's is refused (use click_ui there) unless
-    background=false."""
+    """Mouse in global coordinates, or with `shot` (an image's shot id) in
+    that image's pixels, zooms included. click (optional x,y first; button
+    left/right/middle, double, triple); move (x,y); drag (x,y to to_x,to_y
+    holding button: the reply cannot tell whether the app took the drop,
+    so check); scroll (scroll_dy notches, positive = content down); down,
+    then up: a long press, or a drag paced with moves. `mods` holds ctrl,
+    shift, alt or super (joined with +) through a click, drag or scroll.
+    then='ui' reads the focused window. `allow_auth=true` overrides the
+    refusal to click over an authentication dialog. The pointer is the
+    human's cursor and never runs in the background: input that would land
+    on a window other than the human's is refused (use click_ui there)
+    unless background=false. A point from a shot is refused, with a fresh
+    capture, when its window moved, resized or was replaced, or the screen
+    around a click or drag target changed since the shot."""
     _check_then(then)
     safety.touch(f"pointer:{action}")
     # an up with no point only ends a hold hypruse made, where the cursor
     # already is, so no guard or policy may refuse it: a hold must be endable,
     # and under HYPRUSE_STRICT the human's own mouse moves the seat meanwhile
     ending = action == "up" and x is None and y is None
+    sh = None
+    problem = None
+    if shot:
+        if x is None or y is None:
+            raise ValueError(f"shot={shot!r} needs x and y in that image's pixels")
+        sh = shots.get(shot)
+        x, y = shots.to_global(sh, x, y)
+        if to_x is not None and to_y is not None:
+            to_x, to_y = shots.to_global(sh, to_x, to_y)
+        # a window that is gone or off screen refuses before anything else:
+        # its points lie on whatever the screen shows there now. Not an up:
+        # its drag changed the screen by design, and a refusal would leave
+        # the button held (a sequence checks an up's point before its down)
+        if action != "up":
+            problem = _shot_problem(sh)
+        if problem is not None and not problem.fresh:
+            raise _stale(sh, problem)
     if not ending:
         trust.guard_seat()
     if action in get_args(PointerAction) and not ending:  # else the ValueError below
         _pointer_policy(action, x, y, to_x, to_y, background)
+    if sh is not None and problem is not None:
+        # after the policy: a capture for an action that runs on the human's
+        # screen, never for one refused in the background
+        raise _stale(sh, problem)
     # HYPRUSE_DRYRUN runs every check below and then delivers nothing, so
     # `plan` describes what each branch was about to do. The guards stay
     # exactly where they are: a dry run whose refusals differ from the
@@ -1262,6 +1440,8 @@ def pointer(
         note = note or _layer_note(x, y)
         kind = {1: "", 2: "double-", 3: "triple-"}[count]
         plan = f"{keys}{kind}click {button} at {_at(x, y)}"
+        if sh is not None:
+            _check_targets(sh, [(x, y)])  # type: ignore[list-item]
         if not dry:
             hinput.click(x, y, button=button, double=double, triple=triple, mods=held)
     elif action == "drag":
@@ -1273,6 +1453,8 @@ def pointer(
         trust.guard_pointer(to_x, to_y, allow_auth)  # the drag ends elsewhere; guard that too
         note = note or _layer_note(x, y)
         plan = f"{keys}drag {button} from {_at(x, y)} to {_at(to_x, to_y)}"
+        if sh is not None:
+            _check_targets(sh, [(x, y), (to_x, to_y)])  # type: ignore[list-item]
         if not dry:
             hinput.drag(x, y, to_x, to_y, button=button, mods=held)  # type: ignore[arg-type]
     elif action == "scroll":
@@ -1292,6 +1474,8 @@ def pointer(
         plan = f"press and hold {button} at {_at(x, y)}"
         after = (f"; the {button} button stays held until action='up', or until "
                  "this hypruse process ends")
+        if sh is not None:
+            _check_targets(sh, [(x, y)])  # type: ignore[list-item]
         if dry:  # the rehearsal holds it too, so what follows refuses alike
             hinput.rehearse_down(button)
         else:
@@ -1911,8 +2095,13 @@ def _keyboard_in_background(
             seat = _seat_now()
             before = "" if secret else a11y.text_of(bus, field[0], field[1])
             if a11y.insert_text(bus, field[0], field[1], text):
-                seen = ("not read back" if secret
-                        else _read_back(before, a11y.text_of(bus, field[0], field[1]), text))
+                if secret:
+                    seen = "not read back"
+                else:
+                    after_text = a11y.text_of(bus, field[0], field[1])
+                    seen = _read_back(before, after_text, text)
+                    _note_state(f"the text field in {cls}",
+                                f"holds {len(after_text)} characters")
                 untouched, warning = _seat_report(seat)
                 paren = " (the human's focus untouched)" if untouched else ""
                 if secret:
@@ -2037,7 +2226,9 @@ def _set_chooser_location(
     if not a11y.set_text(bus, field[0], field[1], text):
         bg.refuse(f"{where} did not accept accessibility text, and keys sent one by one "
                   "garble a path there", "set the field with click_ui(text=...)")
-    seen = _text_read_back(before, a11y.text_of(bus, field[0], field[1]), text)
+    after = a11y.text_of(bus, field[0], field[1])
+    seen = _text_read_back(before, after, text)
+    _note_state(where, f"holds {len(after)} characters")
     pressed = ""
     if chords:
         _send_chords(chords, addr)
@@ -2136,13 +2327,14 @@ def _click_in_background(
                 "; the app does not report it focused")
     elif not is_text:  # focus is not a value: a field reads the same after it
         after = a11y.current_value(bus, svc, path)
+        state = ", ".join(f"{k}={str(v).lower() if isinstance(v, bool) else repr(v)}"
+                          for k, v in after.items())
         if after != before:
-            msg += "; now: " + ", ".join(
-                f"{k}={str(v).lower() if isinstance(v, bool) else repr(v)}"
-                for k, v in after.items()
-            )
+            msg += "; now: " + state
         elif before:
             msg += "; no change seen"
+        if state:
+            _note_state(desc, state)
     return _acted(msg + warning, then, window=client["address"], fallback=False)
 
 
@@ -2188,7 +2380,10 @@ def _set_control(
             raise a11y.A11yError(f"{cls} refused the value for {desc}; nothing was set")
         time.sleep(0.05)  # let the app apply it before reading back
         head = f"set {desc} to {value:g} through its accessibility value"
-        seen = _value_read_back(span, value, a11y.value_reading(bus, svc, path))
+        reading = a11y.value_reading(bus, svc, path)
+        seen = _value_read_back(span, value, reading)
+        if reading is not None:
+            _note_state(desc, f"{reading['value']:g}")
     else:
         text = text or ""  # the caller passed one of the two
         if a11y.value_reading(bus, svc, path) is not None:
@@ -2218,8 +2413,13 @@ def _set_control(
         time.sleep(0.05)
         head = (f"replaced the text of {desc} with {len(text)} characters through its "
                 "accessibility text")
-        seen = ("not read back" if secret
-                else _text_read_back(before, a11y.text_of(bus, svc, path), text))
+        if secret:
+            seen = "not read back"
+            _note_state(desc, "set, not read back")
+        else:
+            after_text = a11y.text_of(bus, svc, path)
+            seen = _text_read_back(before, after_text, text)
+            _note_state(desc, f"holds {len(after_text)} characters")
     untouched, warning = _seat_report(seat)
     paren = "no pointer, the human's focus untouched" if untouched else "no pointer"
     msg = f"{head} ({paren}) in {cls}; {seen}"
@@ -2331,8 +2531,13 @@ def _set_text_by_keys(
                                "control; no key was sent and nothing was set")
     _send_chords(chords, addr)
     time.sleep(0.05)  # let the app apply the keys before reading back
-    seen = ("not read back" if secret else
-            _typed_over_read_back(before, a11y.current_value(bus, svc, path).get("value"), text))
+    if secret:
+        seen = "not read back"
+        _note_state(desc, "set, not read back")
+    else:
+        after = a11y.current_value(bus, svc, path).get("value")
+        seen = _typed_over_read_back(before, after, text)
+        _note_state(desc, _typed_over_state(after, text))
     untouched, warning = _seat_report(seat)
     paren = "no pointer, the human's focus untouched" if untouched else "no pointer"
     msg = (f"replaced the text of {desc} with {len(text)} characters {how} ({paren}) in "
@@ -2353,6 +2558,16 @@ def _typed_over_read_back(before: Any, after: Any, text: str) -> str:
     if after == before:
         return "no change seen"
     return "the field holds other text than given; read it with ui"
+
+
+def _typed_over_state(after: Any, text: str) -> str:
+    """A field typed over, for a sequence's end-state line: its length when
+    it holds the given text, never the text (a long one reads back cut)."""
+    if not isinstance(after, str):
+        return "not read back"
+    if after == a11y.shown_text(text):
+        return f"holds {len(text)} characters"
+    return "holds other text than given"
 
 
 def _seat_now() -> tuple[Any, Any] | None:
@@ -3735,16 +3950,211 @@ def _step_problem(step: dict[str, Any]) -> str | None:
     return None
 
 
+class _Desk:
+    """What the whole-batch check reads from the compositor: one read, and
+    only when a step needs it. None when it cannot be read; the check then
+    leaves that question to the step itself."""
+
+    def __init__(self) -> None:
+        self._read = False
+        self._monitors: list[dict[str, Any]] | None = None
+        self._clients: list[dict[str, Any]] | None = None
+
+    def _load(self) -> None:
+        if self._read:
+            return
+        self._read = True
+        with contextlib.suppress(Exception):
+            monitors, clients = hyprctl.batch_query(["monitors", "clients"])
+            if isinstance(monitors, list) and all(isinstance(m, dict) for m in monitors):
+                self._monitors = monitors
+            if isinstance(clients, list) and all(isinstance(c, dict) for c in clients):
+                self._clients = clients
+
+    def monitors(self) -> list[dict[str, Any]] | None:
+        self._load()
+        return self._monitors
+
+    def client(self, address: str) -> dict[str, Any] | None | bool:
+        """The window, False when it does not exist, None when unknown."""
+        self._load()
+        if self._clients is None:
+            return None
+        return next((c for c in self._clients if c.get("address") == address), False)
+
+
+def _pointer_step_problem(step: dict[str, Any], desk: _Desk) -> str | None:
+    """A pointer step's arguments, as pointer() checks them, plus the points
+    themselves: from a known shot, inside its image, on a monitor."""
+    action = step["action"]
+    x, y, to_x, to_y = step.get("x"), step.get("y"), step.get("to_x"), step.get("to_y")
+    try:
+        if step.get("shot"):
+            if x is None or y is None:
+                return f"shot={step['shot']!r} needs x and y in that image's pixels"
+            sh = shots.get(str(step["shot"]))
+            x, y = shots.to_global(sh, float(x), float(y))
+            if to_x is not None and to_y is not None:
+                to_x, to_y = shots.to_global(sh, float(to_x), float(to_y))
+        if action == "move" and (x is None or y is None):
+            return "move needs x and y"
+        if action == "drag" and None in (x, y, to_x, to_y):
+            return "drag needs x, y, to_x, to_y"
+        hinput.check_xy(x, y)
+        if action in ("click", "drag", "down"):
+            hinput.check_button(str(step.get("button", "left")))
+        if action == "click":
+            hinput.check_clicks(bool(step.get("double")), bool(step.get("triple")))
+        if action == "scroll":
+            hinput.check_scroll(float(step.get("scroll_dy", 0)), float(step.get("scroll_dx", 0)))
+        if step.get("mods"):
+            hinput.parse_mods(str(step["mods"]))
+        points = [(float(px), float(py)) for px, py in ((x, y), (to_x, to_y))
+                  if px is not None and py is not None]
+    except (ValueError, TypeError, hinput.InputError) as exc:
+        return str(exc)
+    monitors = desk.monitors()
+    if monitors:
+        for px, py in points:
+            with contextlib.suppress(KeyError, TypeError, ValueError):
+                if hyprctl.monitor_at(monitors, px, py) is None:
+                    return f"({px:g}, {py:g}) is on no monitor"
+    return None
+
+
+def _window_problem(window: Any, desk: _Desk) -> str | None:
+    """A window a step names: an address, of a window that exists."""
+    try:
+        _addr(str(window))
+    except ValueError as exc:
+        return str(exc)
+    if desk.client(str(window)) is False:
+        return f"window {window} does not exist; call desktop for the current addresses"
+    return None
+
+
+def _keyboard_step_problem(step: dict[str, Any], desk: _Desk) -> str | None:
+    """A keyboard step's arguments, and for an XWayland window, which gets
+    keys only on the keyboard layout, whether the layout has a key for
+    every character and for the combo."""
+    action, text, keys = step["action"], str(step.get("text") or ""), str(step.get("keys") or "")
+    if action == "type" and not text:
+        return "type needs text"
+    if action == "key" and not keys:
+        return "key needs keys"
+    try:
+        combo = hinput.parse_combo(keys) if action == "key" else None
+    except hinput.InputError as exc:
+        return str(exc)
+    window = step.get("window")
+    if not window:
+        return None
+    problem = _window_problem(window, desk)
+    if problem is not None:
+        return problem
+    client = desk.client(str(window))
+    if not isinstance(client, dict) or not client.get("xwayland"):
+        return None  # wtype, or accessibility text, can type what the layout lacks
+    name = client.get("class") or client["address"]
+    with contextlib.suppress(Exception):
+        layout = hyprctl.active_layout()
+        kmap = keymap.for_layout(*layout)
+        because = f", and {name} is an XWayland window, which reads keys on that layout"
+        if action == "type":
+            for i, ch in enumerate(text, start=1):
+                if kmap.chord(ch) is None:  # by position: typed text never goes into a reply
+                    return (f"character {i} of the text has no key on the {layout[0]} "
+                            f"layout{because}")
+        elif combo is not None and combo[1] is not None:
+            key = combo[1]
+            found = kmap.chord(key) if len(key) == 1 else kmap.chord_for_key(key)
+            if found is None:
+                return f"{key} has no key on the {layout[0]} layout{because}"
+        group, groups = hyprctl.layout_group()
+        if group != 0:
+            return (f"the keyboard is on layout {group + 1} of {groups}, and {name} is an XWayland "
+                    "window, which would read other characters; switch to the first layout")
+    return None
+
+
+def _click_ui_step_problem(step: dict[str, Any], desk: _Desk) -> str | None:
+    """A click_ui step's arguments: one of name or mark, a mark that exists,
+    a window that exists."""
+    name, mark = step.get("name"), step.get("mark")
+    if bool(name) == bool(mark):
+        return "pass exactly one of `name` or `mark`"
+    if step.get("value") is not None and step.get("text") is not None:
+        return "pass value or text, not both"
+    if mark and (not _last_marks or mark not in _last_marks.get("items", {})):
+        known = sorted(_last_marks.get("items", {}))
+        return f"no mark {mark}; current marks: {known or 'none, call marks() first'}"
+    if step.get("window"):
+        return _window_problem(step["window"], desk)
+    return None
+
+
 def _check_steps(steps: list[dict[str, Any]]) -> None:
-    """Refuse an unknown op, or a missing or unknown action or event, in ANY
-    step before step 0 runs. Found only when its turn came, a typo in step 3
-    left steps 0 to 2 delivered. A step's own `then` is not checked:
-    _dispatch_step replaces it with "none", so refusing it would break calls
-    that work."""
+    """Refuse a step whose arguments cannot work, in ANY step, before step 0
+    runs: an unknown op, action or event, a point from an unknown shot or
+    off every monitor, keys that do not parse or that an XWayland window's
+    layout cannot type, a window that does not exist, a mark that is gone.
+    Found only when its turn came, a typo in step 3 left steps 0 to 2
+    delivered. A step's own `then` is not checked: _dispatch_step drops it,
+    so refusing it would break calls that work."""
+    desk = _Desk()
     for i, step in enumerate(steps):
         problem = _step_problem(step)
+        if problem is None:
+            op = step["op"]
+            if op == "pointer":
+                problem = _pointer_step_problem(step, desk)
+            elif op == "keyboard":
+                problem = _keyboard_step_problem(step, desk)
+            elif op == "click_ui":
+                problem = _click_ui_step_problem(step, desk)
+            elif op == "hypr" and isinstance(step.get("target"), str) \
+                    and _ADDR.match(step["target"]):
+                problem = _window_problem(step["target"], desk)
         if problem is not None:
             raise ValueError(f"step {i}: {problem}; nothing was done")
+
+
+def _precheck_shots(steps: list[dict[str, Any]], background: bool | None) -> set[str]:
+    """Before step 0, compare the screen around every click and drag target
+    a step takes from a shot with that shot (shots.stale_points), the way
+    the targets looked when the agent chose them: later steps change the
+    screen on purpose. Returns the shots compared, so the steps do not
+    capture again. A step that runs in the background is refused by its own
+    turn and never captured for; a step whose shot no longer fits the
+    desktop is refused by its own turn, with a fresh capture."""
+    if bg.mode() == bg.GUARANTEE or background is True or trust.session_locked():
+        return set()
+    targets: dict[str, list[tuple[int, tuple[float, float]]]] = {}
+    for i, step in enumerate(steps):
+        if (step.get("op") != "pointer" or not step.get("shot") or step.get("background") is True
+                or step.get("action") not in ("click", "drag", "down", "up")):
+            continue
+        sh = shots.get(str(step["shot"]))  # _check_steps found it
+        pts = [(step.get("x"), step.get("y")), (step.get("to_x"), step.get("to_y"))]
+        for px, py in pts:
+            if px is not None and py is not None:
+                targets.setdefault(sh.id, []).append((i, shots.to_global(sh, float(px),
+                                                                          float(py))))
+    checked: set[str] = set()
+    for shot_id, found in targets.items():
+        sh = shots.get(shot_id)
+        if _shot_problem(sh) is not None:
+            continue  # its step refuses at its turn
+        stale = shots.stale_points(sh, [p for _, p in found])
+        if stale:
+            i = next(i for i, p in found if p == stale[0])
+            x, y = stale[0]
+            err = _stale(sh, shots.Problem(
+                f"step {i}: the screen around ({x:.0f}, {y:.0f}) changed since shot {sh.id}, so "
+                "the target may have moved"))
+            raise err
+        checked.add(shot_id)
+    return checked
 
 
 def _unexpected(drained, expected_sigs, wait_names):
@@ -3838,13 +4248,19 @@ def sequence(
     if len(steps) > _SEQ_MAX_STEPS:
         raise ValueError(f"sequence too long ({len(steps)} steps, max {_SEQ_MAX_STEPS})")
     _check_steps(steps)
+    prechecked = _precheck_shots(steps, background)
 
     stream = None
     if stop_on_change:
         with contextlib.suppress(events.EventError):
             stream = events.EventStream()
 
+    global _readbacks
+    _readbacks = []
+    _PRECHECKED.update(prechecked)
     results: list[str] = []
+    done = 0  # steps that completed; the next one is where delivery stopped
+    fresh: list[Any] | None = None  # a stale shot's refusal carries a new capture
     stopped: str | None = None
     prev_expected: set[str] = set()
     backlog: list[tuple[str, dict[str, Any]]] = []  # drained events a wait step may consume
@@ -3893,7 +4309,9 @@ def sequence(
             except Exception as exc:
                 results.append(f"[{i}] {step.get('op')}: ERROR {exc}")
                 stopped = f"step {i} raised: {exc}"
+                fresh = getattr(exc, "fresh", None)
                 break
+            done += 1
             label = step.get("action") or step.get("event") or ""
             if isinstance(res, list) and res and hasattr(res[0], "text"):
                 # a step's head line only: the blocks after it (a miss's
@@ -3915,6 +4333,8 @@ def sequence(
         else:
             completed = True
     finally:
+        _PRECHECKED.difference_update(prechecked)
+        readbacks, _readbacks = _readbacks, None
         if not completed and hinput.held_down() and not held_before:
             hold = _end_cut_hold()
         if stream is not None:
@@ -3937,14 +4357,69 @@ def sequence(
     # focused window is the human's, not the one the steps worked in
     named = [s.get("window") for s in steps[:len(results)] if s.get("window")]
     tag = " (DRY RUN, nothing was delivered)" if journal.dry_run() else ""
+    delivery = _delivery(done, stopped is None)
     if stopped is None:
-        head = f"sequence{tag}: all {ran}/{len(steps)} steps ran\n" + "\n".join(results)
+        head = f"sequence{tag}: all {ran}/{len(steps)} steps ran\n{delivery}\n" + "\n".join(results)
     else:
         head = (
             f"sequence{tag}: stopped after {ran}/{len(steps)} steps, {stopped}{hold}\n"
-            + "\n".join(results)
+            f"{delivery}\n" + "\n".join(results)
         )
-    return _acted(head, then, window=named[-1] if named else "", fallback=not named)
+    end = _end_state(readbacks)
+    if fresh:  # the refusal's capture is the view to act from, not a `then`
+        out: list[Any] | str = [_text(head), *fresh]
+    else:
+        out = _acted(head, then, window=named[-1] if named else "", fallback=not named)
+    if end:
+        if isinstance(out, str):
+            out += "\n" + end
+        else:
+            out.append(_text(end))
+    return out
+
+
+def _delivery(done: int, finished: bool) -> str:
+    """The second line of a sequence's reply: what reached the desktop.
+    Steps before `done` completed; the one at `done` did not (its error says
+    whether part of it arrived), and none after it ran."""
+    if journal.dry_run():
+        return "delivery: none (dry run)"
+    if finished:
+        return "delivery: complete"
+    if done == 0:
+        return "delivery: none"
+    ran = "step 0" if done == 1 else f"steps 0-{done - 1}"
+    return (f"delivery: partial at step {done} ({ran} done); look before repeating "
+            "any of it")
+
+
+# What the steps of a running sequence read back from the controls they
+# set, as (control, state), for the line that ends its reply; None outside
+# a sequence. Values, ticks and lengths only: never a field's text.
+_readbacks: list[tuple[str, str]] | None = None
+
+
+def _note_state(what: str, state: str) -> None:
+    if _readbacks is not None:
+        _readbacks.append((what, state))
+
+
+_END_ITEMS = 6
+
+
+def _end_state(readbacks: list[tuple[str, str]] | None) -> str:
+    """One short line with the last state each control a sequence set
+    read back, in the order the steps first touched them; "" when no step
+    read anything back. It reads nothing itself."""
+    if not readbacks:
+        return ""
+    last: dict[str, str] = {}
+    for what, state in readbacks:
+        last[what] = state  # a dict keeps the order of first insertion
+    items = [f"{what} {state}" for what, state in last.items()]
+    more = len(items) - _END_ITEMS
+    line = "; ".join(items[:_END_ITEMS]) + (f"; and {more} more" if more > 0 else "")
+    return f"end state, as the steps read it back: {line}"
 
 
 # Read-only mode strips the seven acting tools, so the observation tools'
@@ -3960,7 +4435,8 @@ _READONLY_DOCS = {
     and a listed one may be dormant). Call first; pass its addresses on.""",
     "screenshot": """Capture the focused monitor, a window (`window`: "active" or an
     address, cheapest for one app) or a `region` "x,y,WxH". Returns the
-    image (or a file path) and metadata: global = geometry[:2] + pixel /
+    image (or a file path) and metadata led by its `shot` id, which zoom
+    takes with x,y in this image's pixels; global = geometry[:2] + pixel /
     scale. A hidden or covered window is captured as itself (`source`
     "window"; without grim -T a shown one is cropped from the screen,
     `source` "screen", and a hidden one refused); `visible` says whether it
@@ -3969,11 +4445,12 @@ _READONLY_DOCS = {
     (usually unset); `stable=true` waits up to 2 s for two matching frames;
     `lossless=true` gives PNG. To inspect a small control, `zoom`
     there.""",
-    "zoom": """Native-resolution capture around a global point: screenshot, estimate
-    the target, zoom there, and read the detail on the zoomed image (scale
-    about 1.0: global = geometry[:2] + pixel). `size` "WxH" (default
-    480x360) is clamped to the screen, or to `window`. The metadata echoes
-    `point`; `stable` and `lossless` work as in screenshot.""",
+    "zoom": """Native-resolution capture around a point: screenshot, zoom at the
+    target with `shot` (the screenshot's id) and x,y in its pixels, and read
+    the detail on the zoomed image. Without `shot`, x,y are global. `size`
+    "WxH" (default 480x360) is clamped to the screen, or to `window`. The
+    metadata echoes the global `point`; `stable` and `lossless` work as in
+    screenshot.""",
     "ui": """Read a window's accessibility tree: controls by NAME with GLOBAL
     coordinates and current values, no screenshot. `window`: an address (default:
     focused). `name` keeps elements whose name contains it (case, spaces,
@@ -4105,11 +4582,17 @@ def _one_at_a_time(fn: Callable[..., Any], yields: bool = False) -> Callable[...
     def call(*args: Any, **kwargs: Any) -> Any:
         with _TOOL_LOCK:
             _lock_state.yields = yields
+            # a shot's reference pixels are captured after its reply went
+            # out; no input may land before they are (shots.keep_reference)
+            shots.await_references()
             try:
                 return _compact(fn(*args, **kwargs))
             except tool_error:
                 raise
             except Exception as exc:
+                fresh = getattr(exc, "fresh", None)
+                if fresh:  # a stale shot's refusal, with the capture to read again
+                    return _compact([_text(f"refused: {exc}"), *fresh])
                 # DryRunError is a RuntimeError, but its own message calls it
                 # a hypruse bug, so it is logged like one; the model still
                 # reads its message as is.
@@ -4227,6 +4710,9 @@ def main() -> None:
     trust.init_marking()  # HYPRUSE_MARK: install the agent-owned border rule
     global _KEEP_FEED
     _KEEP_FEED = True  # wait_for answers from events since the last action
+    # one long process, so a shot's pixels outlive its call; read-only mode
+    # has no pointer to check them for
+    shots.keep_pixels = not READONLY
     app().run()
 
 

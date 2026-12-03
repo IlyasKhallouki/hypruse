@@ -363,8 +363,10 @@ def test_metadata_keeps_every_field_and_drops_the_repeated_sentence(monkeypatch)
     # the map back is in the tool description; every image carried it again
     _scene(monkeypatch, [SHOWN, HIDDEN])
     _, shown = screenshot.capture(window="0xa")
-    assert set(shown) == {"target", "window", "class", "geometry", "visible", "source",
-                          "image", "format", "scale"}
+    # `_shot` is private: the server pops it and puts the shot id first
+    assert {k for k in shown if not k.startswith("_")} == {
+        "target", "window", "class", "geometry", "visible", "source", "image", "format",
+        "scale"}
 
 
 def test_a_hidden_window_hint_offers_the_background_tools_before_focus(monkeypatch):

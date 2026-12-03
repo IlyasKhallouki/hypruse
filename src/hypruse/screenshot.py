@@ -132,6 +132,11 @@ def _fit_ladder(start_scale: float, lossless: bool = False) -> list[tuple[str, i
     return [("png", None, s), *jpeg] if lossless else jpeg
 
 
+def _scale_args(s: float, base_scale: float) -> list[str]:
+    """grim's -s for a fraction `s` of the native pixels (see _grab_fitting)."""
+    return ["-s", f"{base_scale * s:g}"] if abs(s - 1.0) > 1e-6 else []
+
+
 def _grab_fitting(
     base_args: list[str],
     start_scale: float,
@@ -150,9 +155,7 @@ def _grab_fitting(
     That holds for -g and -o; a -T capture scales the window's own
     buffer instead, so _grab_toplevel passes base_scale 1.0."""
     for fmt, quality, s in _fit_ladder(start_scale, lossless):
-        args = list(base_args)
-        if abs(s - 1.0) > 1e-6:
-            args = ["-s", f"{base_scale * s:g}", *args]
+        args = [*_scale_args(s, base_scale), *base_args]
         if fmt == "jpeg":
             args = ["-t", "jpeg", "-q", str(quality), *args]
         data = _grim(args)
@@ -376,7 +379,7 @@ def _grab_toplevel(
     max_bytes: int | None,
     lossless: bool,
     own_scale: float,
-) -> tuple[bytes, str, float]:
+) -> tuple[bytes, str, float, list[str]]:
     """The window's own surface via `grim -T`, so a window on a hidden
     workspace or under another window still returns its own pixels.
     Hyprland's stableId is the window's ext-foreign-toplevel-list
@@ -394,7 +397,8 @@ def _grab_toplevel(
     when the image is not the window's size: a client-side shadow around
     the surface would offset every mapped point, where the screen crop
     maps exactly. Other failures (grim missing, the byte budget) raise
-    ScreenshotError as themselves."""
+    ScreenshotError as themselves. The fourth item is grim's arguments
+    for the same capture (capture_raw)."""
     toplevel = c.get("stableId")
     if not toplevel:
         raise _NoToplevel("this Hyprland gives no window id to capture it by")
@@ -416,7 +420,63 @@ def _grab_toplevel(
             f"its capture came back {iw}x{ih}, not the window's size (it may be mid-animation)",
             retry=True,
         )
-    return data, fmt, factor
+    return data, fmt, factor, [*_scale_args(applied, 1.0), "-T", str(toplevel)]
+
+
+def _views(monitors: list[dict[str, Any]], rect: tuple[int, int, int, int]) -> dict[str, Any]:
+    from hypruse import shots  # shots imports this module
+
+    return shots.views_of(monitors, rect)
+
+
+def _monitor_name(
+    monitors: list[dict[str, Any]], c: dict[str, Any] | None, x: float, y: float
+) -> str:
+    """The monitor a capture is of: a window's own, else the one at the origin."""
+    try:
+        if c is not None:
+            m = next((m for m in monitors if m.get("id") == c.get("monitor")), None)
+            if m is not None:
+                return str(m.get("name", ""))
+        m = hyprctl.monitor_at(monitors, x, y)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return ""
+    return str(m.get("name", "")) if m else ""
+
+
+def parse_ppm(data: bytes) -> tuple[int, int, bytes]:
+    """(width, height, RGB bytes) of a binary PPM, the format grim writes
+    with -t ppm: no encoding, so comparing two captures costs no decoder."""
+    if not data.startswith(b"P6"):
+        raise ScreenshotError("not a binary PPM")
+    fields: list[int] = []
+    i, n = 2, len(data)
+    while len(fields) < 3:
+        while i < n and data[i] in b" \t\r\n":
+            i += 1
+        if data[i:i + 1] == b"#":
+            while i < n and data[i] not in b"\r\n":
+                i += 1
+            continue
+        j = i
+        while j < n and data[j] not in b" \t\r\n":
+            j += 1
+        try:
+            fields.append(int(data[i:j]))
+        except ValueError as exc:
+            raise ScreenshotError("unreadable PPM header") from exc
+        i = j
+    w, h, maxval = fields
+    pixels = data[i + 1:i + 1 + w * h * 3]
+    if maxval != 255 or len(pixels) != w * h * 3:
+        raise ScreenshotError("unexpected PPM layout")
+    return w, h, pixels
+
+
+def capture_raw(args: list[str]) -> tuple[int, int, bytes]:
+    """The capture grim makes with these arguments, as raw RGB: what a
+    shot's pixels are compared with before a click from it (shots)."""
+    return parse_ppm(_grim(["-t", "ppm", *args]))
 
 
 def capture(
@@ -503,11 +563,12 @@ def capture(
                 raise _not_shown(c, hidden, str(grabbed))
             grabbed = None
     if grabbed is not None:
-        data, fmt, factor = grabbed
+        data, fmt, factor, raw = grabbed
         meta["source"] = "window"
     else:
         data, fmt, applied = _grab_fitting(base, start_scale, max_bytes, lossless, base_scale)
         factor = base_scale * applied
+        raw = [*_scale_args(applied, base_scale), *base]
         if window:
             meta["source"] = "screen"
             meta["note"] = (
@@ -517,8 +578,19 @@ def capture(
     meta["image"] = [iw, ih]
     meta["format"] = fmt
     meta["scale"] = round(factor, 6)
-    # the map back (global = geometry[:2] + pixel / scale) is in the tool's
-    # description and the instructions: it no longer rides on every image
+    # no sentence on mapping a pixel back rides on every image: the server
+    # puts the shot id first, which pointer and zoom take with this image's
+    # pixels, and the tool descriptions carry the formula. What the server
+    # keeps with that id (server._register_shot pops it): the same capture
+    # as raw pixels, the window, the monitors
+    gx, gy, gw, gh = meta["geometry"]
+    meta["_shot"] = {
+        "raw": raw,
+        "views": _views(monitors, (gx, gy, gw, gh)),
+        "monitor": meta.get("monitor") or _monitor_name(monitors, c if window else None, gx, gy),
+    }
+    if window:
+        meta["_shot"]["stable_id"] = str(c.get("stableId") or "")
     if meta.get("visible") is False:
         # Hyprland marks a window on a hidden workspace suspended, and many
         # apps (kitty, ghostty) stop drawing while suspended
@@ -538,7 +610,7 @@ def _toplevel_or_reason(
     lossless: bool,
     own_scale: float,
     hidden: str | None,
-) -> tuple[bytes, str, float] | _NoToplevel:
+) -> tuple[bytes, str, float, list[str]] | _NoToplevel:
     """_grab_toplevel, or why it could not. A hidden window caught
     mid-animation (its buffer not yet at the size hyprctl reports) is
     retried for up to about a second, since nothing else can capture it."""
