@@ -2635,6 +2635,8 @@ def _toggle_by_keys(
         more = "" if complete else " (it has more elements than hypruse reads)"
         bg.refuse(f"{desc} is not among the controls Tab reaches in {cls}{more}")
     me = chain[target]
+    if a11y.STATE_SENSITIVE not in me["states"]:
+        bg.refuse(f"{desc} in {cls} is disabled, and Tab never stops on it")
     radio = me["role"] == a11y.RADIO_ROLE
     group = ({i for i, n in enumerate(chain)
               if n["role"] == a11y.RADIO_ROLE and n["parent"] == me["parent"]}

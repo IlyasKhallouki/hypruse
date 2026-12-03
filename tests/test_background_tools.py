@@ -2341,3 +2341,10 @@ def test_a_scroll_aimed_at_the_humans_window_uses_the_pointer_at_its_middle(bars
 def test_window_is_only_for_a_scroll():
     with pytest.raises(ValueError, match="window= aims a scroll"):
         srv.pointer("click", x=1, y=1, window="0xa")
+
+
+def test_a_disabled_gtk4_check_box_is_refused_before_any_key(gtk4, wired_bg):
+    gtk4["states"][2].discard(24)
+    with pytest.raises(srv.trust.TrustError, match="is disabled"):
+        srv.click_ui(name="Amber", window="0xa")
+    assert wired_bg["shortcuts"] == []
