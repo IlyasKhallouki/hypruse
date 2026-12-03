@@ -104,7 +104,11 @@ background: their cursor, keyboard focus and workspace stay where they are.
   WebEngine row did not open it. Check the effect with `ui` before going
   on, and tell the user when a row will not open in the background.
 - Read a hidden window with `ui`, not a screenshot: hidden apps often stop
-  drawing, so their pixels can be stale.
+  drawing, so their pixels can be stale. The first verb that acts on or
+  reads a hidden window has Hyprland send it frames (`render_unfocused`,
+  tagged `hypruse-fresh`, until it closes), so its tree keeps up. When a
+  page has not reached the tree yet, `ui` says so: wait with
+  `wait_for ui --match NAME --window ADDR` instead of reading it again.
 - `pointer` is the human's cursor and is refused over any window but
   theirs. Press controls with `click_ui` instead.
 - A background refusal (exit 3) says why and names what works instead.

@@ -333,9 +333,9 @@ timeout: no matching window_open event within 10s
 element whose accessible name contains `--match` is in the window's tree
 (`--window`, default the focused window), or with `--gone` until none is.
 The name folds as `ui --name` folds it (case, spaces, hyphens and
-underscores count alike), any role counts, and only what `ui` would list:
-inside the window, and in a browser the page and not its tabs, since a tab
-takes the page's name before the page is in the tree. It reads the tree
+underscores count alike). Any role counts, but only where `ui` would list
+it: inside the window, and in a browser on the page rather than its tabs,
+since a tab takes the page's name before the page is in the tree. It reads the tree
 every 0.25 s until the timeout, and registers for no accessibility events.
 A window on a workspace no monitor shows is given frames first, as for
 any read of it. Output is the control: its role, name, and a number or a

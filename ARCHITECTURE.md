@@ -39,8 +39,9 @@ src/hypruse/
                  busctl finds the bus once (a11y.connect keeps it while its
                  socket opens) and takes over when it cannot connect
   background.py  background mode: the policy (HYPRUSE_BACKGROUND, the
-                 background= argument, the automatic rule) and the agent's
-                 workspace range (HYPRUSE_AGENT_WORKSPACES / _FILL)
+                 background= argument, the automatic rule), the agent's
+                 workspace range (HYPRUSE_AGENT_WORKSPACES / _FILL), and
+                 the properties a hidden window gets (calm, enroll)
   keymap.py      libxkbcommon over ctypes: which key and modifiers type a
                  character on the active layout, for sendshortcut
   trust.py       opt-in confinement, auth interlock, seat-contention guard,
@@ -294,6 +295,59 @@ ask the human.
 Hidden windows' pixels can be stale (many apps stop drawing while hidden),
 so the accessibility tree is the source of truth in the background and
 results are read back from it, never from a screenshot.
+
+### Fresh hidden windows
+
+Hyprland sends a window on a workspace no monitor shows no frame
+callbacks. Chromium waits for one before it puts a new page in its
+accessibility tree: after a navigation it holds an empty placeholder
+document there (a top-level web document with no children and no URI),
+and reading the tree again does not change that. Probe L1 (Hyprland
+0.57.2, 2026-12-03) measured it: 0 of 20 hidden navigations fresh within
+30 s, 10 of 10 with `render_unfocused` on, at the visible control's speed.
+
+- `server._freshen(client)` runs before `ui`, `marks`, `click_ui`, the
+  background `keyboard` path, a window `screenshot` and a ui wait. When
+  `screenshot.unshown` says no monitor shows the window's workspace, it
+  calls `background.enroll`: `set_prop render_unfocused 1`, then
+  `tagwindow +hypruse-fresh` (the Lua spellings on 0.57+, as `hyprctl`
+  translates every dispatcher). The tag change makes Hyprland re-read the
+  window's rules, which puts it on the timer that sends hidden windows
+  frames at `misc:render_unfocused_fps`; the property alone waits for the
+  next title or class change. `background.enrolled` reads the process's
+  own set and the tag (or calm's `hypruse-agent` tag), so a CLI verb does
+  not set it again. It does nothing in read-only mode, in a dry run or
+  outside `HYPRUSE_CONFINE`, and its own failure never fails the call.
+- There is no off: in 0.57.2 the timer forgets a window only when it is
+  destroyed, and `render_unfocused 0` plus untagging left it getting
+  frames. That is why only windows the agent touches are enrolled, and why
+  `focus_on_activate` and `CALM_TAG` stay untouched (doctor's `calmed()`
+  keeps its meaning).
+- `a11y.find_elements` reports `placeholder` (`a11y._placeholder`: a
+  top-level document with no children whose `Document.GetAttributes` has
+  no `URI`). `_ui_read` then calls `_wake_hidden`: if the window is still
+  hidden, `screenshot.wake` captures its own surface once with `grim -T`
+  (never a crop, never under a lock) and throws the image away, and the
+  tree is read once more. If it is still a placeholder, the reply says the
+  page has not reached the accessibility tree yet. There is no polling
+  loop here, since 20 reads over 30 s never brought the page in.
+- When `set_prop` fails (before 0.53), `background._unenrollable` remembers
+  the window, and `_acted` for a background action on it (`fallback=False`)
+  starts `_wake_on_title` on a daemon thread: it waits on the kept event
+  feed, from the action's mark, for a `windowtitlev2` naming the window
+  (at most 6 s), then wakes it once. Only the MCP server keeps a feed, so
+  a CLI verb has the placeholder check alone.
+
+`wait_for(event="ui")` (`_ui_wait`) builds on this. It enrolls the window,
+then, off the tool lock, reads it every 0.25 s with `find_elements(name=,
+actionable=False, page_only=<browser>)`, keeping what `ui` would list
+(inside the window). The page-only read matters: a browser's tab takes the
+page's title at the commit, before the page is in the tree. A placeholder
+read gets one `_wake_hidden` per wait, and neither a placeholder nor a
+walk that hit `WALK_BUDGET` counts as gone. It registers for no AT-SPI
+events: that would make every app on the bus emit them, and a starved
+window sends none. The reply leaves a text field's text out, since inside
+a `sequence` it lands in the journaled head line.
 
 ## Trust layers
 

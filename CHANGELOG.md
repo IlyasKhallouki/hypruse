@@ -39,6 +39,21 @@ All notable changes to this project are documented here. The format follows
   box's state, a field's length (never its text), for example
   `end state, as the steps read it back: slider 'Volume' 50; check box
   'Agree' checked=true`. It reads nothing itself.
+- `wait_for(event="ui", window=..., match=...)` waits for a control
+  instead of a compositor event: until an element whose name contains
+  `match` (folded as `ui` folds names) is in the window's accessibility
+  tree, or with `gone=true` until none is. It counts what `ui` would list,
+  any role, and in a browser the page only, since a tab carries the page's
+  name before the page is in the tree. It reads the tree every 0.25 s
+  until the timeout, off the tool lock like the other waits, and registers
+  for no accessibility events. The reply is the control's role and name,
+  with its number or tick where it has one (never a text field's text),
+  and `already: true` when it was there at the first read; a timeout lists
+  the nearest names. A page not yet in the tree, or a tree larger than one
+  read takes, never counts as gone. Sequence steps take the same wait, and
+  the CLI has `hypruse wait_for ui --match NAME [--window ADDR] [--gone]`.
+  Use it instead of reading `ui` again and again until a page shows a
+  control.
 
 ### Changed
 
@@ -119,7 +134,7 @@ All notable changes to this project are documented here. The format follows
   pixel back: the shot id leads it, and the tool descriptions say how to
   pass it or map a pixel by hand. A capture of a hidden window says what
   it may show and what to do in one short note instead of two.
-- The tool descriptions are about 30% shorter (10,700 characters, from
+- The tool descriptions are about 30% shorter (10,900 characters, from
   15,400, with this release's new rules in them), since a client sends
   them with every request. The rules stay,
   among them what to do after a refusal, `allow_auth` for password fields,
@@ -138,6 +153,26 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A window on a workspace no monitor shows stopped updating its
+  accessibility tree. Hyprland sends such a window no frames, and Chromium
+  then kept an empty stand-in for a new page in its tree until it got one,
+  through any number of reads and sleeps (46 s in one benchmark run). The
+  first time hypruse acts on or reads such a window (`click_ui`,
+  `keyboard(window=...)`, `ui`, `marks`, a window `screenshot`,
+  `wait_for(event="ui")`), it turns Hyprland's `render_unfocused` on for
+  that window alone and tags it `hypruse-fresh`. In a probe on Hyprland
+  0.57.2 a hidden page was then fresh after 10 of 10 navigations, as fast
+  as a visible one. Hyprland 0.57.2 keeps sending the window frames until
+  it closes, even after the property is turned off again, so only windows
+  the agent works on get it: never one in read-only mode, in a dry run or
+  outside `HYPRUSE_CONFINE`, and the window's `focus_on_activate` is left
+  as it was. Where Hyprland refuses the property (before 0.53), the MCP
+  server waits, after a background action and without holding up the
+  reply, for the window's next title (up to 6 s), then captures it once
+  with `grim -T` and throws the capture away. Either way, a read that
+  finds the stand-in page captures a hidden window once and reads it once
+  more, and if the page is still missing, the reply says it has not
+  reached the accessibility tree yet.
 - With `HYPRUSE_SCREENSHOT_MODE=file`, two captures saved in the same
   millisecond got the same file name, and the later one overwrote the
   earlier one under its metadata. Files are now named
