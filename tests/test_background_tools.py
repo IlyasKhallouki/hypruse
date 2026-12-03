@@ -718,6 +718,37 @@ def test_a_field_the_chooser_does_not_name_is_called_a_text_field(chooser):
     assert out.startswith("set the text field of the file chooser in gedit")
 
 
+@pytest.mark.parametrize("showing", [set(), {"/search"}])
+def test_an_xwayland_chooser_gets_no_ctrl_l(chooser, monkeypatch, showing):
+    # Hyprland sends a key from one XWayland window to another to the
+    # focused one, which can be the human's: refused before any key, the
+    # rehearsal too
+    chooser["xwayland"], chooser["showing"] = True, showing
+    for dry in ("", "1"):
+        monkeypatch.setenv("HYPRUSE_DRYRUN", dry)
+        with pytest.raises(srv.trust.TrustError, match=r"is an XWayland window, .* so the "
+                           r"ctrl\+l that shows its file chooser's location field could land "
+                           "in the human's window"):
+            srv.keyboard("type", text=PATH + "\n", window="0xa")
+    assert chooser["shortcuts"] == [] and chooser["set"] == []
+
+
+def test_an_xwayland_chooser_gets_no_return_after_the_path(chooser, monkeypatch):
+    chooser["xwayland"], chooser["showing"] = True, {"/location"}
+    for dry in ("1", ""):
+        monkeypatch.setenv("HYPRUSE_DRYRUN", dry)
+        with pytest.raises(srv.trust.TrustError, match="so the Return after the path could "
+                           "land in the human's window, so it cannot be done in the background: "
+                           "type the path without its trailing newline, then press the "
+                           "chooser's Open button with click_ui"):
+            srv.keyboard("type", text=PATH + "\n", window="0xa")
+    assert chooser["shortcuts"] == [] and chooser["set"] == []
+    # the path alone still goes in whole, through accessibility and no key
+    out = srv.keyboard("type", text=PATH, window="0xa")
+    assert chooser["set"] == [("/location", PATH)] and chooser["shortcuts"] == []
+    assert out.startswith("set the location field of the file chooser in gedit")
+
+
 def test_a_window_that_is_no_chooser_keeps_inserting_at_the_caret(wired_bg, monkeypatch):
     wired_bg["fields"] = [("svc", "/a", 61), ("svc", "/b", 61)]
     wired_bg["showing"] = {"/b"}

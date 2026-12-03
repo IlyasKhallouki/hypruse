@@ -217,7 +217,10 @@ All notable changes to this project are documented here. The format follows
   field's text is replaced, `ctrl+l` is pressed first when the field is
   hidden or the search field shows, and a trailing newline is pressed as
   Return after it. A file chooser never gets a path key by key any more;
-  when the field cannot be set, the typing is refused.
+  when the field cannot be set, the typing is refused. In an XWayland app,
+  where Hyprland sends background keys to the focused window instead,
+  neither `ctrl+l` nor Return is sent: the path still goes in when the
+  location field shows, and the agent presses Open with `click_ui`.
 - In other hidden GTK windows with several text fields, none of which
   reports focus, typed text now goes through the accessibility interface
   into the field that is showing when only one is, where it used to go

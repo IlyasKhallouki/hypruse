@@ -524,7 +524,10 @@ sendshortcut. A GTK file chooser never gets a path key by key, since its
 location field completes as it is typed and garbles it: the path replaces
 the location field's text through the accessibility interface, after a
 ctrl+l that shows the field when it is hidden or the search field shows, and a trailing newline is
-pressed as Return after it.
+pressed as Return after it. In an XWayland app neither key goes out in the
+background, since Hyprland sends keys between two XWayland windows to the
+focused one: a hidden field or a trailing newline is refused there (type
+the path alone, then press Open with `click_ui`).
 
 Output, on the human's window:
 

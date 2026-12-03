@@ -251,7 +251,9 @@ ask the human.
   `_set_chooser_location` sets that field's whole text with
   SetTextContents, after sending ctrl+l when no field shows or the
   search field does (its box is not "Location Layer"), and presses
-  Return after it for a trailing newline. Text with a newline, tab or
+  Return after it for a trailing newline. In an XWayland window both keys
+  are refused before anything is sent, as every background key is there.
+  Text with a newline, tab or
   backspace goes key by key, as wtype would press them, and the result
   describes the field without repeating it, since the journal stores
   every result line. InsertText's

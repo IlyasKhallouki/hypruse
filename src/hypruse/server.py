@@ -2355,6 +2355,9 @@ def _keyboard_in_background(
                 # shortcut a person uses, shows the location field and
                 # leaves search mode; never sent while it already shows,
                 # where it would hide it again
+                if client.get("xwayland"):
+                    bg.refuse(_xwayland_keys(cls) + ", so the ctrl+l that shows its file "
+                              "chooser's location field could land in the human's window")
                 if journal.dry_run():
                     return _acted(f"{_DRY} press ctrl+l in {cls} to show the location field "
                                   f"of its file chooser, then set that field to {len(body)} "
@@ -2444,8 +2447,7 @@ def _keyboard_in_background(
     chords = _layout_chords(action, text, keys, kmap, layout, refuse, why)
     _refuse_other_layout(refuse)
     if client.get("xwayland"):
-        bg.refuse(f"{cls} is an XWayland window, and Hyprland sends background keys between "
-                  "two XWayland windows to the focused one instead")
+        bg.refuse(_xwayland_keys(cls))
     what = f"{len(chords)} keys" if action == "type" else f"{keys}"
     if journal.dry_run():
         return _acted(f"{_DRY} send {what} to {addr} with sendshortcut", then, window=addr)
@@ -2459,6 +2461,14 @@ def _keyboard_in_background(
     return _acted(f"sent {what} to {addr} ({cls}) with sendshortcut, to the control the app "
                   f"has focused{paren}{dialogs.note(scope)}{warning}", then, window=addr,
                   fallback=False)
+
+
+def _xwayland_keys(cls: str) -> str:
+    """Why no background key goes to an XWayland window: Hyprland's
+    sendshortcut from one XWayland window to another sends it to the focused
+    one, which can be the human's."""
+    return (f"{cls} is an XWayland window, and Hyprland sends background keys between two "
+            "XWayland windows to the focused one instead")
 
 
 def _showing_fields(
@@ -2513,6 +2523,10 @@ def _set_chooser_location(
     addr, cls = client["address"], client.get("class", "")
     where = f"{where} of the file chooser in {cls}"
     ret = " and press Return" if enter else ""
+    if enter and client.get("xwayland"):
+        bg.refuse(_xwayland_keys(cls) + ", so the Return after the path could land in the "
+                  "human's window", "type the path without its trailing newline, then press "
+                  "the chooser's Open button with click_ui")
     if journal.dry_run():
         return _acted(f"{_DRY} {shown}set {where} to {len(text)} characters through the "
                       f"accessibility interface{ret}", then, window=addr)
