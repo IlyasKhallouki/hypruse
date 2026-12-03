@@ -52,12 +52,12 @@ they are visible; screenshot when visibility matters.
 | set a slider, spin button or a field's whole text | `hypruse click_ui NAME --window ADDR --value N` or `--text TEXT` | no pointer and no focus change, in any window, read back |
 | read a form's state, list what is clickable | `hypruse ui --window ADDR [--name N]` | a few hundred exact tokens, no image |
 | see the clickable controls numbered | `hypruse marks --window ADDR`, then `hypruse click_ui --mark N` | numbered screenshot plus legend |
-| look at what the tree cannot name (terminal, canvas, Electron/Chrome without the a11y flag) | `hypruse screenshot --window ADDR`, then `hypruse zoom X Y` | coarse to fine |
-| click, drag or scroll at a point | `hypruse pointer click X Y` | last resort, only after zoom |
+| look at what the tree cannot name (terminal, canvas, Electron/Chrome without the a11y flag) | `hypruse screenshot --window ADDR`, then `hypruse zoom X Y --shot sN` | coarse to fine, in the image's own pixels |
+| click, drag or scroll at a point | `hypruse pointer click X Y --shot sN` | last resort, only after zoom; refused with a fresh capture when the window moved |
 | type text, press an app shortcut | `hypruse keyboard type TEXT --window ADDR`, `hypruse keyboard key ctrl+s --window ADDR` | `--window` aims the keys, in the background on any window but the human's |
 | run a compositor keybind (super+...) | `hypruse binds`, then `hypruse use_bind SUPER+F` | `keyboard` never runs a compositor bind |
 | wait for something to happen | `hypruse wait_for window_open --match firefox` | instead of sleep |
-| click, type, enter as one process | `hypruse sequence '[...]'` | one round-trip; stops on an unexpected structural change |
+| click, type, enter as one process | `hypruse sequence '[...]'` | one round-trip; checks every step first; says how far delivery got |
 
 ## The loop: see, act, verify
 
@@ -114,14 +114,14 @@ background: their cursor, keyboard focus and workspace stay where they are.
 
 One space everywhere: Hyprland global logical pixels, the space window `at`,
 the cursor and every click argument use. Screenshots are pixel space. Each
-capture prints its file path on line 1 and, on line 2, JSON with `geometry`
-[x, y, w, h], `scale` and `image` [w, h], so
-`global = geometry[:2] + image_pixel / scale`. Zoomed captures come back
-near scale 1.0 with their origin in `geometry`, so
-`global = geometry[:2] + image_pixel` lands cleanly. On scale 1.0 monitors
-image pixels are global coordinates. The formula already covers
-multi-monitor layouts and fractional scale; never convert by hand from
-`hyprctl monitors`. Read the file a capture prints to see it.
+capture prints its file path on line 1 and, on line 2, JSON that starts with
+its `shot` id (`s3`). For a point you read off a capture, pass that id with
+the point in the image's own pixels: `hypruse pointer click 412 88 --shot s3`,
+or `hypruse zoom 412 88 --shot s3` and then click from the zoom's own id.
+hypruse converts, across monitors and fractional scale, and refuses (exit 3,
+with a fresh capture) when the capture's window has moved, resized, closed
+or left the screen since. Never convert by hand from `hyprctl monitors`.
+Read the file a capture prints to see it.
 
 ## Exit codes
 
@@ -173,9 +173,9 @@ hypruse launch kitty --workspace 2         # 0x55a4479a1200 kitty "~" workspace 
 hypruse launch --workspace 2 -- firefox --new-window https://example.org   # the app's own flags go after --
 hypruse ui --window 0x5f2a --name Save     # [0] push button "Save" @1204,88
 hypruse click_ui Save --window 0x5f2a --then ui
-hypruse screenshot --window 0x5f2a         # path, then {"geometry":[x,y,w,h],"scale":1.0,"image":[w,h],...}
-hypruse zoom 1180 840 --window 0x5f2a
-hypruse pointer click 1183 842             # move X Y | drag X Y TO_X TO_Y | scroll DY [DX] --at X Y
+hypruse screenshot --window 0x5f2a         # path, then {"shot":"s3","geometry":[x,y,w,h],...}
+hypruse zoom 412 88 --shot s3              # pixels of s3; prints shot s4
+hypruse pointer click 240 180 --shot s4    # move X Y | drag X Y TO_X TO_Y | scroll DY [DX] --at X Y
 hypruse keyboard type "hello" --window 0x5f2a
 hypruse keyboard key ctrl+shift+t --window 0x5f2a
 hypruse use_bind SUPER+RETURN              # combos come from `hypruse binds`

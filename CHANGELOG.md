@@ -6,6 +6,58 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Every image hypruse returns (`screenshot`, `zoom`, `marks`, and
+  `then="screenshot"`) now has a short id, `s3`, first in its metadata.
+  `pointer`, `zoom` and a sequence's pointer steps take `shot="s3"` with a
+  point in that image's own pixels, zooms included, and hypruse does the
+  conversion, so the agent no longer works out
+  `geometry[:2] + pixel / scale`. Global coordinates work as before. The
+  shell verbs take `--shot sN` and keep the newest 16 ids in their state
+  file, handed out under its lock so two parallel captures never share
+  one. Thanks to @nyrda, whose hyprmasq showed shot ids with transforms the
+  server keeps.
+- A point from a shot is refused, with a fresh capture to read it again
+  from, when the shot's window closed, was replaced at its address, moved,
+  resized or left the screen, or its monitor shows another workspace. The
+  MCP server also keeps the pixels of its last few captures, in memory and
+  never on disk, and before a click or a drag from one it captures again
+  and compares a 49x49 box around each target: content that moved under a
+  pending click is refused, while a blinking caret or a video that keeps
+  changing is not. A window off screen is refused without any capture,
+  since the pointer cannot reach it, and nothing is captured for a pointer
+  action refused in the background. Thanks to @nyrda, whose hyprmasq
+  refuses a stale target this way and whose thresholds tell a moved edge
+  from a caret.
+- A `sequence` reply ends with one line giving the state of what its steps
+  set, from the values they already read back: a slider's value, a check
+  box's state, a field's length (never its text), for example
+  `end state, as the steps read it back: slider 'Volume' 50; check box
+  'Agree' checked=true`. It reads nothing itself.
+
+### Changed
+
+- A `sequence` reply has a new second line saying what reached the
+  desktop: `delivery: complete`, `delivery: none`, or `delivery: partial at
+  step 2 (steps 0-1 done)`. The first line is unchanged. A sequence that
+  clicks or drags from a shot compares every such target with its shot
+  once, before step 0, since later steps change the screen on purpose.
+- The server instructions no longer teach the coordinate arithmetic; they
+  say to pass `shot=` with image pixels, which leaves about 120 characters
+  for other rules. Each capture's `coords` line names its own id.
+
+### Fixed
+
+- A `sequence` checked only each step's op and action before step 0, so a
+  point off every monitor or outside its image, keys that do not parse, a
+  character an XWayland window's keyboard layout has no key for, a window
+  that does not exist or a marks number that is gone was found only at its
+  turn, after the steps before it were sent. Every step's arguments are now
+  checked first, and a bad one refuses the whole sequence with nothing
+  sent. Thanks to @nyrda, whose hyprmasq checks a whole batch before any
+  of it is sent and reports delivery as none, partial or complete.
+
 ## [0.16.1] - 2026-11-30
 
 ### Fixed

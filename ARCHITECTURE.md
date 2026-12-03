@@ -11,7 +11,8 @@ src/hypruse/
   verbs.py       the 15 tools as shell verbs: argparse over the same tool
                  functions, the output and exit-code contract, renderers
   cli_state.py   what a one-shot verb remembers between processes (marks
-                 numbering, launched-confinement set, strict seat baseline)
+                 numbering, screenshot ids, launched-confinement set,
+                 strict seat baseline)
   skill.py       the packaged Agent Skill (skills/hypruse) and its install
                  into each agent's skills directory
   server.py      the tools (clipboard is opt-in), docstrings = the
@@ -25,6 +26,9 @@ src/hypruse/
   wire.py        raw Wayland client for zwlr_virtual_pointer_v1
   input.py       pointer orchestration (movecursor + wire) and wtype keyboard
   screenshot.py  grim capture: monitor / window / region + coord metadata
+  shots.py       screenshot ids: each capture's transform, the check that
+                 a shot still shows where things are, and (server only)
+                 its pixels in memory for the stale-target compare
   a11y.py        AT-SPI accessibility-tree reader over D-Bus: named
                  controls, current values, exact coords, and focused-role
                  lookup; backs ui, marks, click_ui, then='ui', and the
@@ -68,7 +72,8 @@ paths must not pay.
 
 The CLI adds three things the server does not need. `cli_state.py` carries
 across processes what a long-lived server keeps in memory: the `marks`
-numbering, the `launched` confinement set, and the strict-mode seat
+numbering, the screenshot ids (transforms only; ids are handed out under the
+file's lock, and a verb keeps no pixels), the `launched` confinement set, and the strict-mode seat
 baseline (without which `guard_seat` is a no-op in every fresh process,
 the one case that fails open). It is one file per compositor instance,
 since window addresses are heap pointers, and every consumer degrades to
@@ -95,7 +100,10 @@ One space rules everything: **Hyprland global logical coordinates** (what
   subtree. Nested documents inherit the conversion. Already-logical web
   bounds and other toolkits keep their units.
 - `screenshot` captures *pixels* and returns `geometry` + `scale` per
-  capture so callers map back: `global = origin + pixel / scale`.
+  capture so callers map back: `global = origin + pixel / scale`. Every
+  capture also gets a shot id (`shots.py`), and `pointer` and `zoom` take
+  `shot=` with image pixels and do that mapping themselves, after checking
+  the shot's window and monitor still match.
 
 If you touch anything coordinate-adjacent, preserve this contract; it is
 what keeps multi-monitor and fractional scaling tractable.
