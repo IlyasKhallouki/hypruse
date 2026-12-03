@@ -119,8 +119,9 @@ All notable changes to this project are documented here. The format follows
   pixel back: the shot id leads it, and the tool descriptions say how to
   pass it or map a pixel by hand. A capture of a hidden window says what
   it may show and what to do in one short note instead of two.
-- The tool descriptions are about 38% shorter (9,600 characters, from
-  15,400), since a client sends them with every request. The rules stay,
+- The tool descriptions are about 30% shorter (10,700 characters, from
+  15,400, with this release's new rules in them), since a client sends
+  them with every request. The rules stay,
   among them what to do after a refusal, `allow_auth` for password fields,
   and what each acting tool does in the background. Event and action names
   the schema already lists are no longer repeated.
