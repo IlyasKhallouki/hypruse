@@ -295,6 +295,7 @@ past Hyprland's bind matcher, or are refused when they would reach a bind.
 
 ```
 hypruse wait_for EVENT [--match TEXT] [--timeout S]        (alias: wait-for)
+hypruse wait_for ui --match NAME [--window ADDR] [--gone] [--timeout S]
 ```
 
 `EVENT`: `window_open`, `window_close`, `workspace`, `title_change`,
@@ -305,10 +306,10 @@ stopped), `scratchpad` (a special workspace shown, or hidden: then its
 `workspace` is empty; match its name), `fullscreen` (`state=1` when a
 window went fullscreen or maximized, `state=0` when one left it; it names
 no window), `monitor_added`, `monitor_removed`, `keyboard_layout` (match
-the layout's name) and `config_reload` (takes no `--match`). `--match` is
-a case-insensitive substring over the event's fields (class, title,
-workspace name or number, address, namespace, monitor). `--timeout` 1-60,
-default 10.
+the layout's name), `config_reload` (takes no `--match`) and `ui` (below).
+`--match` is a case-insensitive substring over the event's fields (class,
+title, workspace name or number, address, namespace, monitor). `--timeout`
+1-60, default 10.
 
 Output, one line, the event name then its fields:
 
@@ -328,7 +329,37 @@ A timeout prints the note and exits 4:
 timeout: no matching window_open event within 10s
 ```
 
-Exit codes: 0; 1 (event socket unavailable); 4 (timeout).
+`wait_for ui` waits for a control instead of a compositor event: until an
+element whose accessible name contains `--match` is in the window's tree
+(`--window`, default the focused window), or with `--gone` until none is.
+The name folds as `ui --name` folds it (case, spaces, hyphens and
+underscores count alike), any role counts, and only what `ui` would list:
+inside the window, and in a browser the page and not its tabs, since a tab
+takes the page's name before the page is in the tree. It reads the tree
+every 0.25 s until the timeout, and registers for no accessibility events.
+A window on a workspace no monitor shows is given frames first, as for
+any read of it. Output is the control: its role, name, and a number or a
+tick where it has one, never a text field's text:
+
+```
+ui window=0x5f2a role=label name="Upload complete"
+already: ui window=0x5f2a gone=true
+```
+
+A timeout says what it last saw and lists the nearest names on a line of
+their own, then exits 4:
+
+```
+timeout: no control named like 'Upload complete' in chromium within 10s; the page is still loading
+nearest names: 'Upload', 'Uploads'
+```
+
+A page the browser has not yet put in its tree, or a tree larger than one
+read takes (6000 elements), never counts as gone. A window that closes
+ends the wait: gone with `--gone`, otherwise a `no match:` line and exit 4.
+
+Exit codes: 0; 1 (event socket unavailable); 4 (timeout, or a ui wait that
+ended without its control).
 
 Notes: a `window_open` matches the window's class or its title, a title
 set just after the window opened included. The `already:` pre-check

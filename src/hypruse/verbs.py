@@ -49,7 +49,7 @@ WAIT_EVENTS = (
     "window_open", "window_close", "workspace", "title_change",
     "layer_open", "layer_close", "urgent", "screencast",
     "scratchpad", "fullscreen", "monitor_added", "monitor_removed", "keyboard_layout",
-    "config_reload",
+    "config_reload", "ui",
 )
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_REFUSED, EXIT_NORESULT = 0, 1, 2, 3, 4
@@ -145,8 +145,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     v = verb("wait_for", "block on a compositor event instead of sleeping", ("wait-for",))
     v.add_argument("event", choices=WAIT_EVENTS)
-    v.add_argument("--match", default=_S, metavar="TEXT", help="substring filter")
+    v.add_argument("--match", default=_S, metavar="TEXT",
+                   help="substring filter; for ui, the control's name")
     v.add_argument("--timeout", type=float, default=_S, metavar="S", help="1-60, default 10")
+    v.add_argument("--window", default=_S, metavar="ADDR", help="ui: the window to read")
+    v.add_argument("--gone", action="store_true", default=_S,
+                   help="ui: wait until no control has the name")
 
     v = verb("pointer", "move, click, drag or scroll in global coordinates")
     ps = v.add_subparsers(dest="action", metavar="ACTION")
@@ -621,9 +625,12 @@ def exit_for(tool: str, result: Any) -> int:
         if result.startswith("DRY RUN"):
             return EXIT_OK
         if tool == "wait_for":
-            if result.startswith("timeout:"):
-                return EXIT_NORESULT
-            return EXIT_ERROR if result.startswith("event socket unavailable") else EXIT_OK
+            # an event comes back as a dict: any string is a wait that ended
+            # without one (a timeout, a ui wait on a window that closed or has
+            # no tree), or the socket that could not be reached
+            if result.startswith("event socket unavailable"):
+                return EXIT_ERROR
+            return EXIT_NORESULT
         if tool == "launch":
             # launch's timeout reply, which starts with this; a command's own
             # text with the phrase in it does not
@@ -641,6 +648,8 @@ def exit_for(tool: str, result: Any) -> int:
         head = getattr(result[0], "text", "") or ""
         if tool == "click_ui" and (" is ambiguous (" in head or head.startswith("no matching ")):
             return EXIT_NORESULT  # a miss sends the nearest names as a second block
+        if tool == "wait_for" and head.startswith("timeout:"):
+            return EXIT_NORESULT  # a ui wait's timeout, the nearest names in a second block
         if tool == "sequence" and ": stopped after" in head.split("\n", 1)[0]:
             return EXIT_NORESULT
     return EXIT_OK

@@ -193,9 +193,11 @@ hypruse sequence '[{"op":"click_ui","name":"Search","window":"0x5f2a"},
 
 `wait_for` events: window_open, window_close, workspace, title_change,
 layer_open, layer_close, urgent, screencast, scratchpad, fullscreen,
-monitor_added, monitor_removed, keyboard_layout, config_reload. Every
-verb takes `--json` for one compact `{"ok":true,"tool":...,"result":...}`
-line.
+monitor_added, monitor_removed, keyboard_layout, config_reload, and ui:
+`hypruse wait_for ui --match "Upload complete" --window 0x5f2a` waits for
+a control to be in the window's tree (`--gone` for it to leave), instead
+of reading `ui` again and again. Every verb takes `--json` for one compact
+`{"ok":true,"tool":...,"result":...}` line.
 
 ## When the tree exposes nothing
 

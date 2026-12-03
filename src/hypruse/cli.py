@@ -1061,6 +1061,7 @@ server; for agents that run commands). Observation, works in read-only mode:
   marks [--window ADDR] [--name TEXT] [--out PATH]
   binds
   wait_for EVENT [--match TEXT] [--timeout S]
+  wait_for ui --match NAME [--window ADDR] [--gone] [--timeout S]
 Acting (refused with exit 3 under HYPRUSE_READONLY; all take --dry-run, which
 rehearses; all but launch and clipboard take --then none|desktop|ui|screenshot,
 which appends the effect; pointer, keyboard and click_ui take --allow-auth):

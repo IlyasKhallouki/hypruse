@@ -603,14 +603,15 @@ def test_a_config_reload_wait_without_a_match_still_passes_the_check():
 
 # the arguments each value needs: the check reads them too
 _NEEDS = {"move": {"x": 1, "y": 2}, "drag": {"x": 1, "y": 2, "to_x": 3, "to_y": 4},
-          "scroll": {"scroll_dy": 1}, "type": {"text": "hi"}, "key": {"keys": "esc"}}
+          "scroll": {"scroll_dy": 1}, "type": {"text": "hi"}, "key": {"keys": "esc"},
+          "ui": {"match": "Saved"}}
 
 _ACCEPTED = (
     [{"op": "pointer", "action": a, **_NEEDS.get(a, {})} for a in get_args(srv.PointerAction)]
     + [{"op": "keyboard", "action": a, **_NEEDS.get(a, {})}
        for a in get_args(srv.KeyboardAction)]
     + [{"op": "hypr", "action": a} for a in get_args(srv.HyprAction)]
-    + [{"op": "wait_for", "event": e} for e in get_args(srv.WaitEvent)]
+    + [{"op": "wait_for", "event": e, **_NEEDS.get(e, {})} for e in get_args(srv.WaitEvent)]
     + [{"op": "click_ui", "name": "Save"}]
 )
 

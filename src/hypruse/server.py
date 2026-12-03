@@ -59,7 +59,7 @@ WaitEvent = Literal[
     "window_open", "window_close", "workspace", "title_change",
     "layer_open", "layer_close", "urgent", "screencast",
     "scratchpad", "fullscreen", "monitor_added", "monitor_removed", "keyboard_layout",
-    "config_reload",
+    "config_reload", "ui",
 ]
 
 INSTRUCTIONS = """\
@@ -562,7 +562,8 @@ def _browser(cls: str) -> bool:
 
 # a page Chromium has loaded but not yet put in its tree (a11y._placeholder),
 # still so after one capture of a hidden window (_wake_hidden)
-_UNDELIVERED = "the page has not reached the accessibility tree yet"
+_UNDELIVERED = ("the page has not reached the accessibility tree yet: "
+                "wait_for(event='ui') waits for a control on it")
 
 
 def _missed(report: dict[str, Any]) -> str:
@@ -3751,19 +3752,31 @@ _WAIT_EVENTS = {
     "monitor_removed": {"monitorremoved"},
     "keyboard_layout": {"activelayout"},
     "config_reload": {"configreloaded"},
+    # a control in a window's accessibility tree: no compositor event says
+    # so, and the wait reads the tree instead (_ui_wait)
+    "ui": set(),
 }
 
 # events whose payload carries nothing a `match` could find
 _UNMATCHABLE_EVENTS = frozenset({"config_reload"})
 
 
-def _wait_names(event: str, needle: str) -> set[str]:
+def _wait_names(event: str, needle: str, window: Any = "", gone: Any = False) -> set[str]:
     """The socket2 events a wait listens for, or a refusal: an unknown
-    event, or a match on an event that carries no fields, which could only
-    wait out its whole timeout and then report a miss."""
+    event, a match on an event that carries no fields, which could only
+    wait out its whole timeout and then report a miss, a ui wait with no
+    name, or window= and gone= on another event."""
     names = _WAIT_EVENTS.get(event)
     if names is None:
         raise ValueError(f"unknown event {event!r}: {'|'.join(_WAIT_EVENTS)}")
+    if event == "ui":
+        if not needle.strip():
+            raise ValueError("event='ui' needs match=, the name of the control to wait for")
+        if window and window != "active":
+            _addr(str(window))
+        return names
+    if window or gone:
+        raise ValueError(f"window= and gone= are for event='ui', not {event}")
     if needle and event in _UNMATCHABLE_EVENTS:
         raise ValueError(f"{event} carries no fields to match; wait for it without match")
     return names
@@ -3872,27 +3885,34 @@ def _already_satisfied(event: str, needle: str) -> dict[str, Any] | None:
 
 
 @journal.journaled("observe")
-def wait_for(event: WaitEvent, match: str = "", timeout_s: float = 10) -> dict[str, Any] | str:
-    """Block until a compositor event happens (no polling). layer_open and
-    layer_close are launchers and popups (match the namespace, e.g. 'wofi');
-    scratchpad is a special workspace shown, or hidden (then its workspace
-    is empty; match its name); fullscreen has state 1 entered (or
-    maximized), 0 left, and names no window; keyboard_layout matches the
-    layout; config_reload takes no match. `match`: a case-insensitive
-    substring of the event's fields (class, title, workspace, address,
-    namespace, monitor); window_open matches the class or the title, one
-    set just after the window opened included. timeout_s 1-60, default 10.
-    Returns the event or a timeout note. An event that came after your last
-    action, while you decided to wait, returns at once with `already:
-    true`; one from before that action never does. A filtered wait whose
-    condition already holds (window gone, workspace active, layer mapped,
-    scratchpad shown) also returns at once with `already: true`. Other
-    tools run while it waits. Use it after actions with delayed effects (an
-    app start, a page load)."""
+def wait_for(
+    event: WaitEvent, match: str = "", timeout_s: float = 10, window: str = "",
+    gone: bool = False,
+) -> list[Any] | dict[str, Any] | str:
+    """Block until a compositor event happens. layer_open and layer_close
+    are launchers and popups (match the namespace, e.g. 'wofi'); scratchpad
+    is a special workspace shown, or hidden (then its workspace is empty;
+    match its name); fullscreen has state 1 entered (or maximized), 0 left,
+    and names no window; keyboard_layout matches the layout; config_reload
+    takes no match. `match`: a case-insensitive substring of the event's
+    fields (class, title, workspace, address, namespace, monitor);
+    window_open matches the class or the title, one set just after the
+    window opened included. ui waits until a control whose name contains
+    `match` (folded as in ui) is in `window`'s tree, or with gone=true is
+    not; it returns the control, or the nearest names. timeout_s 1-60,
+    default 10. Returns the event or a timeout note. An event that came
+    after your last action, while you decided to wait, returns at once with
+    `already: true`; one from before that action never does. A filtered
+    wait whose condition already holds (window gone, workspace active,
+    layer mapped, scratchpad shown, control there) also returns at once
+    with `already: true`. Other tools run while it waits. Use it after
+    actions with delayed effects (an app start, a page load)."""
     needle = match.lower()
-    names = _wait_names(event, needle)
+    names = _wait_names(event, needle, window, gone)
     safety.touch(f"wait_for:{event}")
     timeout_s = min(max(timeout_s, 1.0), 60.0)
+    if event == "ui":
+        return _ui_wait(window, match, bool(gone), timeout_s)
     matcher = _event_matcher(needle)
 
     feed, mark, used = _wait_feed()
@@ -3924,6 +3944,132 @@ def wait_for(event: WaitEvent, match: str = "", timeout_s: float = 10) -> dict[s
     if hit is None:
         return f"timeout: no matching {event} event within {timeout_s:.0f}s"
     return {"event": hit[0], **hit[1]}
+
+
+# How often a ui wait reads the tree. No accessibility events are listened
+# for: registering for them makes every app on the bus send them, the human's
+# included, and a hidden window that gets no frames sends none anyway.
+_UI_WAIT_STEP = 0.25
+_UI_WAIT_MAX = 20  # matching elements one read keeps
+
+
+def _ui_wait_read(
+    client: dict[str, Any], match: str,
+) -> tuple[list[dict[str, Any]], dict[str, Any], bool, bool] | str:
+    """One read for a ui wait: the elements whose name contains `match`
+    (folded as ui folds it) that ui would list, any role, in a browser the
+    page's alone (a tab is named like its page before the page is in the
+    tree), with the read's report, whether the frame is proven to be this
+    window's and whether the walk stopped early. Or why the window has no
+    tree. Raises A11yError."""
+    got = _tree_frame(client)
+    if isinstance(got, str):
+        return got
+    bus, frame, exact = got
+    report: dict[str, Any] = {}
+    elements, cut = a11y.find_elements(
+        bus, frame[0], frame[1], name=match, actionable=False, max_results=_UI_WAIT_MAX,
+        page_only=_browser(client.get("class", "")), report=report)
+    (ax, ay), (aw, ah) = client["at"], client["size"]
+    inside = []
+    for e in elements:  # as ui lists them: inside the window
+        ex, ey, ew, eh = e["extent"]
+        if ax <= ax + ex + ew // 2 < ax + aw and ay <= ay + ey + eh // 2 < ay + ah:
+            inside.append(e)
+    return inside, report, exact is not None, cut
+
+
+def _ui_wait_hit(
+    found: list[dict[str, Any]], match: str, client: dict[str, Any], proven: bool,
+) -> dict[str, Any]:
+    e = next((e for e in found if a11y.same_name(e["name"], match)), found[0])
+    out: dict[str, Any] = {"event": "ui", "window": client["address"], "role": e["role"],
+                           "name": e["name"]}
+    if not e["clickable"]:
+        out["clickable"] = False
+    for key in ("value", "percent", "checked"):
+        # a number or a tick, never a field's text: in a sequence this reply is
+        # part of the head line, which the journal records
+        if key in e and not isinstance(e[key], str):
+            out[key] = e[key]
+    if not proven:
+        out["note"] = "it may be another window's: " + _UNSURE.format(
+            addr=client["address"], cls=client.get("class", "the window"))
+    return out
+
+
+def _ui_wait(
+    window: str, match: str, gone: bool, timeout_s: float,
+) -> list[Any] | dict[str, Any] | str:
+    """wait_for(event='ui'): read the window's tree every _UI_WAIT_STEP
+    until a control named like `match` is there (or with `gone`, is not),
+    off the tool lock like the other waits. A hidden window is enrolled for
+    frames first (_freshen); when a read still finds the page missing from
+    the tree, one capture wakes it (_wake_hidden), once per wait. A walk
+    that stopped early, or a page not yet in the tree, never counts as
+    gone."""
+    client = _resolve_window(window)
+    addr, cls = client["address"], client.get("class", "the window")
+    _freshen(client)
+    deadline = time.monotonic() + timeout_s
+    first, woke = True, False
+    report: dict[str, Any] = {}
+    near: list[str] = []
+    cut, failed = False, ""
+    with _lock_released():
+        while True:
+            now = _client_by_address(addr)
+            if now is None:
+                if gone:
+                    return {"event": "ui", "window": addr, "gone": True,
+                            "note": "the window closed"}
+                return f"no match: {addr} closed before a control named like {match!r} came"
+            try:
+                got = _ui_wait_read(now, match)
+            except a11y.A11yError as exc:
+                got, failed = None, f"accessibility read failed: {exc}"
+            if isinstance(got, str):
+                return got  # no tree to wait on
+            if got is not None:
+                found, report, proven, cut = got
+                failed = ""
+                if found and not gone:
+                    hit = _ui_wait_hit(found, match, now, proven)
+                    return {**hit, "already": True} if first else hit
+                if gone and not found and not cut and not report.get("placeholder"):
+                    out = {"event": "ui", "window": addr, "gone": True}
+                    return {**out, "already": True} if first else out
+                if report.get("placeholder") and not woke:
+                    woke = _wake_hidden(now)
+                near = report.get("near") or near
+            first = False
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(min(_UI_WAIT_STEP, left))
+    after = f"{timeout_s:.0f}s"
+    missing = report.get("placeholder")
+    if gone and missing:
+        head = (f"timeout: the page in {cls} has not reached the accessibility tree after "
+                f"{after}, so whether {match!r} is gone is not known")
+    elif gone and cut:
+        head = (f"timeout: {cls} has more elements than a read takes ({a11y.WALK_BUDGET}), "
+                f"so whether {match!r} is gone is not known after {after}")
+    elif gone:
+        head = f"timeout: a control named like {match!r} is still in {cls} after {after}"
+    else:
+        head = f"timeout: no control named like {match!r} in {cls} within {after}"
+        if cut:
+            head += f" (a read takes the first {a11y.WALK_BUDGET} elements)"
+        if missing:
+            head += "; the page has not reached the accessibility tree yet"
+        elif report.get("busy"):
+            head += "; the page is still loading"
+    if failed:
+        head += f"; the last read failed: {failed}"
+    names = "" if gone else _nearest_line(near)
+    # the nearest names in a block of their own: a journal keeps the first
+    return [_text(head), _text(names)] if names else head
 
 
 _SEQ_HANDLERS = {
@@ -4064,7 +4210,8 @@ def _step_problem(step: dict[str, Any]) -> str | None:
         # the wait's own refusals (a match on an event with no fields), as
         # _seq_wait_for reads the step
         try:
-            _wait_names(step["event"], str(step.get("match", "")))
+            _wait_names(step["event"], str(step.get("match", "")), step.get("window", ""),
+                        step.get("gone", False))
         except ValueError as exc:
             return str(exc)
     if op == "hypr":
@@ -4239,6 +4386,8 @@ def _check_steps(steps: list[dict[str, Any]]) -> None:
             elif op == "hypr" and isinstance(step.get("target"), str) \
                     and _ADDR.match(step["target"]):
                 problem = _window_problem(step["target"], desk)
+            elif op == "wait_for" and step.get("window") not in (None, "", "active"):
+                problem = _window_problem(step["window"], desk)
         if problem is not None:
             raise ValueError(f"step {i}: {problem}; nothing was done")
 
@@ -4428,7 +4577,9 @@ def sequence(
                     if step.get("action") == "toggle_floating" and not step.get("target"):
                         bg.refuse("toggle_floating with no target acts on the human's "
                                   "focused window")
-                if step.get("op") == "wait_for" and stream is not None:
+                # a ui wait reads the tree, so it runs as the tool does
+                if step.get("op") == "wait_for" and stream is not None \
+                        and step.get("event") != "ui":
                     res = _seq_wait_for(stream, backlog, run, budget_left)
                 else:
                     res = _dispatch_step(run)

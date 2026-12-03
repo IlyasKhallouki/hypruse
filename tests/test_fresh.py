@@ -258,6 +258,7 @@ def test_a_page_still_missing_after_the_capture_is_said_and_never_polled(desk, w
     assert wakes == ["0xb"] and len(calls) == 2  # one capture, one more read
     assert isinstance(out, str)
     assert "the page has not reached the accessibility tree yet" in out
+    assert "wait_for(event='ui')" in out
 
 
 def test_a_page_missing_on_screen_is_not_captured(desk, wakes, monkeypatch):
