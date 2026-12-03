@@ -4237,10 +4237,12 @@ def sequence(
     it did not intend: a window opening, closing or moving, an unexpected
     workspace, a launcher or on-screen keyboard (popups and bars do not
     count). It misses a bare focus change, so give keyboard steps window=.
-    At most 20 steps and about 30 s. `then` shows the end state (default
-    'desktop'). `background` applies to each pointer, keyboard and click_ui
-    step that sets none; background=true refuses a hypr step that takes the
-    human's view."""
+    At most 20 steps and about 30 s. Every step is checked before step 0
+    (a bad one refuses the whole call); the reply's second line says how
+    far delivery got, and a last line gives the state the steps read back.
+    `then` shows the end state (default 'desktop'). `background` applies to
+    each pointer, keyboard and click_ui step that sets none;
+    background=true refuses a hypr step that takes the human's view."""
     _check_then(then)
     safety.touch("sequence")
     if not steps:
