@@ -1791,8 +1791,13 @@ def _keyboard_in_background(
             secret = field[2] == a11y.PASSWORD_ROLE  # never read, only typed with consent
             before = "" if secret else a11y.text_of(bus, field[0], field[1])
             if a11y.insert_text(bus, field[0], field[1], text):
-                seen = ("not read back" if secret
-                        else _read_back(before, a11y.text_of(bus, field[0], field[1]), text))
+                if secret:
+                    seen = "not read back"
+                else:
+                    after_text = a11y.text_of(bus, field[0], field[1])
+                    seen = _read_back(before, after_text, text)
+                    _note_state(f"the text field in {cls}",
+                                f"holds {len(after_text)} characters")
                 untouched, warning = _seat_report(seat)
                 paren = " (the human's focus untouched)" if untouched else ""
                 kind = "password field" if secret else "text field"
@@ -1920,13 +1925,14 @@ def _click_in_background(
                 "; the app does not report it focused")
     elif not is_text:  # focus is not a value: a field reads the same after it
         after = a11y.current_value(bus, svc, path)
+        state = ", ".join(f"{k}={str(v).lower() if isinstance(v, bool) else repr(v)}"
+                          for k, v in after.items())
         if after != before:
-            msg += "; now: " + ", ".join(
-                f"{k}={str(v).lower() if isinstance(v, bool) else repr(v)}"
-                for k, v in after.items()
-            )
+            msg += "; now: " + state
         elif before:
             msg += "; no change seen"
+        if state:
+            _note_state(desc, state)
     return _acted(msg + warning, then, window=client["address"], fallback=False)
 
 
@@ -1972,7 +1978,10 @@ def _set_control(
             raise a11y.A11yError(f"{cls} refused the value for {desc}; nothing was set")
         time.sleep(0.05)  # let the app apply it before reading back
         head = f"set {desc} to {value:g} through its accessibility value"
-        seen = _value_read_back(span, value, a11y.value_reading(bus, svc, path))
+        reading = a11y.value_reading(bus, svc, path)
+        seen = _value_read_back(span, value, reading)
+        if reading is not None:
+            _note_state(desc, f"{reading['value']:g}")
     else:
         text = text or ""  # the caller passed one of the two
         if a11y.value_reading(bus, svc, path) is not None:
@@ -2000,8 +2009,13 @@ def _set_control(
         time.sleep(0.05)
         head = (f"replaced the text of {desc} with {len(text)} characters through its "
                 "accessibility text")
-        seen = ("not read back" if secret
-                else _text_read_back(before, a11y.text_of(bus, svc, path), text))
+        if secret:
+            seen = "not read back"
+            _note_state(desc, "set, not read back")
+        else:
+            after_text = a11y.text_of(bus, svc, path)
+            seen = _text_read_back(before, after_text, text)
+            _note_state(desc, f"holds {len(after_text)} characters")
     untouched, warning = _seat_report(seat)
     paren = "no pointer, the human's focus untouched" if untouched else "no pointer"
     msg = f"{head} ({paren}) in {cls}; {seen}"
@@ -3729,6 +3743,8 @@ def sequence(
         with contextlib.suppress(events.EventError):
             stream = events.EventStream()
 
+    global _readbacks
+    _readbacks = []
     _PRECHECKED.update(prechecked)
     results: list[str] = []
     done = 0  # steps that completed; the next one is where delivery stopped
@@ -3801,6 +3817,7 @@ def sequence(
             completed = True
     finally:
         _PRECHECKED.difference_update(prechecked)
+        readbacks, _readbacks = _readbacks, None
         if not completed and hinput.held_down() and not held_before:
             hold = _end_cut_hold()
         if stream is not None:
@@ -3831,9 +3848,17 @@ def sequence(
             f"sequence{tag}: stopped after {ran}/{len(steps)} steps, {stopped}{hold}\n"
             f"{delivery}\n" + "\n".join(results)
         )
+    end = _end_state(readbacks)
     if fresh:  # the refusal's capture is the view to act from, not a `then`
-        return [_text(head), *fresh]
-    return _acted(head, then, window=named[-1] if named else "", fallback=not named)
+        out: list[Any] | str = [_text(head), *fresh]
+    else:
+        out = _acted(head, then, window=named[-1] if named else "", fallback=not named)
+    if end:
+        if isinstance(out, str):
+            out += "\n" + end
+        else:
+            out.append(_text(end))
+    return out
 
 
 def _delivery(done: int, finished: bool) -> str:
@@ -3849,6 +3874,35 @@ def _delivery(done: int, finished: bool) -> str:
     ran = "step 0" if done == 1 else f"steps 0-{done - 1}"
     return (f"delivery: partial at step {done} ({ran} done); look before repeating "
             "any of it")
+
+
+# What the steps of a running sequence read back from the controls they
+# set, as (control, state), for the line that ends its reply; None outside
+# a sequence. Values, ticks and lengths only: never a field's text.
+_readbacks: list[tuple[str, str]] | None = None
+
+
+def _note_state(what: str, state: str) -> None:
+    if _readbacks is not None:
+        _readbacks.append((what, state))
+
+
+_END_ITEMS = 6
+
+
+def _end_state(readbacks: list[tuple[str, str]] | None) -> str:
+    """One short line with the last state each control a sequence set
+    read back, in the order the steps first touched them; "" when no step
+    read anything back. It reads nothing itself."""
+    if not readbacks:
+        return ""
+    last: dict[str, str] = {}
+    for what, state in readbacks:
+        last[what] = state  # a dict keeps the order of first insertion
+    items = [f"{what} {state}" for what, state in last.items()]
+    more = len(items) - _END_ITEMS
+    line = "; ".join(items[:_END_ITEMS]) + (f"; and {more} more" if more > 0 else "")
+    return f"end state, as the steps read it back: {line}"
 
 
 # Read-only mode strips the seven acting tools, so the observation tools'

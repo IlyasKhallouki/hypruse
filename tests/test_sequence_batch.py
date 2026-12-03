@@ -1,5 +1,5 @@
-"""sequence checks the whole batch before it sends anything and says how
-much of it reached the desktop."""
+"""sequence checks the whole batch before it sends anything, says how much
+of it reached the desktop, and ends with the state its steps read back."""
 
 import json
 
@@ -192,3 +192,83 @@ def test_a_step_refused_for_a_stale_shot_returns_its_capture(ran, monkeypatch):
     assert _lines(out)[1].startswith("delivery: partial at step 1")
     assert [b.text for b in out[1:]] == ["NEW"]  # the capture, not the then= snapshot
 
+
+# --- 4. the end state -------------------------------------------------------------
+
+
+@pytest.fixture
+def reading(ran, monkeypatch):
+    """Steps that read back like click_ui's sets and presses do."""
+    def dispatch(step):
+        ran.append(step)
+        for what, state in step.get("reads", []):
+            srv._note_state(what, state)
+        return f"{step['op']} ok"
+
+    monkeypatch.setattr(srv, "_dispatch_step", dispatch)
+    return ran
+
+
+SET = {"op": "click_ui", "name": "Volume", "value": 50,
+       "reads": [("slider 'Volume'", "50")]}
+TICK = {"op": "click_ui", "name": "Agree", "reads": [("check box 'Agree'", "checked=true")]}
+NAME = {"op": "click_ui", "name": "Name", "text": "x",
+        "reads": [("text 'Name'", "holds 12 characters")]}
+
+
+def test_the_reply_ends_with_the_state_its_steps_read_back(reading):
+    out = srv.sequence([SET, TICK, NAME], then="none")
+    assert out.splitlines()[-1] == (
+        "end state, as the steps read it back: slider 'Volume' 50; check box 'Agree' "
+        "checked=true; text 'Name' holds 12 characters")
+
+
+def test_a_control_set_twice_shows_its_last_state_in_its_first_place(reading):
+    again = {**SET, "reads": [("slider 'Volume'", "75")]}
+    out = srv.sequence([SET, TICK, again], then="none")
+    assert out.splitlines()[-1].endswith(": slider 'Volume' 75; check box 'Agree' checked=true")
+
+
+def test_with_an_observation_the_line_still_ends_the_reply(reading):
+    out = srv.sequence([SET], then="desktop")
+    assert out[-1].text == "end state, as the steps read it back: slider 'Volume' 50"
+    assert out[1].text == '{"snap":true}'
+    assert "end state" not in out[0].text  # nothing new in the journal's head block
+
+
+def test_steps_that_read_nothing_back_add_no_line(reading):
+    out = srv.sequence([CLICK], then="none")
+    assert "end state" not in out
+
+
+def test_a_long_run_names_six_controls_and_counts_the_rest(reading):
+    steps = [{"op": "click_ui", "name": f"c{i}", "reads": [(f"spin button 'c{i}'", str(i))]}
+             for i in range(9)]
+    line = srv.sequence(steps, then="none").splitlines()[-1]
+    assert line.endswith("spin button 'c5' 5; and 3 more")
+
+
+def test_the_state_is_only_collected_inside_a_sequence(reading):
+    srv._note_state("slider 'Volume'", "50")  # a click_ui on its own
+    assert srv._readbacks is None
+    srv.sequence([{**CLICK, "boom": True}], then="none")
+    assert srv._readbacks is None  # and a run that failed leaves nothing behind
+
+
+def test_a_set_text_reads_back_its_length_never_its_text(monkeypatch):
+    # the line is built from the read-backs only, so a field's text never
+    # reaches it: what _set_control notes is a length
+    notes = []
+    monkeypatch.setattr(srv, "_readbacks", notes)
+    monkeypatch.setattr(srv.a11y, "connect", lambda: object())
+    monkeypatch.setattr(srv.a11y, "value_reading", lambda bus, svc, path: None)
+    monkeypatch.setattr(srv.a11y, "text_field_role", lambda bus, svc, path: "text")
+    texts = iter(["", "hunter two"])
+    monkeypatch.setattr(srv.a11y, "text_of", lambda bus, svc, path: next(texts))
+    monkeypatch.setattr(srv.a11y, "set_text", lambda bus, svc, path, text: True)
+    monkeypatch.setattr(srv.hyprctl, "query", lambda what: [APP])
+    monkeypatch.setattr(srv.hyprctl, "batch_query", lambda cmds: [None, None])
+    monkeypatch.setattr(srv.time, "sleep", lambda s: None)
+    control = {"_svc": "svc", "_path": "/name", "role": "text"}
+    srv._set_control(APP, control, "text 'Name'", None, "hunter two", "none", False)
+    assert notes == [("text 'Name'", "holds 10 characters")]
