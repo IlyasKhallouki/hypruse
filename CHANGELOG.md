@@ -59,8 +59,8 @@ All notable changes to this project are documented here. The format follows
   that falls back to elements in other roles checks them in batches after
   the walk, where each took 4 to 7 calls in turn.
 - A screenshot or `zoom` of a window that is not on screen no longer
-  tells the agent first to bring it forward with `hypr(action=
-  'focus_window')`, which takes over your screen. It now offers
+  tells the agent first to bring it forward with
+  `hypr(action='focus_window')`, which takes over your screen. It now offers
   `click_ui` and `keyboard(window=...)` first, which work on the window
   where it is, and says that `focus_window` takes over your screen.
 
@@ -78,9 +78,9 @@ All notable changes to this project are documented here. The format follows
   the benchmark one file pick took 31 calls this way. The path now goes
   into the location field whole, through the accessibility interface: the
   field's text is replaced, `ctrl+l` is pressed first when the field is
-  hidden or the search field shows, and a trailing newline is pressed as Return after it. A file
-  chooser never gets a path key by key any more; when the field cannot be
-  set, the typing is refused.
+  hidden or the search field shows, and a trailing newline is pressed as
+  Return after it. A file chooser never gets a path key by key any more;
+  when the field cannot be set, the typing is refused.
 - In other hidden GTK windows with several text fields, none of which
   reports focus, typed text now goes through the accessibility interface
   into the field that is showing when only one is, where it used to go
