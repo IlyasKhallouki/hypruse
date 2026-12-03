@@ -2285,8 +2285,9 @@ def _may_open_dialog(chords: list[tuple[str, str]]) -> bool:
 def _dialog_scope(client: dict[str, Any], armed: bool = True) -> Iterator[Any]:
     """A background press inside a dialog scope (dialogs.arm): on a Lua
     session a file chooser it opens maps silently on the window's own
-    workspace, not on the human's in front of them. The scope ends about
-    2 s after the press returns, or at the first chooser that maps."""
+    workspace, not on the human's in front of them. The scope ends at the
+    first chooser that maps, about 2 s after the press returns once the
+    portal is warm, or at Hyprland's own timer while it may be cold."""
     scope = dialogs.arm(client, _live_feed()) if armed else None
     try:
         yield scope

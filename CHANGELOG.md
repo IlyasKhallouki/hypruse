@@ -254,11 +254,14 @@ All notable changes to this project are documented here. The format follows
   such a press now first switches on a window rule, with one `hyprctl
   eval`, that maps portal file choosers silently on the target window's
   workspace with no focus. The rule goes off at the first chooser that
-  maps, about 2 s after the press returns, or after 10 s inside Hyprland,
-  so a hypruse that crashed cannot leave it on. The result says `a file
-  chooser opened on workspace N` when one did. A chooser you open yourself
-  in those few seconds lands on the agent's workspace too, since no rule
-  can tell the two apart. A `hyprland.conf` session gets nothing new.
+  maps, or after 15 s inside Hyprland, so a hypruse that crashed cannot
+  leave it on. Once hypruse has seen one chooser, it also turns the rule
+  off about 2 s after a press that opened nothing. Before that it waits,
+  since a portal starting cold opened its first chooser 5.6 s after the
+  press returned. The result says `a file chooser opened on workspace N`
+  when one did. A chooser you open yourself while the rule is on lands on
+  the agent's workspace too, since no rule can tell the two apart. A
+  `hyprland.conf` session gets nothing new.
 - A background result said `the human's focus untouched` whenever your
   focused window read the same before and after the action. That missed a
   window that took your focus for 0.14 s and gave it back, and keys you

@@ -313,3 +313,4 @@ def no_dialog_timers(monkeypatch):
     stub the next test installed, or into the developer's own Hyprland.
     """
     monkeypatch.setattr(dialogs, "_later", lambda delay, fn: None)
+    monkeypatch.setattr(dialogs, "_warm", False)  # no test inherits another's portal

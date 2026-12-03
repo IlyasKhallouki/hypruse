@@ -93,11 +93,14 @@ space or a ctrl shortcut sent with `keyboard --window`). On Hyprland 0.57+
 with a Lua config, hypruse first switches on a window rule, with one
 `hyprctl eval`, that maps portal file choosers silently on the target
 window's workspace, with no focus. The rule goes off at the first chooser
-that maps, about 2 s after the press returns, or after 10 s inside
-Hyprland if hypruse is gone. The result ends `; a file chooser opened on
-workspace N` when one did before it was written. A chooser the human opens
-in those few seconds lands on the agent's workspace too, since no rule can
-tell the two apart. A hyprland.conf session gets no rule.
+that maps, or after 15 s inside Hyprland. Once hypruse has seen a chooser,
+it also turns the rule off about 2 s after the press returns; before that
+it leaves the rule on, since a cold portal maps its first chooser late. A
+verb that has exited leaves it to Hyprland. The result ends `; a file
+chooser opened on workspace N` when one did before it was written. A
+chooser the human opens while the rule is on lands on the agent's
+workspace too, since no rule can tell the two apart. A hyprland.conf
+session gets no rule.
 
 **Trust layers stay in the environment.** HYPRUSE_READONLY, HYPRUSE_CONFINE,
 HYPRUSE_AUTH_GUARD, HYPRUSE_STRICT, HYPRUSE_MARK, HYPRUSE_JOURNAL,

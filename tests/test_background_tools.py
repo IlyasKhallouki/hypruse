@@ -1843,7 +1843,8 @@ def scoped(wired_bg, monkeypatch, lua_session):
     return s
 
 
-def test_a_background_press_arms_a_scope_before_it_and_ends_it_later(scoped):
+def test_a_background_press_arms_a_scope_before_it_and_ends_it_later(scoped, monkeypatch):
+    monkeypatch.setattr(srv.dialogs, "_warm", True)  # a chooser was seen before
     srv.click_ui(name="Save", window="0xa")
     assert [kind for kind, _ in scoped["order"]] == ["arm", "press"]
     arm = scoped["order"][0][1]
@@ -1852,6 +1853,15 @@ def test_a_background_press_arms_a_scope_before_it_and_ends_it_later(scoped):
     assert delay == 2.0
     end()
     assert scoped["order"][-1][0] == "end"
+
+
+def test_a_press_before_any_chooser_leaves_its_scope_to_hyprland(scoped):
+    # the portal may be cold: its first chooser can map seconds after the
+    # press returned, and must still find the rule on
+    srv.click_ui(name="Save", window="0xa")
+    ((_delay, end),) = scoped["later"]
+    end()
+    assert [kind for kind, _ in scoped["order"]] == ["arm", "press"]
 
 
 def test_a_press_on_a_hyprland_conf_session_arms_nothing(wired_bg, monkeypatch):

@@ -65,7 +65,7 @@ def test_arming_sends_one_eval_with_the_workspace_and_a_scope_id(evals):
     (code,) = evals
     assert 'local ws = "99"' in code and f'local id = "{scope.sid}"' in code
     assert "no_initial_focus = true" in code and '" silent"' in code
-    assert "timeout = 10000" in code
+    assert "timeout = 15000" in code and dialogs.GUARD_MS == 15000
     # the handler matches the same classes as the rule
     for cls in dialogs.PORTAL_CLASSES:
         assert f'["{cls}"] = true' in code
@@ -99,16 +99,70 @@ def test_without_a_feed_the_choosers_open_at_arming_are_read(evals, monkeypatch)
     assert scope.feed is None and scope.before == frozenset({"0xold"})
 
 
-def test_release_ends_the_scope_about_two_seconds_later(evals, monkeypatch):
+_PORTAL_OPEN = ("openwindow", {"address": "0xc", "workspace": "99",
+                               "class": "xdg-desktop-portal-gtk"})
+
+
+def test_release_ends_a_warm_scope_about_two_seconds_later(evals, monkeypatch):
     later = []
     monkeypatch.setattr(dialogs, "_later", lambda delay, fn: later.append((delay, fn)))
-    scope = dialogs.arm({"workspace": {"id": 99, "name": "99"}}, FakeFeed())
+    # a chooser opened earlier in this session: the portal is warm
+    scope = dialogs.arm({"workspace": {"id": 99, "name": "99"}},
+                        FakeFeed([(3, *_PORTAL_OPEN)], seq=10))
     dialogs.release(scope)
     ((delay, fn),) = later
     assert delay == dialogs.END_AFTER_S == 2.0
     fn()
     assert evals[-1] == (f'local f = HYPRUSE_DLG_END and HYPRUSE_DLG_END["{scope.sid}"]; '
                          "if f then f() end")
+
+
+def test_a_cold_portal_keeps_the_scope_until_its_first_chooser_maps(evals, monkeypatch):
+    # a fresh session: the first chooser mapped 8.1 s after the press began
+    # and 5.6 s after it returned, so hypruse's end at 2 s would have let it
+    # land on the human's workspace
+    later = []
+    monkeypatch.setattr(dialogs, "_later", lambda delay, fn: later.append(fn))
+    feed = FakeFeed(seq=10)
+    scope = dialogs.arm({"workspace": {"id": 99, "name": "99"}}, feed)
+    dialogs.release(scope)
+    (fn,) = later
+    fn()  # 2 s after the press returned: nothing mapped yet
+    assert len(evals) == 1  # the arm alone; Hyprland ends the scope
+    # 6 s after the press the chooser maps; the scope inside Hyprland ends
+    # there, and the next scope is ended by hypruse again
+    feed.items.append((11, *_PORTAL_OPEN))
+    feed.seq = 11
+    assert dialogs.note(scope) == "; a file chooser opened on workspace 99"
+    nxt = dialogs.arm({"workspace": {"id": 99, "name": "99"}}, feed)
+    dialogs.release(nxt)
+    later[-1]()
+    assert evals[-1].startswith("local f = HYPRUSE_DLG_END") and nxt.sid in evals[-1]
+
+
+def test_a_chooser_that_mapped_before_the_end_ends_the_scope(evals, monkeypatch):
+    later = []
+    monkeypatch.setattr(dialogs, "_later", lambda delay, fn: later.append(fn))
+    feed = FakeFeed(seq=10)
+    scope = dialogs.arm({"workspace": {"id": 99, "name": "99"}}, feed)
+    feed.items.append((11, *_PORTAL_OPEN))
+    dialogs.release(scope)
+    later[0]()
+    assert evals[-1].startswith("local f = HYPRUSE_DLG_END") and dialogs._warm
+
+
+def test_without_a_feed_a_chooser_open_at_arming_warms_the_portal(evals, monkeypatch):
+    later = []
+    monkeypatch.setattr(dialogs, "_later", lambda delay, fn: later.append(fn))
+    clients = [{"address": "0xk", "class": "kitty", "workspace": _ws(1)}]
+    monkeypatch.setattr(hyprctl, "query", lambda what: clients)
+    dialogs.release(dialogs.arm({"workspace": {"id": 99, "name": "99"}}))
+    later[-1]()
+    assert len(evals) == 1 and not dialogs._warm  # cold: left to Hyprland
+    clients.append({"address": "0xold", "class": "xdg-desktop-portal-gtk", "workspace": _ws(3)})
+    dialogs.release(dialogs.arm({"workspace": {"id": 99, "name": "99"}}))
+    later[-1]()
+    assert dialogs._warm and evals[-1].startswith("local f = HYPRUSE_DLG_END")
 
 
 def test_no_scope_releases_nothing(monkeypatch):
@@ -213,12 +267,38 @@ def test_the_scopes_count_and_end_inside_hyprland():
         'assert(HYPRUSE_DLG_N["2"] == 0 and not rules[1].enabled)',
         # the timers of ended scopes switch nothing off again
         'for _, t in ipairs(timers) do t.fn() end',
-        'assert(HYPRUSE_DLG_N["2"] == 0 and timers[1].opts.timeout == 10000)',
+        'assert(HYPRUSE_DLG_N["2"] == 0 and timers[1].opts.timeout == 15000)',
         c,  # a crashed hypruse: Hyprland's own timer ends the scope
         'assert(rules[1].enabled and HYPRUSE_DLG_N["2"] == 1)',
         'timers[3].fn(); assert(not rules[1].enabled and HYPRUSE_DLG_N["2"] == 0)',
         end_c,
         'assert(HYPRUSE_DLG_N["2"] == 0)',
+        'print("ok")',
+    ])
+    proc = subprocess.run([_LUA, "-"], input=script, capture_output=True, text=True,
+                          timeout=10)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "ok"
+
+
+@pytest.mark.skipif(_LUA is None, reason="no Lua interpreter installed")
+@pytest.mark.parametrize("fails", ["hl.on", "hl.timer"])
+def test_an_eval_that_fails_halfway_leaves_the_rule_off(fails):
+    # hypruse gets an error and never ends that scope, so nothing it
+    # switched on or counted may stay behind
+    broken = f"local real = {fails}; {fails} = function() error('boom') end"
+    script = "\n".join([
+        _HL,
+        dialogs._arm_code("2", "b"),  # an armed scope the failed one must not touch
+        broken,
+        f"local ok = pcall(load({dialogs._arm_code('2', 'a')!r}))",
+        f"{fails} = real",
+        'assert(not ok and HYPRUSE_DLG_N["2"] == 1 and rules[1].enabled)',
+        'assert(HYPRUSE_DLG_END["a"] == nil)',
+        'for _, t in ipairs(timers) do if t ~= timers[1] then t.fn() end end',
+        'assert(HYPRUSE_DLG_N["2"] == 1 and rules[1].enabled)',
+        dialogs._end_code("b"),
+        'assert(HYPRUSE_DLG_N["2"] == 0 and not rules[1].enabled)',
         'print("ok")',
     ])
     proc = subprocess.run([_LUA, "-"], input=script, capture_output=True, text=True,
