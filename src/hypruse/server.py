@@ -934,6 +934,11 @@ def _layer_note(x: float | None, y: float | None) -> str:
     )
 
 
+# The shot ids a sequence compared with the screen before its first step,
+# so its pointer steps do not capture again (sequence, _precheck_shots).
+_PRECHECKED: set[str] = set()
+
+
 def _shot_problem(sh: shots.Shot) -> shots.Problem | None:
     """Why a shot no longer shows where things are (shots.place_problem),
     read from the compositor now. A desktop that cannot be read refuses:
@@ -1003,9 +1008,10 @@ def _shot_id_of(blocks: list[Any] | None) -> str:
 def _check_targets(sh: shots.Shot, points: list[tuple[float, float]]) -> None:
     """Before a click or a drag from a shot, compare the box around each
     target with the shot's pixels (shots.stale_points) and refuse, with a
-    fresh capture, when the target moved or was redrawn. Skipped while the
-    session is locked, when no window may be captured."""
-    if trust.session_locked():
+    fresh capture, when the target moved or was redrawn. Skipped where a
+    sequence already compared them, and while the session is locked, when
+    no window may be captured."""
+    if sh.id in _PRECHECKED or trust.session_locked():
         return
     stale = shots.stale_points(sh, points)
     if stale:
@@ -3411,15 +3417,211 @@ def _step_problem(step: dict[str, Any]) -> str | None:
     return None
 
 
+class _Desk:
+    """What the whole-batch check reads from the compositor: one read, and
+    only when a step needs it. None when it cannot be read; the check then
+    leaves that question to the step itself."""
+
+    def __init__(self) -> None:
+        self._read = False
+        self._monitors: list[dict[str, Any]] | None = None
+        self._clients: list[dict[str, Any]] | None = None
+
+    def _load(self) -> None:
+        if self._read:
+            return
+        self._read = True
+        with contextlib.suppress(Exception):
+            monitors, clients = hyprctl.batch_query(["monitors", "clients"])
+            if isinstance(monitors, list) and all(isinstance(m, dict) for m in monitors):
+                self._monitors = monitors
+            if isinstance(clients, list) and all(isinstance(c, dict) for c in clients):
+                self._clients = clients
+
+    def monitors(self) -> list[dict[str, Any]] | None:
+        self._load()
+        return self._monitors
+
+    def client(self, address: str) -> dict[str, Any] | None | bool:
+        """The window, False when it does not exist, None when unknown."""
+        self._load()
+        if self._clients is None:
+            return None
+        return next((c for c in self._clients if c.get("address") == address), False)
+
+
+def _pointer_step_problem(step: dict[str, Any], desk: _Desk) -> str | None:
+    """A pointer step's arguments, as pointer() checks them, plus the points
+    themselves: from a known shot, inside its image, on a monitor."""
+    action = step["action"]
+    x, y, to_x, to_y = step.get("x"), step.get("y"), step.get("to_x"), step.get("to_y")
+    try:
+        if step.get("shot"):
+            if x is None or y is None:
+                return f"shot={step['shot']!r} needs x and y in that image's pixels"
+            sh = shots.get(str(step["shot"]))
+            x, y = shots.to_global(sh, float(x), float(y))
+            if to_x is not None and to_y is not None:
+                to_x, to_y = shots.to_global(sh, float(to_x), float(to_y))
+        if action == "move" and (x is None or y is None):
+            return "move needs x and y"
+        if action == "drag" and None in (x, y, to_x, to_y):
+            return "drag needs x, y, to_x, to_y"
+        hinput.check_xy(x, y)
+        if action in ("click", "drag", "down"):
+            hinput.check_button(str(step.get("button", "left")))
+        if action == "click":
+            hinput.check_clicks(bool(step.get("double")), bool(step.get("triple")))
+        if action == "scroll":
+            hinput.check_scroll(float(step.get("scroll_dy", 0)), float(step.get("scroll_dx", 0)))
+        if step.get("mods"):
+            hinput.parse_mods(str(step["mods"]))
+        points = [(float(px), float(py)) for px, py in ((x, y), (to_x, to_y))
+                  if px is not None and py is not None]
+    except (ValueError, TypeError, hinput.InputError) as exc:
+        return str(exc)
+    monitors = desk.monitors()
+    if monitors:
+        for px, py in points:
+            with contextlib.suppress(KeyError, TypeError, ValueError):
+                if hyprctl.monitor_at(monitors, px, py) is None:
+                    return f"({px:g}, {py:g}) is on no monitor"
+    return None
+
+
+def _window_problem(window: Any, desk: _Desk) -> str | None:
+    """A window a step names: an address, of a window that exists."""
+    try:
+        _addr(str(window))
+    except ValueError as exc:
+        return str(exc)
+    if desk.client(str(window)) is False:
+        return f"window {window} does not exist; call desktop for the current addresses"
+    return None
+
+
+def _keyboard_step_problem(step: dict[str, Any], desk: _Desk) -> str | None:
+    """A keyboard step's arguments, and for an XWayland window, which gets
+    keys only on the keyboard layout, whether the layout has a key for
+    every character and for the combo."""
+    action, text, keys = step["action"], str(step.get("text") or ""), str(step.get("keys") or "")
+    if action == "type" and not text:
+        return "type needs text"
+    if action == "key" and not keys:
+        return "key needs keys"
+    try:
+        combo = hinput.parse_combo(keys) if action == "key" else None
+    except hinput.InputError as exc:
+        return str(exc)
+    window = step.get("window")
+    if not window:
+        return None
+    problem = _window_problem(window, desk)
+    if problem is not None:
+        return problem
+    client = desk.client(str(window))
+    if not isinstance(client, dict) or not client.get("xwayland"):
+        return None  # wtype, or accessibility text, can type what the layout lacks
+    name = client.get("class") or client["address"]
+    with contextlib.suppress(Exception):
+        layout = hyprctl.active_layout()
+        kmap = keymap.for_layout(*layout)
+        because = f", and {name} is an XWayland window, which reads keys on that layout"
+        if action == "type":
+            for i, ch in enumerate(text, start=1):
+                if kmap.chord(ch) is None:  # by position: typed text never goes into a reply
+                    return (f"character {i} of the text has no key on the {layout[0]} "
+                            f"layout{because}")
+        elif combo is not None and combo[1] is not None:
+            key = combo[1]
+            found = kmap.chord(key) if len(key) == 1 else kmap.chord_for_key(key)
+            if found is None:
+                return f"{key} has no key on the {layout[0]} layout{because}"
+        group, groups = hyprctl.layout_group()
+        if group != 0:
+            return (f"the keyboard is on layout {group + 1} of {groups}, and {name} is an XWayland "
+                    "window, which would read other characters; switch to the first layout")
+    return None
+
+
+def _click_ui_step_problem(step: dict[str, Any], desk: _Desk) -> str | None:
+    """A click_ui step's arguments: one of name or mark, a mark that exists,
+    a window that exists."""
+    name, mark = step.get("name"), step.get("mark")
+    if bool(name) == bool(mark):
+        return "pass exactly one of `name` or `mark`"
+    if step.get("value") is not None and step.get("text") is not None:
+        return "pass value or text, not both"
+    if mark and (not _last_marks or mark not in _last_marks.get("items", {})):
+        known = sorted(_last_marks.get("items", {}))
+        return f"no mark {mark}; current marks: {known or 'none, call marks() first'}"
+    if step.get("window"):
+        return _window_problem(step["window"], desk)
+    return None
+
+
 def _check_steps(steps: list[dict[str, Any]]) -> None:
-    """Refuse an unknown op, or a missing or unknown action or event, in ANY
-    step before step 0 runs. Found only when its turn came, a typo in step 3
-    left steps 0 to 2 delivered. A step's own `then` is not checked:
-    _dispatch_step drops it, so refusing it would break calls that work."""
+    """Refuse a step whose arguments cannot work, in ANY step, before step 0
+    runs: an unknown op, action or event, a point from an unknown shot or
+    off every monitor, keys that do not parse or that an XWayland window's
+    layout cannot type, a window that does not exist, a mark that is gone.
+    Found only when its turn came, a typo in step 3 left steps 0 to 2
+    delivered. A step's own `then` is not checked: _dispatch_step drops it,
+    so refusing it would break calls that work."""
+    desk = _Desk()
     for i, step in enumerate(steps):
         problem = _step_problem(step)
+        if problem is None:
+            op = step["op"]
+            if op == "pointer":
+                problem = _pointer_step_problem(step, desk)
+            elif op == "keyboard":
+                problem = _keyboard_step_problem(step, desk)
+            elif op == "click_ui":
+                problem = _click_ui_step_problem(step, desk)
+            elif op == "hypr" and isinstance(step.get("target"), str) \
+                    and _ADDR.match(step["target"]):
+                problem = _window_problem(step["target"], desk)
         if problem is not None:
             raise ValueError(f"step {i}: {problem}; nothing was done")
+
+
+def _precheck_shots(steps: list[dict[str, Any]], background: bool | None) -> set[str]:
+    """Before step 0, compare the screen around every click and drag target
+    a step takes from a shot with that shot (shots.stale_points), the way
+    the targets looked when the agent chose them: later steps change the
+    screen on purpose. Returns the shots compared, so the steps do not
+    capture again. A step that runs in the background is refused by its own
+    turn and never captured for; a step whose shot no longer fits the
+    desktop is refused by its own turn, with a fresh capture."""
+    if bg.mode() == bg.GUARANTEE or background is True or trust.session_locked():
+        return set()
+    targets: dict[str, list[tuple[int, tuple[float, float]]]] = {}
+    for i, step in enumerate(steps):
+        if (step.get("op") != "pointer" or not step.get("shot") or step.get("background") is True
+                or step.get("action") not in ("click", "drag", "down", "up")):
+            continue
+        sh = shots.get(str(step["shot"]))  # _check_steps found it
+        pts = [(step.get("x"), step.get("y")), (step.get("to_x"), step.get("to_y"))]
+        for px, py in pts:
+            if px is not None and py is not None:
+                targets.setdefault(sh.id, []).append((i, shots.to_global(sh, float(px),
+                                                                          float(py))))
+    checked: set[str] = set()
+    for shot_id, found in targets.items():
+        sh = shots.get(shot_id)
+        if _shot_problem(sh) is not None:
+            continue  # its step refuses at its turn
+        stale = shots.stale_points(sh, [p for _, p in found])
+        if stale:
+            i = next(i for i, p in found if p == stale[0])
+            x, y = stale[0]
+            err = _stale(sh, shots.Problem(
+                f"step {i}: the screen around ({x:.0f}, {y:.0f}) changed since shot {sh.id}, so "
+                "the target may have moved"))
+            raise err
+        checked.add(shot_id)
+    return checked
 
 
 def _unexpected(drained, expected_sigs, wait_names):
@@ -3520,13 +3722,17 @@ def sequence(
     if len(steps) > _SEQ_MAX_STEPS:
         raise ValueError(f"sequence too long ({len(steps)} steps, max {_SEQ_MAX_STEPS})")
     _check_steps(steps)
+    prechecked = _precheck_shots(steps, background)
 
     stream = None
     if stop_on_change:
         with contextlib.suppress(events.EventError):
             stream = events.EventStream()
 
+    _PRECHECKED.update(prechecked)
     results: list[str] = []
+    done = 0  # steps that completed; the next one is where delivery stopped
+    fresh: list[Any] | None = None  # a stale shot's refusal carries a new capture
     stopped: str | None = None
     prev_expected: set[str] = set()
     backlog: list[tuple[str, dict[str, Any]]] = []  # drained events a wait step may consume
@@ -3575,7 +3781,9 @@ def sequence(
             except Exception as exc:
                 results.append(f"[{i}] {step.get('op')}: ERROR {exc}")
                 stopped = f"step {i} raised: {exc}"
+                fresh = getattr(exc, "fresh", None)
                 break
+            done += 1
             label = step.get("action") or step.get("event") or ""
             results.append(f"[{i}] {step.get('op')} {label}: {res}".rstrip())
             prev_expected = _step_expected_signatures(step)
@@ -3592,6 +3800,7 @@ def sequence(
         else:
             completed = True
     finally:
+        _PRECHECKED.difference_update(prechecked)
         if not completed and hinput.held_down() and not held_before:
             hold = _end_cut_hold()
         if stream is not None:
@@ -3614,14 +3823,32 @@ def sequence(
     # focused window is the human's, not the one the steps worked in
     named = [s.get("window") for s in steps[:len(results)] if s.get("window")]
     tag = " (DRY RUN, nothing was delivered)" if journal.dry_run() else ""
+    delivery = _delivery(done, stopped is None)
     if stopped is None:
-        head = f"sequence{tag}: all {ran}/{len(steps)} steps ran\n" + "\n".join(results)
+        head = f"sequence{tag}: all {ran}/{len(steps)} steps ran\n{delivery}\n" + "\n".join(results)
     else:
         head = (
             f"sequence{tag}: stopped after {ran}/{len(steps)} steps, {stopped}{hold}\n"
-            + "\n".join(results)
+            f"{delivery}\n" + "\n".join(results)
         )
+    if fresh:  # the refusal's capture is the view to act from, not a `then`
+        return [_text(head), *fresh]
     return _acted(head, then, window=named[-1] if named else "", fallback=not named)
+
+
+def _delivery(done: int, finished: bool) -> str:
+    """The second line of a sequence's reply: what reached the desktop.
+    Steps before `done` completed; the one at `done` did not (its error says
+    whether part of it arrived), and none after it ran."""
+    if journal.dry_run():
+        return "delivery: none (dry run)"
+    if finished:
+        return "delivery: complete"
+    if done == 0:
+        return "delivery: none"
+    ran = "step 0" if done == 1 else f"steps 0-{done - 1}"
+    return (f"delivery: partial at step {done} ({ran} done); look before repeating "
+            "any of it")
 
 
 # Read-only mode strips the seven acting tools, so the observation tools'
