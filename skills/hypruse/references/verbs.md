@@ -313,10 +313,16 @@ timeout: no matching window_open event within 10s
 
 Exit codes: 0; 1 (event socket unavailable); 4 (timeout).
 
-Notes: the `already:` pre-check exists for filtered `window_close`,
-`workspace`, `layer_open` and `scratchpad` only. A `window_open` that
-fired before the wait subscribed is not caught: look at `desktop`. Use
-this instead of `sleep` after launches, launcher binds and page loads.
+Notes: a `window_open` matches the window's class or its title, a title
+set just after the window opened included. The `already:` pre-check
+exists for filtered `window_close`, `workspace`, `layer_open` and
+`scratchpad` only. A verb starts listening when it starts, so a
+`window_open` that fired before it is not caught: look at `desktop`. The
+MCP tool does better: the server keeps one event stream open, so an event
+that arrived after the agent's last action answers at once with `already:
+true` (an event from before that action never does), and other tool calls
+run while it waits. Use this instead of `sleep` after launches, launcher
+binds and page loads.
 
 ## pointer
 

@@ -27,6 +27,21 @@ All notable changes to this project are documented here. The format follows
   pointer at these points hits what is on screen`. Nothing in this
   repository needs the key: the Hermes backend copies it only when it is
   there.
+- `wait_for` answers from an event that arrived after your last action,
+  while the agent was deciding to wait. The MCP server now keeps one
+  Hyprland event stream open across calls. Before, a wait listened only
+  from the moment it was called: in the benchmark a page title changed
+  0.8 s after a click, the agent called `wait_for` 1.7 s after it, and
+  the wait timed out; a file dialog that opened during a `click_ui` step
+  of a `sequence` was missed the same way. Such an event now answers at
+  once with `already: true`. An event from before your last action never
+  answers, so a title that already matched before a click does not count,
+  and each event answers one wait only. A `window_open` also matches a
+  window whose title is set just after it opens, as well as its class.
+  The CLI verb still listens from the moment it starts.
+- Other tool calls run while `wait_for` blocks. A `ui` call the agent sent
+  alongside a 20 s wait used to sit behind it until the wait ended. A wait
+  inside a `sequence` still holds the other calls back.
 
 ### Fixed
 

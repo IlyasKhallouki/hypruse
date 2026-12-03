@@ -15,9 +15,12 @@ Field notes that matter for correctness:
 
 from __future__ import annotations
 
+import contextlib
 import os
 import socket
+import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -166,3 +169,99 @@ class EventStream:
 
     def __exit__(self, *exc: object) -> None:
         self.close()
+
+
+# An event as the feed keeps it: its number on the feed, its name, its fields
+Item = tuple[int, str, dict[str, Any]]
+
+
+class EventFeed:
+    """One socket2 connection kept open across tool calls and read by its
+    own thread, so an event that arrives between two calls is kept instead
+    of lost. Every event gets a number; a caller notes the number before
+    an action (`seq`) and later asks for what came after it.
+
+    It holds at most `capacity` events, in memory only. `alive` turns false
+    when the compositor closes the socket; open a new feed then, since the
+    events in between are lost."""
+
+    def __init__(self, capacity: int = 1000) -> None:
+        path = _socket_path()
+        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            self._sock.connect(str(path))
+        except OSError as exc:
+            self._sock.close()
+            raise EventError(f"cannot connect to Hyprland event socket: {exc}") from exc
+        self._items: deque[Item] = deque(maxlen=capacity)
+        self._seq = 0
+        self._cond = threading.Condition()
+        self.alive = True
+        self._thread = threading.Thread(target=self._read, name="hypruse-events", daemon=True)
+        self._thread.start()
+
+    def _read(self) -> None:
+        buf = b""
+        try:
+            while True:
+                try:
+                    chunk = self._sock.recv(65536)
+                except OSError:
+                    return
+                if not chunk:
+                    return
+                buf += chunk
+                lines, sep, buf = buf.rpartition(b"\n")
+                if sep:
+                    self._add(lines.split(b"\n"))
+        finally:
+            with self._cond:
+                self.alive = False
+                self._cond.notify_all()
+
+    def _add(self, lines: list[bytes]) -> None:
+        parsed = [p for p in (parse_event(ln.decode(errors="replace")) for ln in lines) if p]
+        if not parsed:
+            return
+        with self._cond:
+            for name, payload in parsed:
+                self._seq += 1
+                self._items.append((self._seq, name, payload))
+            self._cond.notify_all()
+
+    @property
+    def seq(self) -> int:
+        """The number of the last event received (0 before the first)."""
+        with self._cond:
+            return self._seq
+
+    def complete_since(self, mark: int) -> bool:
+        """Whether every event after `mark` is still held: false once the
+        feed dropped one to stay within its capacity."""
+        with self._cond:
+            return not self._items or self._items[0][0] <= mark + 1
+
+    def since(self, mark: int) -> list[Item]:
+        """The events numbered after `mark`, oldest first."""
+        with self._cond:
+            return [item for item in self._items if item[0] > mark]
+
+    def wait(self, mark: int, pick: Callable[[list[Item]], Any], timeout: float) -> Any:
+        """Call `pick` on the events after `mark` now and each time more
+        arrive, until it returns something other than None (returned), the
+        timeout passes or the feed dies (None)."""
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while True:
+                got = pick([item for item in self._items if item[0] > mark])
+                if got is not None:
+                    return got
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not self.alive:
+                    return None
+                self._cond.wait(remaining)
+
+    def close(self) -> None:
+        with contextlib.suppress(OSError):
+            self._sock.shutdown(socket.SHUT_RDWR)
+        self._sock.close()

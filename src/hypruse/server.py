@@ -924,7 +924,131 @@ def _pointer_policy(
         bg.refuse("the pointer moves the human's real cursor", _POINTER_INSTEAD)
 
 
+# --- the kept event feed --------------------------------------------------------
+#
+# One Hyprland event stream kept open across calls, so a wait_for can answer
+# from an event that arrived in the time the agent took to call it (a title
+# that changed 0.8 s after a click, a dialog that opened during the click).
+# Each acting tool notes where the feed stands as it starts: the events
+# after that point may be its doing, and the ones before never answer a
+# wait. Only the MCP server keeps one (main turns it on): a CLI verb ends
+# with its process, and a unit test never reaches the socket.
+
+_KEEP_FEED = False
+_feed_lock = threading.Lock()
+# feed: the open EventFeed or None; mark: (feed, its number when the agent's
+# last acting call started) or None; used: the numbers of events a wait
+# already answered with since that mark
+_feed: dict[str, Any] = {"feed": None, "mark": None, "used": set()}
+
+
+def _live_feed() -> events.EventFeed | None:
+    """The kept event feed, opened on first use and again after it died;
+    None outside the MCP server or when the socket cannot be reached."""
+    if not _KEEP_FEED:
+        return None
+    with _feed_lock:
+        feed = _feed["feed"]
+        if feed is not None and feed.alive:
+            return feed
+        if feed is not None:
+            with contextlib.suppress(Exception):
+                feed.close()
+        try:
+            feed = events.EventFeed()
+        except Exception:
+            feed = None
+        _feed.update(feed=feed, mark=None, used=set())
+        return feed
+
+
+def _note_action() -> tuple[Any, set[int]]:
+    """An acting call is starting: from here on, events may be its doing.
+    Returns the mark it replaced, for _undo_action."""
+    feed = _live_feed()
+    seq = feed.seq if feed is not None else 0
+    with _feed_lock:
+        before = (_feed["mark"], _feed["used"])
+        _feed["mark"] = (feed, seq) if feed is not None else None
+        _feed["used"] = set()
+    return before
+
+
+def _undo_action(before: tuple[Any, set[int]]) -> None:
+    """The acting call was refused or failed, so it caused nothing, and the
+    events since the action before it still count."""
+    with _feed_lock:
+        _feed["mark"], _feed["used"] = before
+
+
+def _acting(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Note the action on the kept feed as an acting tool starts, a step of
+    a sequence included (its steps call these same functions)."""
+
+    @functools.wraps(fn)
+    def call(*args: Any, **kwargs: Any) -> Any:
+        before = _note_action()
+        try:
+            return fn(*args, **kwargs)
+        except BaseException:
+            _undo_action(before)
+            raise
+
+    return call
+
+
+def _wait_feed() -> tuple[events.EventFeed | None, int | None, set[int]]:
+    """The kept feed, the number it stood at when the agent's last acting
+    call started (None when there is no such call on this feed, or the feed
+    dropped events since), and the events a wait already answered with."""
+    feed = _live_feed()
+    if feed is None:
+        return None, None, set()
+    with _feed_lock:
+        mark, used = _feed["mark"], _feed["used"]
+    if mark is None or mark[0] is not feed or not feed.complete_since(mark[1]):
+        return feed, None, used
+    return feed, mark[1], used
+
+
+class _EventPick:
+    """What a wait answers with among the events after a mark: the first
+    that matches, or for window_open a window that opened after the mark and
+    whose title, set after it mapped, matches. Events it answers with are
+    marked used, so a later wait never answers with them again. Called by
+    the feed under its own lock, with the events since the mark each time
+    more arrive; it reads each event once."""
+
+    def __init__(self, event: str, names: set[str],
+                 matcher: Callable[[str, dict[str, Any]], bool], used: set[int]) -> None:
+        self.event, self.names, self.matcher, self.used = event, names, matcher, used
+        self.seen = 0
+        self.opened: dict[str, tuple[int, dict[str, Any]]] = {}
+
+    def __call__(self, items: list[events.Item]) -> tuple[int, dict[str, Any]] | None:
+        for seq, name, payload in items:
+            if seq <= self.seen:
+                continue
+            self.seen = seq
+            if seq in self.used:
+                continue
+            if name in self.names and self.matcher(name, payload):
+                self.used.add(seq)
+                return seq, {"event": name, **payload}
+            if self.event != "window_open":
+                continue
+            addr = str(payload.get("address", "")).lower()
+            if name == "openwindow":
+                self.opened[addr] = (seq, payload)
+            elif name == "windowtitlev2" and addr in self.opened and self.matcher(name, payload):
+                opened_seq, opened = self.opened.pop(addr)
+                self.used.update((opened_seq, seq))
+                return seq, {"event": "openwindow", **opened, "title": payload.get("title", "")}
+        return None
+
+
 @journal.journaled("act")
+@_acting
 def pointer(
     action: PointerAction,
     x: float | None = None,
@@ -1096,6 +1220,7 @@ def _refuse_while_held(what: str) -> None:
 
 
 @journal.journaled("act")
+@_acting
 def keyboard(
     action: KeyboardAction,
     text: str = "",
@@ -1306,6 +1431,7 @@ def _cannot_anywhere(what: str) -> NoReturn:
 
 
 @journal.journaled("act")
+@_acting
 def click_ui(
     name: str = "",
     mark: int = 0,
@@ -2380,6 +2506,7 @@ def _special_state(name: str) -> str:
 
 
 @journal.journaled("act")
+@_acting
 def hypr(
     action: HyprAction,
     target: str = "",
@@ -2688,6 +2815,7 @@ def _with_a11y_env(command: str) -> str:
 
 
 @journal.journaled("act")
+@_acting
 def launch(
     command: str, workspace: str = "", wait_s: float = 8.0, background: bool | None = None
 ) -> dict[str, Any] | str:
@@ -2991,6 +3119,7 @@ def clipboard(action: ClipboardAction, text: str = "") -> str:
 
 
 @journal.journaled("act")
+@_acting
 def use_bind(combo: str, then: Then = "none") -> list[Any] | str:
     """Run one of the user's own Hyprland keybinds by its combo (from the
     `binds` tool), e.g. 'SUPER+F'. This executes the bound action directly
@@ -3182,26 +3311,47 @@ def wait_for(event: WaitEvent, match: str = "", timeout_s: float = 10) -> dict[s
     'monitor_added' | 'monitor_removed' | 'keyboard_layout' (match the
     layout) | 'config_reload' (takes no match). match: optional
     case-insensitive substring filter over the event's fields
-    (class/title/workspace name/address/namespace/monitor). timeout_s 1-60,
-    default 10. Returns the event payload, or a timeout note; a filtered
-    wait whose condition ALREADY holds (the window is already gone, the
-    workspace already active, the layer already mapped, the scratchpad
-    already shown) returns instantly with `already: true` instead of
-    missing an event that fired before it could subscribe. Use it after
-    actions with delayed effects: app startups, page loads that change a
-    window title, a launcher bind that pops a layer."""
+    (class/title/workspace name/address/namespace/monitor); a window_open
+    matches its class or its title, a title set just after it opened
+    included. timeout_s 1-60, default 10. Returns the event payload, or a
+    timeout note. An event that already happened after your last action
+    (while you were deciding to wait) returns at once with `already:
+    true`; one from before that action never does. A filtered wait whose
+    condition ALREADY holds (the window is already gone, the workspace
+    already active, the layer already mapped, the scratchpad already
+    shown) returns instantly with `already: true` too. Other tools still
+    run while it waits. Use it after actions with delayed effects: app
+    startups, page loads that change a window title, a launcher bind that
+    pops a layer."""
     needle = match.lower()
     names = _wait_names(event, needle)
     safety.touch(f"wait_for:{event}")
     timeout_s = min(max(timeout_s, 1.0), 60.0)
+    matcher = _event_matcher(needle)
+
+    feed, mark, used = _wait_feed()
+    begin = feed.seq if feed is not None else 0  # a wait with no action before it starts here
+    pick = _EventPick(event, names, matcher, used)
+    if feed is not None and mark is not None:
+        # what arrived after the agent's last action and before this call
+        got = feed.wait(mark, pick, 0)
+        if got is not None:
+            return {**got[1], "already": True}
 
     already = _already_satisfied(event, needle)
     if already is not None:
         return already
 
-    matcher = _event_matcher(needle)
+    if feed is not None:
+        with _lock_released():
+            got = feed.wait(begin if mark is None else mark, pick, timeout_s)
+        if got is not None:
+            return got[1]
+        if not feed.alive:
+            return "event socket unavailable: event socket closed by compositor"
+        return f"timeout: no matching {event} event within {timeout_s:.0f}s"
     try:
-        with events.EventStream() as stream:
+        with events.EventStream() as stream, _lock_released():
             hit = stream.wait_for(names, matcher, timeout_s)
     except events.EventError as exc:
         return f"event socket unavailable: {exc}"
@@ -3686,6 +3836,27 @@ _TITLES = {
 # so calls never overlapped; mcp 2 runs each on a worker thread, and two at
 # once would share the held keys, the seat baseline and the journal.
 _TOOL_LOCK = threading.Lock()
+# Whether the call on this thread may let go of _TOOL_LOCK while it blocks:
+# only a wait_for called as a tool, never one inside a sequence (whose steps
+# must not interleave with other calls) or from the CLI (which holds no lock)
+_lock_state = threading.local()
+
+
+@contextlib.contextmanager
+def _lock_released() -> Any:
+    """Let other tool calls run while this one blocks on events, then take
+    the lock back for the reply. A wait of up to 60 s held every other call
+    behind it, a `ui` the agent sent alongside it included."""
+    if not getattr(_lock_state, "yields", False):
+        yield
+        return
+    _lock_state.yields = False
+    _TOOL_LOCK.release()
+    try:
+        yield
+    finally:
+        _TOOL_LOCK.acquire()
+        _lock_state.yields = True
 
 # Every hypruse error class is a RuntimeError, and argument errors are
 # ValueErrors: those are refusals hypruse meant to make. Anything else is a
@@ -3720,14 +3891,17 @@ def _compact(result: Any) -> Any:
     return result
 
 
-def _one_at_a_time(fn: Callable[..., Any]) -> Callable[..., Any]:
+def _one_at_a_time(fn: Callable[..., Any], yields: bool = False) -> Callable[..., Any]:
     """Every registered tool goes through this: one call at a time, a
-    refusal as the SDK's ToolError, and the result as one compact copy."""
+    refusal as the SDK's ToolError, and the result as one compact copy.
+    `yields`: the tool may let other calls run while it blocks
+    (_lock_released)."""
     tool_error = _tool_error_class()
 
     @functools.wraps(fn)  # the SDK reads the signature and docstring through this
     def call(*args: Any, **kwargs: Any) -> Any:
         with _TOOL_LOCK:
+            _lock_state.yields = yields
             try:
                 return _compact(fn(*args, **kwargs))
             except tool_error:
@@ -3745,6 +3919,22 @@ def _one_at_a_time(fn: Callable[..., Any]) -> Callable[..., Any]:
                 if bug:
                     reason = f"{type(exc).__name__}: {reason}" if reason else type(exc).__name__
                 raise tool_error(reason or type(exc).__name__) from exc
+            finally:
+                _lock_state.yields = False
+
+    return call
+
+
+def _off_the_loop(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """A blocking tool as a coroutine that runs it on a worker thread. mcp 2
+    does that for every plain function; mcp 1 ran one on the event loop,
+    where a wait would hold up every other request however the lock is
+    handled."""
+    import anyio.to_thread
+
+    @functools.wraps(fn)
+    async def call(*args: Any, **kwargs: Any) -> Any:
+        return await anyio.to_thread.run_sync(functools.partial(fn, *args, **kwargs))
 
     return call
 
@@ -3778,9 +3968,12 @@ def build_app() -> Any:
     app_ = _server(instructions=_instructions)
     for observe_tool in _OBSERVE_TOOLS:
         name = observe_tool.__name__
+        # wait_for blocks for up to a minute, and lets other calls run meanwhile
+        registered = (_off_the_loop(_one_at_a_time(observe_tool, yields=True))
+                      if observe_tool is wait_for else _one_at_a_time(observe_tool))
         app_.tool(annotations=ToolAnnotations(
             title=_TITLES[name], readOnlyHint=True, openWorldHint=False
-        ), structured_output=False)(_one_at_a_time(observe_tool))
+        ), structured_output=False)(registered)
     if not READONLY:
         acting = [pointer, keyboard, click_ui, hypr, launch, use_bind, sequence]
         if CLIPBOARD:
@@ -3829,6 +4022,8 @@ def main() -> None:
     journal.start(__version__)  # HYPRUSE_JOURNAL: open the session record
     safety.on_shutdown(journal.stop)  # closed on the SIGTERM path too
     trust.init_marking()  # HYPRUSE_MARK: install the agent-owned border rule
+    global _KEEP_FEED
+    _KEEP_FEED = True  # wait_for answers from events since the last action
     app().run()
 
 
