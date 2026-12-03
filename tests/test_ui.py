@@ -376,3 +376,49 @@ def test_the_hidden_window_note_comes_once_per_window(wired):
     first, second = srv.ui(window="0xw"), srv.ui(window="0xw")
     assert "not on screen" in first[-1]["note"]
     assert all("note" not in e for e in second)
+
+
+# --- GTK 4: positions up to about 25 px up and left of the drawn controls -------
+
+
+@pytest.fixture
+def gtk(wired, monkeypatch):
+    wired.setattr(srv.a11y, "app_for_pid", lambda *a: ("a", "/root"))
+    wired.setattr(srv.a11y, "find_elements", lambda *a, **k: (
+        [{"role": "check box", "name": "Cobalt", "extent": (10, 20, 80, 40), "clickable": True,
+          "checked": False}], False))
+    monkeypatch.setattr(srv.hyprctl, "batch_query", lambda cmds: [[], []])
+    monkeypatch.setattr(srv.shot, "_hidden_reason", lambda c, m, cl=None: None)
+    kit = {"now": ("GTK", "4.24.0")}
+    wired.setattr(srv.a11y, "toolkit", lambda bus, svc: kit["now"])
+    return kit
+
+
+def test_a_gtk4_window_says_once_that_its_points_sit_off_its_controls(gtk):
+    out = srv.ui(window="0xw")
+    assert out[-1] == {"note": srv._GTK4_NOTE}
+    assert "25 px up and left" in srv._GTK4_NOTE and "click_ui" in srv._GTK4_NOTE
+    assert "note" not in srv.ui(window="0xw")[-1]  # once per window a session
+
+
+def test_another_toolkit_gets_no_positions_note(gtk):
+    gtk["now"] = ("gtk", "3.24.52")
+    assert "note" not in srv.ui(window="0xw")[-1]
+
+
+def test_a_toolkit_that_cannot_be_read_still_reads_the_window(gtk, wired):
+    def broken(bus, svc):
+        raise srv.a11y.A11yError("gone")
+
+    wired.setattr(srv.a11y, "toolkit", broken)
+    assert srv.ui(window="0xw")[0]["name"] == "Cobalt"
+
+
+def test_read_only_mode_gets_no_positions_note(gtk, monkeypatch):
+    monkeypatch.setattr(srv, "READONLY", True)  # no click_ui to offer there
+    assert "note" not in srv.ui(window="0xw")[-1]
+
+
+def test_then_ui_carries_the_positions_note(gtk):
+    out = srv._acted("pressed", "ui", window="0xw")
+    assert srv._GTK4_NOTE in out[-1].text

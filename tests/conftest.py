@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hypruse import a11y, dbuswire, events, hyprctl, journal, server, shots, trust, wire
+from hypruse import a11y, dbuswire, dialogs, events, hyprctl, journal, server, shots, trust, wire
 from hypruse import background as bg
 from hypruse import input as hinput
 from hypruse import screenshot as shot
@@ -277,6 +277,9 @@ def hidden_note_unsaid(monkeypatch):
     """No window has had its not-on-screen note yet: the server says it once
     a session, and each test is a session of its own."""
     monkeypatch.setattr(server, "_hidden_noted", set())
+    # nor the GTK 4 positions note, nor a window known to be GTK 4
+    monkeypatch.setattr(server, "_gtk4_windows", set())
+    monkeypatch.setattr(server, "_gtk4_noted", set())
 
 
 @pytest.fixture(autouse=True)
@@ -299,3 +302,14 @@ def real_freshen(monkeypatch):
     """The real server._freshen, with no settle after an enrollment."""
     monkeypatch.setattr(server, "_freshen", REAL_FRESHEN)
     monkeypatch.setattr(server, "_ENROLL_SETTLE", 0)
+
+
+@pytest.fixture(autouse=True)
+def no_dialog_timers(monkeypatch):
+    """A dialog scope's end is never scheduled on a thread of its own: a
+    test that wants it reads dialogs._later.
+
+    Same rule: the timer would fire after the test, into whatever hyprctl
+    stub the next test installed, or into the developer's own Hyprland.
+    """
+    monkeypatch.setattr(dialogs, "_later", lambda delay, fn: None)

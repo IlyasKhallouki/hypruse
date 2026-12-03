@@ -54,6 +54,30 @@ All notable changes to this project are documented here. The format follows
   the CLI has `hypruse wait_for ui --match NAME [--window ADDR] [--gone]`.
   Use it instead of reading `ui` again and again until a page shows a
   control.
+- `click_ui` presses a GTK 4 check box or radio button in a window you
+  are not in. GTK 4 gives these no accessibility action, so the press used
+  to be refused. hypruse now sends Tab, then space, to that window alone
+  with `sendshortcut`; a radio is reached through its group with the arrow
+  keys, which select the radios they pass. After each key it reads which
+  of the window's controls reports focus, in one batch and with no event
+  listener on your apps. Space goes only to the control when it reads
+  focused, and the check is read back. GTK 4 reports the focus only while
+  its window has the keyboard, which `sendshortcut` gives it for the keys
+  alone, so when it reports none after a Tab the call stops and says so
+  instead of guessing. A way to the control that crosses a multi-line text
+  field, where Tab types a tab, is refused before any key. This has not
+  been tried on a live desktop yet. A GTK 4 dropdown, and the button inside
+  it, stay refused: its list opens as a popup that takes your keyboard
+  until it closes.
+- `pointer(action="scroll")` aimed at a window you are not in, with the new
+  `window=` or a `shot=` of that window, scrolls it in the background. It
+  sets the window's vertical scroll bar through accessibility, by about
+  what a wheel notch scrolls, and reads it back; it used to be refused,
+  since the pointer is your cursor. A window that is not on screen is then
+  captured once by itself, because GTK 4 lays out a hidden window only when
+  it draws, and until then its controls keep their old positions. Modifier
+  keys and sideways scrolls are refused there. The shell verb takes
+  `pointer scroll DY --window ADDR`.
 
 ### Changed
 
@@ -134,7 +158,7 @@ All notable changes to this project are documented here. The format follows
   pixel back: the shot id leads it, and the tool descriptions say how to
   pass it or map a pixel by hand. A capture of a hidden window says what
   it may show and what to do in one short note instead of two.
-- The tool descriptions are about 30% shorter (10,900 characters, from
+- The tool descriptions are about 30% shorter (11,100 characters, from
   15,400, with this release's new rules in them), since a client sends
   them with every request. The rules stay,
   among them what to do after a refusal, `allow_auth` for password fields,
@@ -148,8 +172,14 @@ All notable changes to this project are documented here. The format follows
 - The server instructions no longer teach the coordinate arithmetic; they
   say to pass `shot=` with image pixels. The room it left goes to what
   changed elsewhere: `ui` in a browser lists the page only, `wait_for`
-  counts an event since your last action, and `sequence` checks all its
-  steps first and says how far delivery got.
+  counts an event since your last action and waits for a control with
+  `event="ui"`, `sequence` checks all its steps first and says how far
+  delivery got, and the pointer scrolls a window in the background.
+- The first `ui` or `marks` read of a GTK 4 window says its positions can
+  sit up to about 25 px up and left of where its controls are drawn, and to
+  press them with `click_ui`, not the pointer. GTK 4 drops each padded
+  parent's border and padding from a control's position: a check box in
+  the benchmark's questionnaire read 19 px left and 15 px up of its box.
 
 ### Fixed
 
@@ -158,21 +188,21 @@ All notable changes to this project are documented here. The format follows
   then kept an empty stand-in for a new page in its tree until it got one,
   through any number of reads and sleeps (46 s in one benchmark run). The
   first time hypruse acts on or reads such a window (`click_ui`,
-  `keyboard(window=...)`, `ui`, `marks`, a window `screenshot`,
-  `wait_for(event="ui")`), it turns Hyprland's `render_unfocused` on for
-  that window alone and tags it `hypruse-fresh`. In a probe on Hyprland
-  0.57.2 a hidden page was then fresh after 10 of 10 navigations, as fast
-  as a visible one. Hyprland 0.57.2 keeps sending the window frames until
-  it closes, even after the property is turned off again, so only windows
-  the agent works on get it: never one in read-only mode, in a dry run or
-  outside `HYPRUSE_CONFINE`, and the window's `focus_on_activate` is left
-  as it was. Where Hyprland refuses the property (before 0.53), the MCP
-  server waits, after a background action and without holding up the
-  reply, for the window's next title (up to 6 s), then captures it once
-  with `grim -T` and throws the capture away. Either way, a read that
-  finds the stand-in page captures a hidden window once and reads it once
-  more, and if the page is still missing, the reply says it has not
-  reached the accessibility tree yet.
+  `keyboard(window=...)`, a background `pointer` scroll, `ui`, `marks`, a
+  window `screenshot`, `wait_for(event="ui")`), it turns Hyprland's
+  `render_unfocused` on for that window alone and tags it `hypruse-fresh`.
+  In a probe on Hyprland 0.57.2 a hidden page was then fresh after 10 of
+  10 navigations, as fast as a visible one. Hyprland 0.57.2 keeps sending
+  the window frames until it closes, even after the property is turned off
+  again, so only windows the agent works on get it: never one in read-only
+  mode, in a dry run or outside `HYPRUSE_CONFINE`, and the window's
+  `focus_on_activate` is left as it was. Where Hyprland refuses the
+  property (before 0.53), the MCP server waits, after a background action
+  and without holding up the reply, for the window's next title (up to 6
+  s), then captures it once with `grim -T` and throws the capture away.
+  Either way, a read that finds the stand-in page captures a hidden window
+  once and reads it once more, and if the page is still missing, the reply
+  says it has not reached the accessibility tree yet.
 - With `HYPRUSE_SCREENSHOT_MODE=file`, two captures saved in the same
   millisecond got the same file name, and the later one overwrote the
   earlier one under its metadata. Files are now named
@@ -213,6 +243,25 @@ All notable changes to this project are documented here. The format follows
   checked first, and a bad one refuses the whole sequence with nothing
   sent. Thanks to @nyrda, whose hyprmasq checks a whole batch before any
   of it is sent and reports delivery as none, partial or complete.
+- A file chooser that a press in a window you are not in opened (a
+  `click_ui` press, or Return, space or a ctrl shortcut sent with
+  `keyboard(window=...)`) mapped on your workspace and took your keyboard.
+  Moving it after it opens cannot help, since Hyprland focuses a new window
+  in the same step it announces it. On Hyprland 0.57+ with a Lua config,
+  such a press now first switches on a window rule, with one `hyprctl
+  eval`, that maps portal file choosers silently on the target window's
+  workspace with no focus. The rule goes off at the first chooser that
+  maps, about 2 s after the press returns, or after 10 s inside Hyprland,
+  so a hypruse that crashed cannot leave it on. The result says `a file
+  chooser opened on workspace N` when one did. A chooser you open yourself
+  in those few seconds lands on the agent's workspace too, since no rule
+  can tell the two apart. A `hyprland.conf` session gets nothing new.
+- A background result said `the human's focus untouched` whenever your
+  focused window read the same before and after the action. That missed a
+  window that took your focus for 0.14 s and gave it back, and keys you
+  typed then went to it. The MCP server now also reads Hyprland's focus
+  events since the action and ends the result with a `WARNING` naming the
+  window that took your focus.
 
 ## [0.16.1] - 2026-11-30
 

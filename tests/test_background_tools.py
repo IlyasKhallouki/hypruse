@@ -1782,3 +1782,569 @@ def test_a_partial_read_is_not_used(recall, wired_bg, monkeypatch):
     srv.ui(window="0xa")  # cut short: another Save may lie beyond
     srv.click_ui(name="Save", window="0xa")
     assert recall["walks"] == 2
+
+
+# --- dialog scopes: a chooser a background press opens stays off the human's screen
+
+
+@pytest.fixture
+def scoped(wired_bg, monkeypatch, lua_session):
+    """A Lua session where every eval and every scheduled end is recorded,
+    in order with the presses and keys."""
+    s = {"order": [], "later": []}
+    monkeypatch.setattr(srv.hyprctl, "eval_lua", lambda code: s["order"].append(
+        ("end" if code.startswith("local f") else "arm", code)))
+    monkeypatch.setattr(srv.dialogs, "_later", lambda delay, fn: s["later"].append((delay, fn)))
+    do_action = srv.a11y.do_action
+
+    def pressed(*a, **k):
+        s["order"].append(("press", None))
+        return do_action(*a, **k)
+
+    monkeypatch.setattr(srv.a11y, "do_action", pressed)
+    shortcuts = srv.hyprctl.send_shortcuts
+
+    def keys(chords, addr):
+        s["order"].append(("keys", None))
+        return shortcuts(chords, addr)
+
+    monkeypatch.setattr(srv.hyprctl, "send_shortcuts", keys)
+    return s
+
+
+def test_a_background_press_arms_a_scope_before_it_and_ends_it_later(scoped):
+    srv.click_ui(name="Save", window="0xa")
+    assert [kind for kind, _ in scoped["order"]] == ["arm", "press"]
+    arm = scoped["order"][0][1]
+    assert 'local ws = "99"' in arm and "no_initial_focus = true" in arm
+    ((delay, end),) = scoped["later"]
+    assert delay == 2.0
+    end()
+    assert scoped["order"][-1][0] == "end"
+
+
+def test_a_press_on_a_hyprland_conf_session_arms_nothing(wired_bg, monkeypatch):
+    sent = []
+    monkeypatch.setattr(srv.hyprctl, "eval_lua", lambda code: sent.append(code))
+    srv.click_ui(name="Save", window="0xa")
+    assert sent == [] and wired_bg["actions"]
+
+
+def test_focusing_a_field_or_a_focus_only_action_arms_nothing(scoped, wired_bg):
+    wired_bg["action_name"] = "SetFocus"
+    srv.click_ui(name="Save", window="0xa")
+    assert [kind for kind, _ in scoped["order"]] == ["press"]
+
+
+def test_a_dry_run_arms_nothing(scoped, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    srv.click_ui(name="Save", window="0xa")
+    assert scoped["order"] == [] and scoped["later"] == []
+
+
+def test_a_press_that_fails_still_ends_its_scope(scoped, wired_bg, monkeypatch):
+    monkeypatch.setattr(srv.a11y, "do_action", lambda *a, **k: False)
+    with pytest.raises(srv.trust.TrustError):
+        srv.click_ui(name="Save", window="0xa")
+    assert [kind for kind, _ in scoped["order"]] == ["arm"] and len(scoped["later"]) == 1
+
+
+def test_the_reply_says_where_a_chooser_opened(scoped, wired_bg, monkeypatch):
+    class Feed:
+        alive, seq = True, 5
+
+        def complete_since(self, mark):
+            return True
+
+        def since(self, mark):
+            return [(6, "openwindow", {"address": "0xc", "workspace": "99",
+                                       "class": "xdg-desktop-portal-gtk", "title": "Open Files"})]
+
+    monkeypatch.setattr(srv, "_live_feed", lambda: Feed())
+    out = str(srv.click_ui(name="Save", window="0xa"))
+    assert "a file chooser opened on workspace 99" in out
+
+
+def test_without_a_feed_a_new_chooser_is_told_from_the_client_list(scoped, wired_bg,
+                                                                   monkeypatch):
+    chooser = {"address": "0xc", "class": "xdg-desktop-portal-gtk",
+               "workspace": {"id": 99, "name": "99"}}
+    query = srv.hyprctl.query
+
+    def clients(what):
+        if what == "clients" and any(k == "press" for k, _ in scoped["order"]):
+            return [*query(what), chooser]
+        return query(what)
+
+    monkeypatch.setattr(srv.hyprctl, "query", clients)
+    out = str(srv.click_ui(name="Save", window="0xa"))
+    assert "a file chooser opened on workspace 99" in out
+
+
+def test_no_chooser_no_note(scoped):
+    assert "file chooser" not in str(srv.click_ui(name="Save", window="0xa"))
+
+
+@pytest.mark.parametrize(("keys", "armed"), [
+    ("Return", True), ("space", True), ("ctrl+o", True), ("ctrl+shift+s", True),
+    ("Tab", False), ("a", False), ("alt+f", False),
+])
+def test_keys_that_can_press_or_run_a_shortcut_arm_a_scope(scoped, keys, armed):
+    srv.keyboard("key", keys=keys, window="0xa")
+    kinds = [kind for kind, _ in scoped["order"]]
+    assert kinds == (["arm", "keys"] if armed else ["keys"])
+
+
+def test_typed_text_with_a_newline_arms_a_scope(scoped, wired_bg):
+    srv.keyboard("type", text="ok\n", window="0xa")
+    assert [kind for kind, _ in scoped["order"]][:2] == ["arm", "keys"]
+
+
+def test_keys_to_a_window_on_a_workspace_a_rule_cannot_name_arm_nothing(scoped, monkeypatch):
+    monkeypatch.setattr(srv, "_resolve_window", lambda w="": dict(
+        CLIENT, workspace={"id": -99, "name": "special:my vault"}))
+    srv.keyboard("key", keys="Return", window="0xa")
+    assert [kind for kind, _ in scoped["order"]] == ["keys"]
+
+
+# --- the human's focus, judged from Hyprland's events since the action --------
+
+
+class _Feed:
+    """The kept event feed, holding the events given, numbered after 5."""
+
+    def __init__(self, *events, complete=True):
+        self.alive, self.seq, self.complete = True, 5, complete
+        self.items = [(6 + i, name, payload) for i, (name, payload) in enumerate(events)]
+
+    def complete_since(self, mark):
+        return self.complete
+
+    def since(self, mark):
+        return [i for i in self.items if i[0] > mark]
+
+
+def test_a_window_that_took_the_focus_and_gave_it_back_is_a_warning(wired_bg, monkeypatch):
+    # the seat reads the same before and after: a portal chooser held the
+    # human's focus for 0.14 s while a listener moved it away
+    feed = _Feed(("activewindowv2", {"address": "0xchooser"}),
+                 ("activewindowv2", {"address": "0xhuman"}))
+    monkeypatch.setattr(srv, "_live_feed", lambda: feed)
+    out = str(srv.click_ui(name="Save", window="0xa"))
+    assert "focus untouched" not in out
+    assert "WARNING: 0xchooser took the human's focus during this action and gave it back" in out
+
+
+def test_events_naming_only_the_humans_own_window_leave_the_focus_untouched(
+    wired_bg, monkeypatch
+):
+    # Hyprland re-announces the human's window after a silent map
+    feed = _Feed(("openwindow", {"address": "0xc", "workspace": "99",
+                                 "class": "xdg-desktop-portal-gtk"}),
+                 ("activewindowv2", {"address": "0xHUMAN"}),
+                 ("activewindowv2", {"address": ""}))
+    monkeypatch.setattr(srv, "_live_feed", lambda: feed)
+    out = str(srv.keyboard("key", keys="ctrl+n", window="0xa"))
+    assert "the human's focus untouched" in out and "WARNING" not in out
+
+
+def test_a_feed_that_dropped_events_falls_back_to_the_snapshot(wired_bg, monkeypatch):
+    feed = _Feed(("activewindowv2", {"address": "0xchooser"}), complete=False)
+    monkeypatch.setattr(srv, "_live_feed", lambda: feed)
+    assert "focus untouched" in str(srv.click_ui(name="Save", window="0xa"))
+
+
+def test_a_changed_seat_still_says_where_the_focus_is_now(wired_bg, monkeypatch):
+    feed = _Feed(("activewindowv2", {"address": "0xa"}))
+    monkeypatch.setattr(srv, "_live_feed", lambda: feed)
+    wired_bg["seat_after"] = ({"address": "0xa"}, {"id": 99})
+    out = str(srv.click_ui(name="Save", window="0xa"))
+    assert "focused window changed during this action (now 0xa on workspace 99)" in out
+
+
+# --- GTK 4 check boxes and radios: Tab, then space, sent to the window alone ---
+
+_P_ROOT, _P_RADIOS = ("app", "/root"), ("app", "/radios")
+# (name, role, extra states, parent); every one focusable and sensitive
+_GTK4_CHAIN = [
+    ("Name", 79, set(), _P_ROOT),
+    ("Cobalt", 7, set(), _P_ROOT),
+    ("Amber", 7, set(), _P_ROOT),
+    ("Low", 44, {4}, _P_RADIOS),
+    ("Medium", 44, set(), _P_RADIOS),
+    ("High", 44, set(), _P_RADIOS),
+    ("Notes", 61, {17}, _P_ROOT),  # a multi-line text field: Tab types there
+    ("Late", 7, set(), _P_ROOT),
+]
+
+
+_BY_CODE = {"code:23": "Tab", "code:65": "space", "code:113": "Left", "code:114": "Right",
+            "code:111": "Up", "code:116": "Down"}
+
+
+@pytest.fixture
+def gtk4(wired_bg, monkeypatch):
+    """A GTK 4 window: its focusable controls, and a stand-in for how GTK
+    moves the focus and toggles on the keys sendshortcut sends. `reports`:
+    whether GTK says which control is focused (it does only while its
+    window has the keyboard)."""
+    g = {"focus": 0, "reports": True, "target": "Amber", "typed_tab": False, "stuck": False,
+         "states": [{11, 24, *extra} for _n, _r, extra, _p in _GTK4_CHAIN],
+         "parent_role": 39, "has_action": False}
+    wired_bg["toolkit"] = ("GTK", "4.24.0")
+
+    def chain():
+        # read as the walk reads it: FOCUSED where GTK reports the focus
+        return [{"svc": "app", "path": f"/{i}", "role": role,
+                 "states": frozenset(g["states"][i] | (
+                     {12} if g["reports"] and g["focus"] == i else set())),
+                 "parent": parent, "takes_tab": role == 61 and 17 in g["states"][i]}
+                for i, (_n, role, _e, parent) in enumerate(_GTK4_CHAIN)]
+
+    def ui_read(w="", name="", actionable=True, handles=False, offset=0):
+        i = next(k for k, row in enumerate(_GTK4_CHAIN) if row[0] == g["target"])
+        role = {7: "check box", 44: "radio button", 11: "combo box", 62: "toggle button"}.get(
+            _GTK4_CHAIN[i][1], "text")
+        return [{"role": role, "name": g["target"], "x": 150, "y": 80, "clickable": True,
+                 "_svc": "app", "_path": f"/{i}", "_field": False}]
+
+    def element_now(bus, svc, path):
+        i = int(path[1:])
+        states = set(g["states"][i])
+        if g["reports"] and g["focus"] == i:
+            states.add(12)
+        return {"name": _GTK4_CHAIN[i][0], "role_num": g.get("role_of", {}).get(
+                    i, _GTK4_CHAIN[i][1]),
+                "role": "", "states": frozenset(states), "extent": (100 + 80 * i, 200, 60, 20)}
+
+    def focused_among(bus, nodes):
+        return g["focus"] if g["reports"] else None
+
+    def stops():
+        return srv._tab_stops(chain())
+
+    def shortcuts(chords, addr):
+        wired_bg["shortcut_calls"] += 1
+        for mods, key in chords:
+            # a hyprland.conf session names each key by its keycode
+            key = _BY_CODE.get(key, key)
+            wired_bg["shortcuts"].append((mods, key, addr))
+            f = g["focus"]
+            if key == "Tab":
+                if f is not None and chain()[f]["takes_tab"]:
+                    g["typed_tab"] = True
+                    continue
+                if g["stuck"]:
+                    continue
+                st = stops()
+                if f is None:
+                    g["focus"] = st[0]
+                elif mods == "SHIFT":
+                    g["focus"] = max((s for s in st if s < f), default=st[-1])
+                else:
+                    g["focus"] = min((s for s in st if s > f), default=st[0])
+            elif key in ("Left", "Right", "Up", "Down"):
+                members = [k for k, row in enumerate(_GTK4_CHAIN) if row[3] == _P_RADIOS]
+                k = members.index(f) + (1 if key in ("Right", "Down") else -1)
+                g["focus"] = members[max(0, min(k, len(members) - 1))]
+                for m in members:  # an arrow selects the radio it lands on
+                    g["states"][m].discard(4)
+                g["states"][g["focus"]].add(4)
+            elif key == "space":
+                if _GTK4_CHAIN[f][1] == 44:
+                    g["states"][f].add(4)
+                else:
+                    g["states"][f] ^= {4}
+
+    monkeypatch.setattr(srv, "_ui_read", ui_read)
+    monkeypatch.setattr(srv.a11y, "focus_chain", lambda bus, svc, path: (chain(), True))
+    monkeypatch.setattr(srv.a11y, "element_now", element_now)
+    monkeypatch.setattr(srv.a11y, "focused_among", focused_among)
+    monkeypatch.setattr(srv.a11y, "has_action", lambda bus, svc, path: g["has_action"])
+    monkeypatch.setattr(srv.a11y, "parent_role", lambda bus, svc, path: g["parent_role"])
+    monkeypatch.setattr(srv.hyprctl, "send_shortcuts", shortcuts)
+    return g
+
+
+def _keys(wired_bg):
+    return [(m, k) for m, k, _addr in wired_bg["shortcuts"]]
+
+
+def test_a_gtk4_check_box_is_toggled_by_tab_then_space(gtk4, wired_bg):
+    out = str(srv.click_ui(name="Amber", window="0xa"))
+    assert _keys(wired_bg) == [("", "Tab"), ("", "Tab"), ("", "space")]
+    assert {addr for _m, _k, addr in wired_bg["shortcuts"]} == {"0xa"}
+    assert 4 in gtk4["states"][2] and wired_bg["actions"] == []
+    assert "toggled check box 'Amber'" in out and "with 3 keys sent to that window alone" in out
+    assert "now: checked=true" in out and "focus untouched" in out
+
+
+def test_the_tabs_go_out_in_one_batch(gtk4, wired_bg):
+    srv.click_ui(name="Amber", window="0xa")
+    assert wired_bg["shortcut_calls"] == 2  # the two Tabs, then space
+
+
+def test_backwards_is_shift_tab(gtk4, wired_bg):
+    gtk4["focus"], gtk4["target"] = 3, "Cobalt"
+    srv.click_ui(name="Cobalt", window="0xa")
+    assert _keys(wired_bg) == [("SHIFT", "Tab"), ("SHIFT", "Tab"), ("", "space")]
+    assert 4 in gtk4["states"][1]
+
+
+def test_a_radio_is_reached_through_its_group_with_the_arrows(gtk4, wired_bg):
+    gtk4["focus"], gtk4["target"] = 2, "High"
+    out = str(srv.click_ui(name="High", window="0xa"))
+    # Tab stops only on the group's selected radio, then the arrows move to it
+    assert _keys(wired_bg) == [("", "Tab"), ("", "Right"), ("", "Right"), ("", "space")]
+    assert [4 in gtk4["states"][i] for i in (3, 4, 5)] == [False, False, True]
+    assert "selected radio button 'High'" in out and "now: checked=true" in out
+
+
+def test_a_radio_already_selected_gets_no_key(gtk4, wired_bg):
+    gtk4["target"] = "Low"
+    out = str(srv.click_ui(name="Low", window="0xa"))
+    assert wired_bg["shortcuts"] == [] and "already selected" in out
+
+
+def test_with_the_focus_unknown_one_tab_is_sent_and_the_focus_read(gtk4, wired_bg):
+    gtk4["focus"] = None  # GTK says nothing until the window has the keyboard
+    gtk4["states"][6].discard(17)  # and no field where a Tab would type
+    srv.click_ui(name="Amber", window="0xa")
+    assert _keys(wired_bg)[0] == ("", "Tab") and _keys(wired_bg)[-1] == ("", "space")
+    assert 4 in gtk4["states"][2]
+
+
+def test_gtk_reporting_no_focus_after_a_tab_is_refused_without_space(gtk4, wired_bg):
+    gtk4["reports"] = False
+    gtk4["states"][6].discard(17)
+    with pytest.raises(srv.trust.TrustError, match="reported no focused control") as exc:
+        srv.click_ui(name="Amber", window="0xa")
+    assert "1 key was sent, which moved the app's own focus" in str(exc.value)
+    assert _keys(wired_bg) == [("", "Tab")] and 4 not in gtk4["states"][2]
+
+
+def test_an_unknown_focus_in_a_window_with_a_text_view_sends_no_key(gtk4, wired_bg):
+    gtk4["reports"] = False
+    with pytest.raises(srv.trust.TrustError, match="would type a tab there; no key was sent"):
+        srv.click_ui(name="Amber", window="0xa")
+    assert wired_bg["shortcuts"] == []
+
+
+def test_a_way_that_crosses_a_text_view_is_refused_before_any_key(gtk4, wired_bg):
+    gtk4["focus"], gtk4["target"] = 2, "Late"
+    with pytest.raises(srv.trust.TrustError, match="crosses a multi-line text field"):
+        srv.click_ui(name="Late", window="0xa")
+    assert wired_bg["shortcuts"] == [] and not gtk4["typed_tab"]
+
+
+def test_a_focus_inside_a_text_view_is_refused(gtk4, wired_bg):
+    gtk4["focus"], gtk4["target"] = 6, "Amber"
+    with pytest.raises(srv.trust.TrustError, match="the focus is in a multi-line text field"):
+        srv.click_ui(name="Amber", window="0xa")
+    assert wired_bg["shortcuts"] == [] and not gtk4["typed_tab"]
+
+
+def test_space_is_never_sent_to_a_control_that_does_not_read_focused(gtk4, wired_bg):
+    gtk4["stuck"] = True  # Tab moves nothing
+    with pytest.raises(srv.trust.TrustError, match="Tab did not reach"):
+        srv.click_ui(name="Amber", window="0xa")
+    assert ("", "space") not in _keys(wired_bg) and 4 not in gtk4["states"][2]
+
+
+def test_a_dry_run_of_the_route_sends_nothing(gtk4, wired_bg, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    out = str(srv.click_ui(name="Amber", window="0xa"))
+    assert wired_bg["shortcuts"] == [] and "Tab to it, then press space" in out
+
+
+def test_a_gtk4_dropdown_is_refused_in_the_background(gtk4, wired_bg):
+    gtk4["role_of"] = {2: 11}  # a combo box
+    with pytest.raises(srv.trust.TrustError, match="popup that takes the human's keyboard"):
+        srv.click_ui(name="Amber", window="0xa")
+    assert wired_bg["shortcuts"] == [] and wired_bg["actions"] == []
+
+
+def test_the_button_inside_a_gtk4_dropdown_is_refused_too(gtk4, wired_bg):
+    # it has a click action, which would open the popup
+    gtk4["role_of"], gtk4["has_action"], gtk4["parent_role"] = {2: 62}, True, 11
+    with pytest.raises(srv.trust.TrustError, match="popup that takes the human's keyboard"):
+        srv.click_ui(name="Amber", window="0xa")
+    assert wired_bg["actions"] == []
+
+
+def test_a_gtk4_button_with_an_action_is_still_pressed(gtk4, wired_bg):
+    gtk4["role_of"], gtk4["has_action"] = {2: 43}, True
+    srv.click_ui(name="Amber", window="0xa")
+    assert wired_bg["actions"] == [("app", "/2")] and wired_bg["shortcuts"] == []
+
+
+def test_a_gtk3_control_without_an_action_is_still_refused(gtk4, wired_bg):
+    wired_bg["toolkit"] = ("gtk", "3.24.52")
+    with pytest.raises(srv.trust.TrustError, match="no accessibility action"):
+        srv.click_ui(name="Amber", window="0xa")
+    assert wired_bg["shortcuts"] == []
+
+
+def test_the_space_that_toggles_is_inside_a_dialog_scope(gtk4, wired_bg, monkeypatch,
+                                                         lua_session):
+    order = []
+    monkeypatch.setattr(srv.hyprctl, "eval_lua", lambda code: order.append("arm"))
+    shortcuts = srv.hyprctl.send_shortcuts
+    monkeypatch.setattr(srv.hyprctl, "send_shortcuts",
+                        lambda chords, addr: order.append(chords[-1][1]) or shortcuts(chords, addr))
+    srv.click_ui(name="Amber", window="0xa")
+    assert order == ["Tab", "arm", "space"]
+
+
+# --- a scroll aimed at another window: its scroll bar, through accessibility ----
+
+_BAR = {"svc": "app", "path": "/vbar", "extent": (780, 40, 12, 512), "value": 100.0,
+        "min": 0.0, "max": 900.0}
+
+
+@pytest.fixture
+def bars(wired_bg, monkeypatch):
+    """A window with one vertical scroll bar, on a workspace no monitor
+    shows; the value it is set to, and every capture taken of it."""
+    b = {"bars": [dict(_BAR)], "set": [], "captures": [], "hidden": "its workspace 99 is hidden",
+         "refuse_set": False}
+    monkeypatch.setattr(srv.a11y, "scroll_bars",
+                        lambda bus, svc, path: [dict(x) for x in b["bars"]])
+
+    def set_value(bus, svc, path, value):
+        b["set"].append((path, value))
+        return not b["refuse_set"]
+
+    def reading(bus, svc, path):
+        return {"value": b["set"][-1][1], "min": 0.0, "max": 900.0} if b["set"] else None
+
+    def capture(window="", scale=0.0, **k):
+        b["captures"].append((window, scale))
+        return b"", {}
+
+    monkeypatch.setattr(srv.a11y, "set_value", set_value)
+    monkeypatch.setattr(srv.a11y, "value_reading", reading)
+    monkeypatch.setattr(srv.shot, "_hidden_reason", lambda c, m, cl=None: b["hidden"])
+    monkeypatch.setattr(srv.shot, "capture", capture)
+    return b
+
+
+def test_a_scroll_at_a_hidden_window_sets_its_scroll_bar(bars, wired_bg):
+    out = str(srv.pointer("scroll", scroll_dy=3, window="0xa"))
+    ((path, value),) = bars["set"]
+    assert path == "/vbar" and value == pytest.approx(100 + 3 * 512 ** (2 / 3))
+    assert wired_bg["clicks"] == []  # no pointer
+    assert bars["captures"] == [("0xa", 0.1)]  # so it lays out at the new scroll
+    assert "scrolled gedit through its vertical scroll bar from 100 to" in out
+    assert "the human's focus untouched" in out and "positions read now are fresh" in out
+
+
+def test_a_scroll_up_goes_no_further_than_the_top(bars):
+    srv.pointer("scroll", scroll_dy=-50, window="0xa")
+    assert bars["set"] == [("/vbar", 0.0)]
+
+
+def test_a_scroll_with_nowhere_to_go_sets_nothing(bars):
+    bars["bars"][0]["value"] = 900.0
+    out = str(srv.pointer("scroll", scroll_dy=2, window="0xa"))
+    assert bars["set"] == [] and "already scrolled to the bottom" in out
+
+
+def test_a_shown_window_is_not_captured(bars):
+    bars["hidden"] = None
+    out = str(srv.pointer("scroll", scroll_dy=1, window="0xa"))
+    assert bars["set"] and bars["captures"] == [] and "fresh" not in out
+
+
+def test_a_capture_that_fails_says_positions_may_lag(bars, monkeypatch):
+    def fail(**k):
+        raise srv.shot.ScreenshotError("no grim")
+
+    monkeypatch.setattr(srv.shot, "capture", fail)
+    out = str(srv.pointer("scroll", scroll_dy=1, window="0xa"))
+    assert bars["set"] and "positions may lag until it is drawn" in out
+
+
+def _shot_of_0xa(stable_id="77"):
+    return srv.shots.add(kind="window", origin=(100, 50), size=(800, 600), scale=1.0,
+                         image=(800, 600), window="0xa", stable_id=stable_id,
+                         window_rect=(100, 50, 800, 600))
+
+
+def test_a_shot_of_a_hidden_window_aims_the_scroll_there(bars, wired_bg, monkeypatch):
+    monkeypatch.setattr(srv, "_resolve_window", lambda w="": dict(CLIENT, stableId="77"))
+    out = str(srv.pointer("scroll", x=400, y=300, scroll_dy=1, shot=_shot_of_0xa().id))
+    assert bars["set"] and "scrolled gedit" in out and wired_bg["clicks"] == []
+
+
+def test_a_shot_whose_window_was_replaced_is_refused_as_before(bars, wired_bg, monkeypatch):
+    monkeypatch.setattr(srv, "_resolve_window", lambda w="": dict(CLIENT, stableId="78"))
+    monkeypatch.setattr(srv.hyprctl, "batch_query",
+                        lambda cmds: [MONS, [dict(CLIENT, stableId="78")]])
+    with pytest.raises(srv.trust.TrustError, match="belongs to another window"):
+        srv.pointer("scroll", x=400, y=300, scroll_dy=1, shot=_shot_of_0xa().id)
+    assert bars["set"] == []
+
+
+def test_the_bar_at_the_point_is_the_one_set(bars):
+    side = dict(_BAR, path="/side", extent=(200, 40, 10, 300))
+    bars["bars"] = [side, dict(_BAR)]
+    srv.pointer("scroll", x=100 + 100, y=50 + 100, scroll_dy=1, window="0xa")  # in the sidebar
+    assert bars["set"][0][0] == "/side"
+    srv.pointer("scroll", x=100 + 600, y=50 + 400, scroll_dy=1, window="0xa")  # in the main area
+    assert bars["set"][1][0] == "/vbar"
+
+
+def test_with_no_point_the_tallest_bar_is_set(bars):
+    bars["bars"] = [dict(_BAR, path="/side", extent=(200, 40, 10, 300)), dict(_BAR)]
+    srv.pointer("scroll", scroll_dy=1, window="0xa")
+    assert bars["set"][0][0] == "/vbar"
+
+
+def test_a_window_without_a_scroll_bar_is_refused(bars):
+    bars["bars"] = [dict(_BAR, min=0.0, max=0.0)]  # everything fits
+    with pytest.raises(srv.trust.TrustError, match="no vertical scroll bar with somewhere"):
+        srv.pointer("scroll", scroll_dy=1, window="0xa")
+
+
+@pytest.mark.parametrize(("kwargs", "match"), [
+    ({"mods": "ctrl"}, "keys held needs the pointer"),
+    ({"scroll_dx": 2}, "only a vertical scroll"),
+])
+def test_what_a_scroll_bar_cannot_do_is_refused(bars, kwargs, match):
+    with pytest.raises(srv.trust.TrustError, match=match):
+        srv.pointer("scroll", scroll_dy=1, window="0xa", **kwargs)
+    assert bars["set"] == []
+
+
+def test_a_refused_value_is_reported(bars):
+    bars["refuse_set"] = True
+    with pytest.raises(srv.trust.TrustError, match="refused the value of its scroll bar"):
+        srv.pointer("scroll", scroll_dy=1, window="0xa")
+
+
+def test_a_dry_run_scroll_sets_nothing(bars, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    out = str(srv.pointer("scroll", scroll_dy=1, window="0xa"))
+    assert bars["set"] == [] and bars["captures"] == [] and out.startswith(srv._DRY)
+
+
+def test_a_scroll_aimed_at_the_humans_window_uses_the_pointer_at_its_middle(bars, wired_bg):
+    wired_bg["active"] = "0xa"
+    wired_bg["window_at_point"] = "0xa"
+    srv.pointer("scroll", scroll_dy=1, window="0xa")
+    assert bars["set"] == []
+    assert wired_bg["clicks"] == [("scroll", {"dy": 1, "dx": 0, "x": 500, "y": 350,
+                                              "mods": []})]
+
+
+def test_window_is_only_for_a_scroll():
+    with pytest.raises(ValueError, match="window= aims a scroll"):
+        srv.pointer("click", x=1, y=1, window="0xa")
+
+
+def test_a_disabled_gtk4_check_box_is_refused_before_any_key(gtk4, wired_bg):
+    gtk4["states"][2].discard(24)
+    with pytest.raises(srv.trust.TrustError, match="is disabled"):
+        srv.click_ui(name="Amber", window="0xa")
+    assert wired_bg["shortcuts"] == []

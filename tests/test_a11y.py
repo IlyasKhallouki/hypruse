@@ -1634,3 +1634,82 @@ def test_a_document_that_refuses_its_attributes_is_not_called_the_placeholder():
     report = {}
     a11y.find_elements(bus, *root, page_only=True, report=report)
     assert "placeholder" not in report
+
+
+# --- GTK 4 controls by keys: the focus chain ------------------------------------
+
+
+def _form():
+    """A GTK 4 form: a frame holding a box of focusable controls, one of
+    them a multi-line text field, and a label that takes no focus."""
+    F, BOX = ("app", "/frame"), ("app", "/box")
+    kids = {
+        ("app", "/name"): {"role": 61, "states": {11, 24}},
+        ("app", "/label"): {"role": 29, "states": {24}},
+        ("app", "/cobalt"): {"role": 7, "states": {11, 24, 12}},
+        ("app", "/notes"): {"role": 61, "states": {11, 24, 17}},
+        ("app", "/term"): {"role": 60, "states": {11, 24}},
+    }
+    nodes = {F: {"role": 23, "states": {11}, "children": [BOX]},
+             BOX: {"role": 39, "states": set(), "children": list(kids)}}
+    for node, info in kids.items():
+        nodes[node] = {**info, "children": [], "parent": list(BOX)}
+    return FakeBus(nodes), F
+
+
+def test_the_focus_chain_lists_focusable_controls_in_tree_order():
+    bus, frame = _form()
+    chain, complete = a11y.focus_chain(bus, *frame)
+    assert complete
+    assert [n["path"] for n in chain] == ["/name", "/cobalt", "/notes", "/term"]  # not the frame
+    assert [n["takes_tab"] for n in chain] == [False, False, True, True]
+    assert chain[1]["parent"] == ("app", "/box") and chain[1]["role"] == 7
+
+
+def test_the_focused_control_is_read_in_one_batch():
+    bus, frame = _form()
+    chain, _ = a11y.focus_chain(bus, *frame)
+    calls = []
+    many = bus.call_many
+    bus.call_many = lambda c: calls.append(len(c)) or many(c)
+    assert a11y.focused_among(bus, chain) == 1
+    assert calls == [4]
+    bus.nodes[("app", "/cobalt")]["states"].discard(12)  # GTK 4 in a window without the keyboard
+    assert a11y.focused_among(bus, chain) is None
+    assert a11y.focused_among(bus, []) is None
+
+
+def test_a_parent_role_is_read_through_the_parent_property():
+    bus, _ = _form()
+    assert a11y.parent_role(bus, "app", "/cobalt") == 39
+    bus.nodes[("app", "/cobalt")]["parent"] = ["app", "/gone"]  # it went away meanwhile
+    assert a11y.parent_role(bus, "app", "/cobalt") == -1
+
+
+def test_the_scroll_bars_are_the_showing_vertical_ones_with_a_value():
+    F = ("app", "/frame")
+    value = {"ifaces": ["org.a11y.atspi.Value"], "children": []}
+    nodes = {
+        F: {"role": 23, "states": set(), "children": [("app", "/v"), ("app", "/h"),
+                                                      ("app", "/gone"), ("app", "/novalue")]},
+        ("app", "/v"): {**value, "role": 48, "states": {29, 25}, "extent": (780, 40, 12, 512),
+                        "cur": 100.0, "min": 0.0, "max": 900.0},
+        ("app", "/h"): {**value, "role": 48, "states": {14, 25}, "extent": (0, 590, 780, 12),
+                        "cur": 0.0, "min": 0.0, "max": 50.0},
+        ("app", "/gone"): {**value, "role": 48, "states": {29}, "extent": (0, 0, 12, 300),
+                           "cur": 0.0, "min": 0.0, "max": 50.0},  # not showing
+        ("app", "/novalue"): {"role": 48, "states": {29, 25}, "extent": (0, 0, 12, 300),
+                              "children": []},
+    }
+    bus = FakeBus(nodes)
+    real_prop = bus.prop
+
+    def prop(svc, path, iface, name):  # an element without Value refuses its properties
+        if name in ("CurrentValue", "MinimumValue", "MaximumValue") and "cur" not in \
+                bus.nodes[(svc, path)]:
+            raise a11y.CallRefused("Get failed: UnknownProperty")
+        return real_prop(svc, path, iface, name)
+
+    bus.prop = prop
+    assert a11y.scroll_bars(bus, *F) == [{"svc": "app", "path": "/v", "extent": (780, 40, 12, 512),
+                                          "value": 100.0, "min": 0.0, "max": 900.0}]

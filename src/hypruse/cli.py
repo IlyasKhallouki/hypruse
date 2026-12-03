@@ -1067,8 +1067,8 @@ rehearses; all but launch and clipboard take --then none|desktop|ui|screenshot,
 which appends the effect; pointer, keyboard and click_ui take --allow-auth):
   pointer move X Y | click [X Y] [--button B] [--double|--triple] [--mods M]
           | drag X Y TO_X TO_Y [--button B] [--mods M] | scroll DY [DX] [--at X Y] [--mods M]
-          (--shot sN: the points are pixels of that capture; down and up hold a
-          button across steps: in a sequence only)
+          [--window ADDR] (--shot sN: the points are pixels of that capture; down and up
+          hold a button across steps: in a sequence only)
   keyboard type TEXT|- [--window ADDR] | key COMBO [--window ADDR]
   click_ui NAME [--window ADDR] [--index I] [--button B] [--double]   or   click_ui --mark N
            either one also takes --value N or --text TEXT|- to set the control instead

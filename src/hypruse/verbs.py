@@ -176,6 +176,8 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("dx", nargs="?", default=_S, metavar="DX")
     a.add_argument("--at", nargs=2, type=float, default=_S, metavar=("X", "Y"),
                    help="move there first")
+    a.add_argument("--window", default=_S, metavar="ADDR",
+                   help="scroll this window; one you are not in scrolls in the background")
     ps.choices["click"].add_argument("--triple", action="store_true", default=_S)
     for name in ("click", "drag", "scroll"):
         ps.choices[name].add_argument(

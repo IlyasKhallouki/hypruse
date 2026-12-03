@@ -23,13 +23,14 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Literal, NoReturn, get_args
 
 from hypruse import (
     __version__,
     a11y,
+    dialogs,
     events,
     hyprctl,
     journal,
@@ -70,24 +71,23 @@ apps and run the owner's keybinds.
 Start with `desktop` (windows, workspaces, layers) and do window or
 workspace work with `hypr` and `launch`: IPC, instant and exact.
 Launchers, bars, popups and on-screen keyboards are layers, not
-windows, and a listed layer may be dormant, so `screenshot` when
-visibility matters. To click a control in an app, call `click_ui`
-first: it finds the control in the accessibility tree and clicks it in
-one call; value= or text= sets a slider, spin button or whole text
-field. `ui` lists controls with their current values (in a browser,
-the page only); `marks` shows a numbered screenshot, then
-`click_ui(mark=N)`. When an app exposes no
+windows; a listed layer may be dormant, so `screenshot` when visibility
+matters. To click a control in an app, call `click_ui` first: it finds
+it in the accessibility tree and clicks it in one call; value= or text=
+sets a slider, spin button or whole text field. `ui` lists controls
+with their current values (in a browser, the page only); `marks` shows
+a numbered screenshot, then `click_ui(mark=N)`. When an app exposes no
 tree (terminals, canvas UIs, Chrome or Electron without a flag), use
 `screenshot`, `zoom` and `pointer`.
 
 Acting tools take then='desktop'|'ui'|'screenshot' to return the result
 in the same call. `use_bind` runs a keybind from `binds`, except one
 marked `lua` (every bind on Hyprland 0.57+); `keyboard` never runs a
-compositor bind, so it is for app shortcuts.
-Block on `wait_for` instead of sleeping; an event since your last
+compositor bind, so it is for app shortcuts. Block on `wait_for`
+instead of sleeping (event='ui': a control); an event since your last
 action counts. `sequence` checks all steps, runs them in one call,
-stops if the desktop changes structurally and says how far delivery
-got. It misses a bare focus change, so give keyboard steps window=.
+stops on a structural desktop change and says how far delivery got. It
+misses a bare focus change, so give keyboard steps window=.
 
 Coordinates are global logical pixels; for a point read off an image,
 pass shot= with image pixels to `pointer` or `zoom` (zoom in on a small
@@ -107,24 +107,24 @@ keyboard(window=...) types into that window alone, and `launch` with no
 workspace opens the app on an agent workspace ({workspaces}). Each
 result says which method ran; a WARNING means the human's focus moved,
 so stop and tell them. A pressed button or sent keys carry no value to
-read back: check them with `ui`. The pointer cannot work in the
-background, so use `click_ui` there. A hidden window's screenshot can be
-stale: read its state with `ui`. background=false takes over the human's
-screen, so pass it only when they expect it."""
+read back: check them with `ui`. In the background the pointer only
+scrolls (window=), so press with `click_ui`. A hidden window's screenshot
+can be stale: read its state with `ui`. background=false takes over the
+human's screen, so pass it only when they expect it."""
 
 BACKGROUND_GUARANTEE = """
 Background mode is GUARANTEED (HYPRUSE_BACKGROUND=1): work only on
 windows on the agent workspaces ({workspaces}), and never move the
 human's cursor, focus or workspace. `launch` opens apps there,
-`click_ui` presses controls through accessibility, and `keyboard` needs
-window=. Refused even with background=false: the pointer, use_bind, and
-hypr workspace, focus_window, fullscreen, maximize, toggle_pin,
-toggle_special and toggle_floating with no target. `launch` runs its
-command as given: never launch one that drives the desktop. A running
-app (a browser) opens on the human's screen first: start a separate
-instance. A WARNING means the human's focus moved: stop and tell them.
-Read a hidden window's state with `ui`, not a screenshot. If something
-cannot be done, ask the human."""
+`click_ui` presses through accessibility, and `keyboard` needs window=.
+Refused even with background=false: the pointer (a scroll with window=
+works), use_bind, and hypr workspace, focus_window, fullscreen,
+maximize, toggle_pin, toggle_special and toggle_floating with no
+target. `launch` runs its command as given: never launch one that
+drives the desktop. A running app (a browser) opens on the human's
+screen first: start a separate instance. A WARNING means the human's
+focus moved: stop and tell them. Read a hidden window's state with
+`ui`, not a screenshot. If something cannot be done, ask the human."""
 
 BACKGROUND_OFF = """
 Background mode is off for this session (HYPRUSE_BACKGROUND=0): every
@@ -802,6 +802,9 @@ def _ui_read(
         if isinstance(got, str):
             return got
         bus, frame, exact = got
+        with contextlib.suppress(Exception):  # a note only: never fails the read
+            if _gtk4(bus, frame[0]):
+                _gtk4_windows.add(client["address"])
         # one element past the page says whether another page follows
         report: dict[str, Any] = {}
 
@@ -921,6 +924,26 @@ def ui(
 # windows whose ui reads already said they are not on screen: said once a
 # session, since it was the same note on every read of a background window
 _hidden_noted: set[str] = set()
+# windows a read found to be GTK 4 apps, and those already told so
+_gtk4_windows: set[str] = set()
+_gtk4_noted: set[str] = set()
+# GTK 4 adds up each accessible parent's bounds, but a child's bounds are
+# relative to its parent's content box, so every padded ancestor's CSS
+# border and padding is dropped (gtkatspiutils.c with gtkwidget.c, 4.24):
+# a check box in a padded box reads 19 px left and 15 px up of its box
+_GTK4_NOTE = ("GTK 4 reports positions up to about 25 px up and left of where its controls "
+              "are drawn: press them with click_ui, not the pointer at these points")
+_GTK4_MARKS_NOTE = ("GTK 4 reports positions up to about 25 px up and left of where its "
+                    "controls are drawn, so a number can sit beside its control: pick by the "
+                    "legend and press with click_ui(mark=N), not the pointer")
+
+
+def _gtk4_note(address: str) -> str:
+    """The GTK 4 positions note, the first time a window is read; else ""."""
+    if address in _gtk4_windows and address not in _gtk4_noted:
+        _gtk4_noted.add(address)
+        return _GTK4_NOTE
+    return ""
 
 
 def _with_hidden_note(window: str, view: list[Any] | str) -> list[Any] | str:
@@ -928,10 +951,13 @@ def _with_hidden_note(window: str, view: list[Any] | str) -> list[Any] | str:
     screen. Its points are where its controls sit inside it, and the screen
     at those points shows something else, usually the human's own window,
     which a pointer click there would hit. Background mode makes such
-    windows common."""
+    windows common. Also the first time a GTK 4 window is read: its points
+    can sit up to about 25 px off its controls."""
     if isinstance(view, list):
         with contextlib.suppress(Exception):
             client = _resolve_window(window)
+            if (gtk4 := _gtk4_note(client["address"])) and not READONLY:
+                view.append({"note": gtk4})
             if client["address"] in _hidden_noted:
                 return view
             monitors, clients = hyprctl.batch_query(["monitors", "clients"])
@@ -1077,13 +1103,16 @@ def marks(window: str = "", name: str = "") -> list[Any] | str:
         if READONLY  # click_ui does not exist in read-only mode
         else "click_ui(mark=N) clicks a numbered mark"
     )
+    tail: dict[str, Any] = {"legend": legend, "hint": hint}
+    if _gtk4_note(addr) and not READONLY:
+        tail["note"] = _GTK4_MARKS_NOTE
     marked = _draw_marks(data, meta["format"], points)
     if marked is None:
         return [
             _text("ImageMagick not found, returning the legend only (its "
                 "coordinates are exact; install imagemagick for marked captures)",
             ),
-            _text(_dump({"legend": legend, "hint": hint})),
+            _text(_dump(tail)),
         ]
     if not _plain_blocks:
         # the image shows where each mark is and click_ui(mark=N) clicks it,
@@ -1092,7 +1121,8 @@ def marks(window: str = "", name: str = "") -> list[Any] | str:
         legend = [{k: row[k] for k in _LEGEND_KEYS if k in row} for row in legend]
     meta["target"] = "marks"
     _register_shot(meta)
-    return [*_package(marked, meta), _text(_dump({"legend": legend, "hint": hint}))]
+    tail["legend"] = legend
+    return [*_package(marked, meta), _text(_dump(tail))]
 
 
 _OBSERVE_MODES: tuple[str, ...] = get_args(Then)
@@ -1298,6 +1328,105 @@ _POINTER_INSTEAD = (
 )
 
 
+def _scroll_target(window: str, sh: shots.Shot | None, background: bool | None
+                   ) -> tuple[dict[str, Any], bool]:
+    """The window a scroll is aimed at by `window` or by a shot's window,
+    and whether it runs in the background there. Not for the human's own
+    window (unless forced), nor for a shot whose address now belongs to
+    another window (the shot's own check refuses that)."""
+    client = _resolve_window(window or (sh.window if sh is not None else ""))
+    if not window and sh is not None and sh.stable_id and client.get("stableId") \
+            and str(client["stableId"]) != sh.stable_id:
+        return client, False
+    return client, bg.decide(client["address"] == _active_address(), background)
+
+
+def _scroll_in_background(
+    client: dict[str, Any], x: float | None, y: float | None, dy: float, dx: float,
+    mods: str, then: str, allow_auth: bool,
+) -> list[Any] | str:
+    """pointer(action='scroll') on a window the human is not in: its vertical
+    scroll bar's value set through accessibility, by about what a wheel
+    notch scrolls (GTK's page height to the power 2/3 per notch), then read
+    back. A window not on screen is captured once after, by itself, since
+    GTK 4 lays out a hidden window only when it draws, and until then its
+    controls keep their old positions."""
+    trust.guard_seat()
+    trust.guard_client(client)  # confinement (the agent's workspaces under the guarantee)
+    trust.guard_auth_client(client, allow_auth)
+    trust.guard_session_lock(True, allow_auth)
+    hinput.check_scroll(dy, dx)
+    addr, cls = client["address"], client.get("class", "")
+    if mods:
+        bg.refuse("a scroll with keys held needs the pointer", "scroll without mods")
+    if dx:
+        bg.refuse("only a vertical scroll can be done through a scroll bar")
+    bus = a11y.connect()
+    title, size = client.get("title", ""), tuple(client["size"])
+    app = a11y.app_for_pid(bus, client.get("pid"), title, size)
+    frame = _proven_frame(bus, client, app)
+    if frame is None:
+        bg.refuse(f"{cls} exposes no accessibility tree" if app is None
+                  else _UNSURE.format(addr=addr, cls=cls))
+    bars = [b for b in a11y.scroll_bars(bus, *frame) if b["max"] > b["min"]]
+    if not bars:
+        bg.refuse(f"{cls} shows no vertical scroll bar with somewhere to scroll")
+    bar = _pick_bar(bars, client, x, y)
+    step = max(1.0, bar["extent"][3] ** (2 / 3))
+    old = bar["value"]
+    new = min(max(old + dy * step, bar["min"]), bar["max"])
+    if new == old:
+        end = "bottom" if dy > 0 else "top"
+        return _acted(f"{cls} is already scrolled to the {end} (its vertical scroll bar reads "
+                      f"{old:g}); nothing was scrolled", then, window=addr, fallback=False)
+    if journal.dry_run():
+        return _acted(f"{_DRY} set the vertical scroll bar of {cls} from {old:g} to {new:g} "
+                      "through accessibility", then, window=addr)
+    seat = _seat_now()
+    if not a11y.set_value(bus, bar["svc"], bar["path"], new):
+        bg.refuse(f"{cls} refused the value of its scroll bar; nothing was scrolled")
+    reading = a11y.value_reading(bus, bar["svc"], bar["path"])
+    now = reading["value"] if reading is not None else new
+    fresh = _lay_out(client)
+    untouched, warning = _seat_report(seat)
+    paren = "no pointer, the human's focus untouched" if untouched else "no pointer"
+    _note_state(f"the vertical scroll bar of {cls}", f"{now:g}")
+    return _acted(f"scrolled {cls} through its vertical scroll bar from {old:g} to {now:g} "
+                  f"of {bar['max']:g} ({paren}){fresh}{warning}", then, window=addr,
+                  fallback=False)
+
+
+def _pick_bar(bars: list[dict[str, Any]], client: dict[str, Any], x: float | None,
+              y: float | None) -> dict[str, Any]:
+    """The scroll bar of the area at (x, y): a vertical bar sits at the right
+    edge of what it scrolls, so the nearest bar to the right whose height
+    spans y (with GTK 4's offset of up to about 25 px). With no point, or
+    none matching, the tallest bar: the main area's."""
+    if x is not None and y is not None:
+        px, py = x - client["at"][0], y - client["at"][1]
+        right = [b for b in bars if b["extent"][1] - 30 <= py <= sum(b["extent"][1::2]) + 30
+                 and sum(b["extent"][0::2]) + 30 >= px]
+        if right:
+            return min(right, key=lambda b: max(b["extent"][0] - px, 0))
+    return max(bars, key=lambda b: b["extent"][3])
+
+
+def _lay_out(client: dict[str, Any]) -> str:
+    """After a background scroll: capture a window that is not on screen
+    once, by itself, so it lays out at its new scroll (GTK 4 does only when
+    it draws). What the result says about positions."""
+    try:
+        monitors, clients = hyprctl.batch_query(["monitors", "clients"])
+        if shot._hidden_reason(client, monitors, clients) is None:
+            return ""  # on screen: it draws by itself
+        shot.capture(window=client["address"], scale=0.1)
+        trust.notify_capture()
+        time.sleep(0.05)  # the frame it drew for the capture
+    except Exception:
+        return "; its positions may lag until it is drawn"
+    return "; it was captured once so it laid out, and positions read now are fresh"
+
+
 def _pointer_policy(
     action: str,
     x: float | None,
@@ -1478,6 +1607,7 @@ def pointer(
     allow_auth: bool = False,
     background: bool | None = None,
     shot: str = "",
+    window: str = "",
 ) -> list[Any] | str:
     """Mouse in global coordinates, or with `shot` (an image's shot id) in
     that image's pixels, zooms included. click (optional x,y first; button
@@ -1490,7 +1620,9 @@ def pointer(
     refusal to click over an authentication dialog. The pointer is the
     human's cursor and never runs in the background: input that would land
     on a window other than the human's is refused (use click_ui there)
-    unless background=false. A point from a shot is refused, with a fresh
+    unless background=false. A scroll aimed at another window (`window`,
+    or a shot of it) sets its vertical scroll bar through accessibility
+    instead, with no pointer. A point from a shot is refused, with a fresh
     capture, when its window moved, resized or was replaced, or the screen
     around a click or drag target changed since the shot."""
     _check_then(then)
@@ -1499,6 +1631,8 @@ def pointer(
     # already is, so no guard or policy may refuse it: a hold must be endable,
     # and under HYPRUSE_STRICT the human's own mouse moves the seat meanwhile
     ending = action == "up" and x is None and y is None
+    if window and action != "scroll":
+        raise ValueError("window= aims a scroll; the other actions take x and y")
     sh = None
     problem = None
     if shot:
@@ -1508,6 +1642,16 @@ def pointer(
         x, y = shots.to_global(sh, x, y)
         if to_x is not None and to_y is not None:
             to_x, to_y = shots.to_global(sh, to_x, to_y)
+    if action == "scroll" and (window or (sh is not None and sh.window)):
+        client, behind = _scroll_target(window, sh, background)
+        if behind:
+            _freshen(client)  # an action on a hidden window gives it frames, as keyboard does
+            return _scroll_in_background(client, x, y, scroll_dy, scroll_dx, mods, then,
+                                         allow_auth)
+        if window and (x is None or y is None):  # the human's own window: its middle
+            x = client["at"][0] + client["size"][0] // 2
+            y = client["at"][1] + client["size"][1] // 2
+    if sh is not None:
         # a window that is gone or off screen refuses before anything else:
         # its points lie on whatever the screen shows there now. Not an up:
         # its drag changed the screen by design, and a refusal would leave
@@ -1882,9 +2026,11 @@ def click_ui(
     human's window the real pointer clicks it. On any other window it runs
     in the background: the control's accessibility action presses it (a
     text field gets the app's focus) and the result reads it back; a control
-    with no action is refused there. With no control matching, a name finds
-    an element of another role that has an action (a web app's list row);
-    if that action only focuses it, the result says so: check with `ui`.
+    with no action is refused there, except a GTK 4 check box or radio,
+    which gets Tab and space sent to that window alone. With no control
+    matching, a name finds an element of another role that has an action
+    (a web app's list row); if that action only focuses it, the result says
+    so: check with `ui`.
     `background` forces one way (false takes over the human's
     screen). An ambiguous name returns the candidates: pass `index`
     (0-based) or a more specific name; a miss lists the nearest names.
@@ -2125,6 +2271,29 @@ def _send_chords(chords: list[tuple[str, str]], addr: str, named: bool = True) -
             "key (the window may have closed)") from None
 
 
+# keys that press the focused control or run a shortcut, so they can open a
+# dialog: Return, the keypad's Enter and space (also by keycode, as a
+# hyprland.conf session or an unnamed key sends them), and any ctrl chord
+_DIALOG_KEYS = frozenset({"return", "kp_enter", "space", "code:36", "code:104", "code:65"})
+
+
+def _may_open_dialog(chords: list[tuple[str, str]]) -> bool:
+    return any("CTRL" in mods.split() or key.lower() in _DIALOG_KEYS for mods, key in chords)
+
+
+@contextlib.contextmanager
+def _dialog_scope(client: dict[str, Any], armed: bool = True) -> Iterator[Any]:
+    """A background press inside a dialog scope (dialogs.arm): on a Lua
+    session a file chooser it opens maps silently on the window's own
+    workspace, not on the human's in front of them. The scope ends about
+    2 s after the press returns, or at the first chooser that maps."""
+    scope = dialogs.arm(client, _live_feed()) if armed else None
+    try:
+        yield scope
+    finally:
+        dialogs.release(scope)
+
+
 def _keyboard_in_background(
     client: dict[str, Any], action: str, text: str, keys: str, then: str, allow_auth: bool
 ) -> list[Any] | str:
@@ -2281,13 +2450,15 @@ def _keyboard_in_background(
     if journal.dry_run():
         return _acted(f"{_DRY} send {what} to {addr} with sendshortcut", then, window=addr)
     seat = _seat_now()
-    _send_chords(chords, addr)
+    with _dialog_scope(client, _may_open_dialog(chords)) as scope:
+        _send_chords(chords, addr)
     untouched, warning = _seat_report(seat)
     paren = " (the human's focus untouched)" if untouched else ""
     # keys land on whatever control the app has focused, which in a hidden
     # window is not the field text went into through accessibility
     return _acted(f"sent {what} to {addr} ({cls}) with sendshortcut, to the control the app "
-                  f"has focused{paren}{warning}", then, window=addr, fallback=False)
+                  f"has focused{paren}{dialogs.note(scope)}{warning}", then, window=addr,
+                  fallback=False)
 
 
 def _showing_fields(
@@ -2354,15 +2525,16 @@ def _set_chooser_location(
     after = a11y.text_of(bus, field[0], field[1])
     seen = _text_read_back(before, after, text)
     _note_state(where, f"holds {len(after)} characters")
-    pressed = ""
-    if chords:
-        _send_chords(chords, addr)
+    pressed, scope = "", None
+    if chords:  # Return can open a dialog of its own (replace the file?)
+        with _dialog_scope(client) as scope:
+            _send_chords(chords, addr)
         pressed = ", then pressed Return with sendshortcut"
     untouched, warning = _seat_report(seat)
     paren = " (the human's focus untouched)" if untouched else ""
     return _acted(f"{shown}set {where} to {len(text)} characters through the accessibility "
-                  f"interface{pressed}{paren}; {seen}{warning}", then, window=addr,
-                  fallback=False)
+                  f"interface{pressed}{paren}; {seen}{dialogs.note(scope)}{warning}", then,
+                  window=addr, fallback=False)
 
 
 def _read_back(before: str, after: str, text: str) -> str:
@@ -2420,7 +2592,19 @@ def _click_in_background(
     # the reads that can refuse come before the dry run, so a rehearsal
     # refuses what the real run would
     bus = a11y.connect()
+    now = a11y.element_now(bus, svc, path) if not is_text and _gtk4(bus, svc) else None
+    if now is not None:
+        role = now["role_num"]
+        if role == a11y.COMBO_BOX_ROLE or (
+                role == a11y.TOGGLE_ROLE
+                and a11y.parent_role(bus, svc, path) == a11y.COMBO_BOX_ROLE):
+            # a GTK 4 DropDown's list is an xdg_popup, and Hyprland gives a
+            # grabbing popup the seat's keyboard until it closes
+            bg.refuse("GTK 4 opens its list as a popup that takes the human's keyboard "
+                      "until it closes")
     if not is_text and not a11y.has_action(bus, svc, path):
+        if now is not None and now["role_num"] in _KEYED_TOGGLES:
+            return _toggle_by_keys(client, desc, bus, svc, path, now, then)
         bg.refuse("this control has no accessibility action")
     # an action that only focuses (Qt WebEngine's list rows offer just
     # SetFocus) does not press: the result must not say it did
@@ -2436,7 +2620,9 @@ def _click_in_background(
                       then, window=client["address"])
     seat = _seat_now()
     before = a11y.current_value(bus, svc, path)
-    ok = a11y.grab_focus(bus, svc, path) if is_text else a11y.do_action(bus, svc, path)
+    # a press can open a file chooser; focusing cannot
+    with _dialog_scope(client, not (is_text or focus_only)) as scope:
+        ok = a11y.grab_focus(bus, svc, path) if is_text else a11y.do_action(bus, svc, path)
     if not ok:
         bg.refuse("the app did not accept the accessibility action")
     time.sleep(0.05)  # let the app apply it before reading back
@@ -2460,7 +2646,214 @@ def _click_in_background(
             msg += "; no change seen"
         if state:
             _note_state(desc, state)
-    return _acted(msg + warning, then, window=client["address"], fallback=False)
+    return _acted(msg + dialogs.note(scope) + warning, then, window=client["address"],
+                  fallback=False)
+
+
+def _gtk4(bus: a11y.Bus, svc: str) -> bool:
+    kit, version = a11y.toolkit(bus, svc)
+    return kit.lower() == "gtk" and version.startswith("4.")
+
+
+# --- GTK 4 check boxes and radios, by keys ---------------------------------
+#
+# GTK 4 gives a check box and a radio button no accessibility action (it
+# binds only their activate signal, to space and Return) and refuses
+# GrabFocus, so a background press goes by keys sent to that window alone:
+# Tab to the control, then space. GTK 4 sends focus events only to a
+# registered listener, and hypruse registers none on the human's apps, so
+# after each key it reads the FOCUSED state of the window's focusable
+# controls in one batch. GTK reports the focus only while its window has
+# the keyboard, which sendshortcut gives it for the keys alone; when GTK
+# reports none, the route refuses rather than guess.
+
+_KEYED_TOGGLES = frozenset({a11y.CHECK_BOX_ROLE, a11y.RADIO_ROLE, a11y.TOGGLE_ROLE})
+_ROUTE_KEYS = ("Tab", "shift+Tab", "space", "Left", "Right", "Up", "Down")
+_FOCUS_POLLS = 4  # reads of the focus after a key, 0.05 s apart
+
+
+def _tab_stops(chain: list[dict[str, Any]]) -> list[int]:
+    """The indices of `chain` Tab stops at, as GTK 4 moves: sensitive
+    controls in tree order, and of each radio group (the radios of one
+    parent) only its selected radio, or every radio when none is."""
+    groups: dict[Any, list[int]] = {}
+    for i, n in enumerate(chain):
+        if n["role"] == a11y.RADIO_ROLE:
+            groups.setdefault(n["parent"], []).append(i)
+    stops = []
+    for i, n in enumerate(chain):
+        if a11y.STATE_SENSITIVE not in n["states"]:
+            continue
+        if n["role"] == a11y.RADIO_ROLE:
+            members = groups[n["parent"]]
+            chosen = [m for m in members if a11y.STATE_CHECKED in chain[m]["states"]]
+            if chosen and i not in chosen:
+                continue
+        stops.append(i)
+    return stops
+
+
+def _tabs_to(stops: list[int], focus: int, group: set[int]) -> tuple[int, bool, list[int]]:
+    """How many Tabs (forward) or Shift+Tabs take the focus from `focus` to
+    the first stop of `group` in that direction, and the stops it passes on
+    the way (each gets a key while it holds the focus). One key when the
+    group has no stop that way: the next read corrects."""
+    forward = focus < min(group)  # the focus is never inside the group here
+    if forward:
+        ahead = [s for s in stops if s > focus]
+        end = next((k for k, s in enumerate(ahead) if s in group), 0)
+    else:
+        ahead = [s for s in reversed(stops) if s < focus]
+        end = next((k for k, s in enumerate(ahead) if s in group), 0)
+    return end + 1, forward, ahead[:end]
+
+
+def _arrow_to(bus: a11y.Bus, here: dict[str, Any], there: dict[str, Any], forward: bool) -> str:
+    """The arrow that moves a radio group's focus from `here` toward
+    `there`: GTK 4 sorts the group by where its radios are drawn."""
+    a = a11y.element_now(bus, here["svc"], here["path"])
+    b = a11y.element_now(bus, there["svc"], there["path"])
+    if a and b and a["extent"] and b["extent"]:
+        dx, dy = b["extent"][0] - a["extent"][0], b["extent"][1] - a["extent"][1]
+        if abs(dx) >= abs(dy):
+            return "Right" if dx > 0 else "Left"
+        return "Down" if dy > 0 else "Up"
+    return "Right" if forward else "Left"
+
+
+def _focus_after(bus: a11y.Bus, chain: list[dict[str, Any]], last: int | None) -> int | None:
+    """The focused control's index after a key: read again every 0.05 s
+    until it differs from `last`, up to _FOCUS_POLLS reads; None when GTK
+    reports no focus at all."""
+    seen = None
+    for _ in range(_FOCUS_POLLS):
+        time.sleep(0.05)  # the app handles the key a moment after Hyprland sent it
+        seen = a11y.focused_among(bus, chain)
+        if seen is not None and seen != last:
+            return seen
+    return seen
+
+
+def _toggle_by_keys(
+    client: dict[str, Any], desc: str, bus: a11y.Bus, svc: str, path: str,
+    now: dict[str, Any], then: str,
+) -> list[Any] | str:
+    """click_ui on a GTK 4 check box, radio button or toggle button without
+    an action, in the background: Tab to it (into a radio's group, then
+    the arrows to it), then space, each key sent with sendshortcut to that
+    window alone. space goes only to the control when it reads focused,
+    and the toggle is read back. Refused, before any key, for a window that
+    cannot be told apart from another, and when the route would cross a
+    multi-line text field, where Tab types a tab."""
+    addr, cls = client["address"], client.get("class", "")
+    if client.get("xwayland"):
+        bg.refuse(f"{cls} is an XWayland window, and Hyprland sends background keys to the "
+                  "focused window instead")
+    title, size = client.get("title", ""), tuple(client["size"])
+    frame = _proven_frame(bus, client, a11y.app_for_pid(bus, client.get("pid"), title, size))
+    if frame is None:
+        bg.refuse(_UNSURE.format(addr=addr, cls=cls) + ", and its keys could reach the other "
+                  "window")
+    chain, complete = a11y.focus_chain(bus, *frame)
+    target = next((i for i, n in enumerate(chain) if (n["svc"], n["path"]) == (svc, path)), None)
+    if target is None:
+        more = "" if complete else " (it has more elements than hypruse reads)"
+        bg.refuse(f"{desc} is not among the controls Tab reaches in {cls}{more}")
+    me = chain[target]
+    if a11y.STATE_SENSITIVE not in me["states"]:
+        bg.refuse(f"{desc} in {cls} is disabled, and Tab never stops on it")
+    radio = me["role"] == a11y.RADIO_ROLE
+    group = ({i for i, n in enumerate(chain)
+              if n["role"] == a11y.RADIO_ROLE and n["parent"] == me["parent"]}
+             if radio else {target})
+    checked = a11y.STATE_CHECKED in now["states"] or a11y.STATE_PRESSED in now["states"]
+    if radio and checked:
+        return _acted(f"{desc} in {cls} is already selected; no key was sent", then,
+                      window=addr, fallback=False)
+    stops = _tab_stops(chain)
+    layout = hyprctl.active_layout()
+    kmap = keymap.for_layout(*layout)
+    keys = {k: _layout_chords("key", "", k, kmap, layout, bg.refuse) for k in _ROUTE_KEYS}
+    _refuse_other_layout(bg.refuse)
+    focus = next((i for i, n in enumerate(chain) if a11y.STATE_FOCUSED in n["states"]), None)
+    if focus is None and any(n["takes_tab"] for n in chain):
+        bg.refuse(f"GTK 4 does not say which control of {cls} has its focus, and a Tab in "
+                  "its multi-line text field would type a tab there; no key was sent")
+    how = "Tab into its group, the arrows to it" if radio else "Tab to it"
+    if journal.dry_run():
+        return _acted(f"{_DRY} {how}, then press space on {desc} in {cls}, with keys sent to "
+                      "that window alone, reading the app's focus after each key", then,
+                      window=addr)
+    seat = _seat_now()
+    sent = 0
+
+    def send(key: str, n: int = 1) -> None:
+        nonlocal sent
+        _send_chords(keys[key] * n, addr)
+        sent += n
+
+    def stop(why: str) -> NoReturn:
+        keys_sent = "1 key was" if sent == 1 else f"{sent} keys were"
+        done = (f"{keys_sent} sent, which moved the app's own focus, and {desc} was not "
+                "toggled" if sent else "no key was sent")
+        bg.refuse(f"{why}; {done}", "ask the human")
+
+    lost = (f"GTK 4 reported no focused control in {cls} after the key (it reports the focus "
+            "only while its window has the keyboard), so hypruse cannot tell where the keys go")
+    if focus is None:
+        send("Tab")
+        focus = _focus_after(bus, chain, None)
+        if focus is None:
+            stop(lost)
+    steps = len(stops) + 2  # the batch, then single steps to correct it
+    first = True
+    while focus not in group:
+        if chain[focus]["takes_tab"]:
+            stop(f"the focus is in a multi-line text field of {cls}, where Tab types a tab")
+        if steps <= 0:
+            stop(f"Tab did not reach {desc} in {len(stops) + 2} steps")
+        steps -= 1
+        n, forward, passed = _tabs_to(stops, focus, group)
+        if not first:
+            n, passed = 1, []
+        if any(chain[i]["takes_tab"] for i in passed):
+            stop(f"the way to {desc} crosses a multi-line text field of {cls}, where Tab types "
+                 "a tab")
+        send("Tab" if forward else "shift+Tab", n)
+        first = False
+        focus = _focus_after(bus, chain, focus)
+        if focus is None:
+            stop(lost)
+    for _ in range(len(group) + 1):  # a radio: the arrows move and select within its group
+        if focus == target:
+            break
+        send(_arrow_to(bus, chain[focus], me, focus < target))
+        focus = _focus_after(bus, chain, focus)
+        if focus is None:
+            stop(lost)
+        if focus not in group:
+            stop(f"an arrow took the focus out of the group of {desc}")
+    if focus != target:
+        stop(f"the arrows did not reach {desc} in its group")
+    with _dialog_scope(client) as scope:
+        send("space")
+    after = checked
+    for _ in range(_FOCUS_POLLS):
+        time.sleep(0.05)
+        read = a11y.element_now(bus, svc, path)
+        if read is None:
+            break
+        after = a11y.STATE_CHECKED in read["states"] or a11y.STATE_PRESSED in read["states"]
+        if after != checked:
+            break
+    untouched, warning = _seat_report(seat)
+    paren = "no pointer, the human's focus untouched" if untouched else "no pointer"
+    state = f"checked={str(after).lower()}"
+    _note_state(desc, state)
+    seen = f"now: {state}" if after != checked else f"no change seen: {state}"
+    msg = (f"{'selected' if radio else 'toggled'} {desc} in {cls} with {sent} keys sent to that "
+           f"window alone ({how}, then space; {paren}); {seen}")
+    return _acted(msg + dialogs.note(scope) + warning, then, window=addr, fallback=False)
 
 
 def _set_control(
@@ -2695,35 +3088,64 @@ def _typed_over_state(after: Any, text: str) -> str:
     return "holds other text than given"
 
 
-def _seat_now() -> tuple[Any, Any] | None:
+def _seat_now() -> tuple[Any, Any, Any] | None:
     """The human's active window and workspace, read around a background
-    action so its result claims only what was checked; None if unreadable."""
+    action so its result claims only what was checked, and where the kept
+    event feed stood then ((feed, number), or None outside the MCP server);
+    None if unreadable."""
     try:
         active, ws = hyprctl.batch_query(["activewindow", "activeworkspace"])
-        return (active or {}).get("address"), (ws or {}).get("id", (ws or {}).get("name"))
+        seat = (active or {}).get("address"), (ws or {}).get("id", (ws or {}).get("name"))
     except Exception:
         return None
+    feed = _live_feed()
+    return (*seat, (feed, feed.seq) if feed is not None else None)
+
+
+def _focus_taken(before: tuple[Any, Any, Any]) -> str | None:
+    """The window that took the human's focus since `before` was read, by
+    the kept feed's activewindowv2 events: its address, "" when none did,
+    None when the feed cannot say (no feed, or it dropped events). A window
+    that held the focus for 0.14 s and gave it back reads the same before
+    and after, and keys the human typed meanwhile went to it."""
+    mark = before[2]
+    if mark is None:
+        return None
+    feed, seq = mark
+    if not feed.alive or not feed.complete_since(seq):
+        return None
+    human = str(before[0] or "").lower()
+    for _seq, name, payload in feed.since(seq):
+        addr = str(payload.get("address", "")).lower()
+        if name == "activewindowv2" and addr and addr != human:
+            return str(payload["address"])
+    return ""
 
 
 _SEAT_SETTLE = 0.2
 
 
-def _seat_report(before: tuple[Any, Any] | None) -> tuple[bool, str]:
+def _seat_report(before: tuple[Any, Any, Any] | None) -> tuple[bool, str]:
     """(untouched, warning) for a background result: it may say the human's
-    focus was untouched only when the seat read the same before and after,
-    and says what changed when it did not (an app can open or activate a
-    window of its own in response)."""
+    focus was untouched only when the seat read the same before and after
+    and, where the MCP server keeps Hyprland's events, no other window took
+    the focus in between; it says what changed when it did not (an app can
+    open or activate a window of its own in response)."""
     if before is None:
         return False, ""
     time.sleep(_SEAT_SETTLE)  # an app opens or activates a window a beat later
     after = _seat_now()
     if after is None:
         return False, ""
-    if after == before:
-        return True, ""
-    return False, (f"; WARNING: the human's focused window changed during this action (now "
-                   f"{after[0]} on workspace {after[1]}), so it may have opened or activated "
-                   "a window")
+    if after[:2] != before[:2]:
+        return False, (f"; WARNING: the human's focused window changed during this action "
+                       f"(now {after[0]} on workspace {after[1]}), so it may have opened or "
+                       "activated a window")
+    taken = _focus_taken(before)
+    if taken:
+        return False, (f"; WARNING: {taken} took the human's focus during this action and "
+                       "gave it back, so keys they typed meanwhile went to it")
+    return True, ""
 
 
 def _focus_on_activate(address: str = "") -> int | None:
@@ -4278,12 +4700,18 @@ def _pointer_step_problem(step: dict[str, Any], desk: _Desk) -> str | None:
             hinput.check_clicks(bool(step.get("double")), bool(step.get("triple")))
         if action == "scroll":
             hinput.check_scroll(float(step.get("scroll_dy", 0)), float(step.get("scroll_dx", 0)))
+        elif step.get("window"):
+            return "window= aims a scroll; the other actions take x and y"
         if step.get("mods"):
             hinput.parse_mods(str(step["mods"]))
         points = [(float(px), float(py)) for px, py in ((x, y), (to_x, to_y))
                   if px is not None and py is not None]
     except (ValueError, TypeError, hinput.InputError) as exc:
         return str(exc)
+    if step.get("window"):
+        problem = _window_problem(step["window"], desk)
+        if problem is not None:
+            return problem
     monitors = desk.monitors()
     if monitors:
         for px, py in points:

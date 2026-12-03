@@ -232,6 +232,32 @@ def test_keyboard_in_the_background_enrolls_its_window(desk, monkeypatch):
     assert order == [("enroll", "0xb"), ("keys", "0xb")]
 
 
+def test_a_background_scroll_enrolls_its_window(desk, monkeypatch):
+    order = []
+    monkeypatch.setattr(srv, "_freshen", lambda client: order.append(("enroll", client["address"])))
+    monkeypatch.setattr(srv, "_scroll_in_background",
+                        lambda client, *a: order.append(("scroll", client["address"])) or "done")
+    monkeypatch.setattr(srv.safety, "touch", lambda *a: None)
+    monkeypatch.delenv("HYPRUSE_BACKGROUND")
+    assert srv.pointer("scroll", scroll_dy=2, window="0xb") == "done"
+    assert order == [("enroll", "0xb"), ("scroll", "0xb")]
+
+
+def test_a_scroll_on_the_humans_window_enrolls_nothing(desk, monkeypatch):
+    seen = []
+    monkeypatch.setattr(srv, "_freshen", lambda client: seen.append(client["address"]))
+    monkeypatch.setattr(srv, "_scroll_target", lambda window, sh, background: (HUMAN, False))
+    monkeypatch.setattr(srv.safety, "touch", lambda *a: None)
+
+    def stop():
+        raise RuntimeError("the pointer path, past the background branch")
+
+    monkeypatch.setattr(srv.trust, "guard_seat", stop)
+    with pytest.raises(RuntimeError, match="past the background branch"):
+        srv.pointer("scroll", scroll_dy=2, window="0xh")
+    assert seen == []
+
+
 # --- the placeholder page: one capture, one more read ---------------------------
 
 

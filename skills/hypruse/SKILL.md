@@ -91,9 +91,21 @@ background: their cursor, keyboard focus and workspace stay where they are.
   accessibility tree, and `keyboard ... --window ADDR` types into the
   window's text field or sends the keys to that window alone. The result
   line says which method it used and what it read back. A line ending in
-  `WARNING: the human's focused window changed` means their focus moved
-  during the action (the app brought a window forward, or the human
+  `WARNING: the human's focused window changed` (or `... took the
+  human's focus during this action and gave it back`) means their focus
+  moved during the action (the app brought a window forward, or the human
   switched): stop and tell the user.
+- A file chooser a background press opens lands on the window's own
+  workspace on Hyprland 0.57+; the result says `a file chooser opened on
+  workspace N`. Work in it there with `click_ui` and `keyboard --window`.
+- A GTK 4 check box or radio button has no accessibility action, so
+  `click_ui` reaches it with Tab and space sent to that window alone and
+  reads the check back. When it refuses (GTK reported no focus, or a
+  multi-line text field lies on the way), ask the user. A GTK 4 dropdown
+  is refused in the background: its list takes the human's keyboard.
+- GTK 4 positions in `ui` and `marks` can sit up to about 25 px up and
+  left of the drawn controls: press them with `click_ui`, never the
+  pointer.
 - Keys (`keyboard key`, or text that goes key by key) reach the control
   the app itself has focused, not the field text went into: run
   `click_ui FIELD --window ADDR` first, then send the keys.
@@ -110,7 +122,9 @@ background: their cursor, keyboard focus and workspace stay where they are.
   page has not reached the tree yet, `ui` says so: wait with
   `wait_for ui --match NAME --window ADDR` instead of reading it again.
 - `pointer` is the human's cursor and is refused over any window but
-  theirs. Press controls with `click_ui` instead.
+  theirs. Press controls with `click_ui` instead. To scroll another
+  window, `pointer scroll DY --window ADDR` sets its vertical scroll bar
+  through accessibility, with no pointer.
 - A background refusal (exit 3) says why and names what works instead.
   `--foreground` does the action on the human's screen and takes it over;
   use it only when the user asked for that. Under HYPRUSE_BACKGROUND=1

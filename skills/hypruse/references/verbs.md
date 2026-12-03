@@ -83,6 +83,21 @@ the background: ...` and names what works instead. A background result says
 `(the human's focus untouched)` only when the human's focused window and
 workspace read the same before and after, and ends with `; WARNING: the
 human's focused window changed ...` when they did not: stop and report it.
+The MCP server also reads Hyprland's focus events during the action, and a
+window that took the human's focus and gave it back ends the result with
+`; WARNING: 0x... took the human's focus during this action and gave it
+back ...`; a verb reads only before and after.
+
+A background press can open a file chooser (a `click_ui` press, or Return,
+space or a ctrl shortcut sent with `keyboard --window`). On Hyprland 0.57+
+with a Lua config, hypruse first switches on a window rule, with one
+`hyprctl eval`, that maps portal file choosers silently on the target
+window's workspace, with no focus. The rule goes off at the first chooser
+that maps, about 2 s after the press returns, or after 10 s inside
+Hyprland if hypruse is gone. The result ends `; a file chooser opened on
+workspace N` when one did before it was written. A chooser the human opens
+in those few seconds lands on the agent's workspace too, since no rule can
+tell the two apart. A hyprland.conf session gets no rule.
 
 **Trust layers stay in the environment.** HYPRUSE_READONLY, HYPRUSE_CONFINE,
 HYPRUSE_AUTH_GUARD, HYPRUSE_STRICT, HYPRUSE_MARK, HYPRUSE_JOURNAL,
@@ -229,6 +244,11 @@ says it once per window; each CLI call is a session of its own and says it
 every time. Its points are inside the window, not on what the human sees,
 so press its controls with `click_ui` and never aim `pointer` at them.
 
+The first read of a GTK 4 window ends with a note that GTK 4 reports
+positions up to about 25 px up and left of where its controls are drawn
+(it drops each padded parent's border and padding): press them with
+`click_ui`, not the pointer. The MCP server says it once per window.
+
 Notes: `@x,y` is the exact global click point. `value` is the typed text of
 an entry or a spinner's number, `percent` a slider's position, `checked` a
 box or toggle. Password fields never report contents and many dropdowns
@@ -264,7 +284,10 @@ Notes: the image shows each control with its number drawn on it; read the
 number, then `hypruse click_ui --mark N`. Without ImageMagick the legend is
 printed alone with a note (its coordinates are still exact). Mark offsets are
 window-relative, so a window that moved since the capture still clicks
-correctly; the numbering is replaced by the next `marks` call.
+correctly; the numbering is replaced by the next `marks` call. In a GTK 4
+window a number can sit up to about 25 px up and left of its control, and
+the legend says so the first time: pick by the legend and press with
+`click_ui --mark N`, not the pointer.
 
 ## binds
 
@@ -378,7 +401,7 @@ binds and page loads.
 hypruse pointer move X Y [--shot sN]
 hypruse pointer click [X Y] [--button left|right|middle] [--double|--triple] [--mods M] [--shot sN] [--allow-auth]
 hypruse pointer drag X Y TO_X TO_Y [--button B] [--mods M] [--shot sN] [--allow-auth]
-hypruse pointer scroll DY [DX] [--at X Y] [--mods M] [--shot sN] [--allow-auth]
+hypruse pointer scroll DY [DX] [--at X Y] [--mods M] [--shot sN] [--window ADDR] [--allow-auth]
 ```
 
 `--shot sN` reads every point as pixels of capture `sN` (a `zoom` included),
@@ -425,6 +448,22 @@ Plus `--background` / `--foreground`, `--then`, `--dry-run`, `--json`. Coordinat
 `click` and `scroll` without a point act at the current cursor. `DY > 0`
 scrolls content down (discrete wheel notches).
 
+A scroll aimed at a window the human is not in, with `--window ADDR` or a
+`--shot` of that window, runs in the background: it sets the window's
+vertical scroll bar through accessibility, by about what a wheel notch
+scrolls (the bar's height to the power 2/3 per notch), and reads it back.
+With a point, the bar of the area at that point is set, else the tallest.
+A window that is not on screen is then captured once by itself, since GTK 4
+lays out a hidden window only when it draws:
+
+```
+scrolled org.gnome.Example through its vertical scroll bar from 0 to 212 of 1400 (no pointer, the human's focus untouched); it was captured once so it laid out, and positions read now are fresh
+```
+
+Refused there (exit 3): `--mods`, a sideways `DX`, and a window with no
+vertical scroll bar that has somewhere to go. `--window` on the human's own
+window scrolls with the pointer at its middle unless `--at` is given.
+
 Output:
 
 ```
@@ -456,7 +495,8 @@ explicit intent justifies it. The pointer is the human's own cursor: by
 default it is refused (exit 3) where its input would land on a window other
 than the one the human is in, a `move` included since focus follows the
 mouse, and it is refused outright under HYPRUSE_BACKGROUND=1 or with
-`--background`. Press a control in another window with `click_ui` instead.
+`--background`. Press a control in another window with `click_ui` instead;
+scroll another window with `scroll --window ADDR`.
 
 ## keyboard
 
@@ -579,9 +619,33 @@ next will do (Enter on a focused Qt WebEngine row did not open it), so
 check with `ui`.
 A check box or slider the app did not change ends `; no change seen`, and a
 press that closed the window ends `; the window closed`. A button or a
-focused field has no value to read back, so check its effect with `ui`. Refused in the
+focused field has no value to read back, so check its effect with `ui`.
+
+A GTK 4 check box or radio button has no accessibility action, so in the
+background it gets keys sent to that window alone: Tab to it (a radio: Tab
+into its group, then the arrow keys to it, which select the radios they
+pass), then space. After each key hypruse reads which of the window's
+focusable controls reports focus, in one batch, with no event listener on
+the app. space goes only to the control when it reads focused, and the
+check is read back:
+
+```
+toggled check box 'Cobalt' in org.example.Form with 3 keys sent to that window alone (Tab to it, then space; no pointer, the human's focus untouched); now: checked=true
+```
+
+GTK 4 reports the focus only while its window has the keyboard, which
+sendshortcut gives it for the keys alone. When it reports none after a Tab,
+the call stops and says how many keys went (they moved the app's own focus,
+nothing was toggled); ask the human. A way to the control that crosses a
+multi-line text field (where Tab types a tab), or a window with one when
+the focus is unknown, is refused before any key. A GTK 4 dropdown, and the
+button inside it, are refused: its list opens as a popup that takes the
+human's keyboard until it closes.
+
+Refused in the
 background (exit 3), besides the trust layers: a right or double click, a
-control with no accessibility action, a control in a window whose app has
+control with no accessibility action (other than a GTK 4 check box or
+radio), a GTK 4 dropdown, a control in a window whose app has
 another window of the same title or size (the tree cannot tell them apart),
 focusing a field in GTK 4 (it does not allow it), and focusing a GTK 2 or 3
 field (or one whose toolkit cannot be read) while Hyprland's
@@ -635,8 +699,8 @@ Notes: on the human's window the coordinate comes from the tree, the window
 is focused first, and the click goes through the real pointer, so it is
 visible and journaled like any other. In the background only a plain left
 click exists, as the control's own accessibility action: `--button
-right|middle`, `--double` and a control with no accessibility action are
-refused (exit 3). Refused (exit 3): a launcher or on-screen keyboard layer covering
+right|middle`, `--double` and a control with no accessibility action (other
+than a GTK 4 check box or radio) are refused (exit 3). Refused (exit 3): a launcher or on-screen keyboard layer covering
 the point (the refusal ends `To click the layer deliberately, use `pointer`.`;
 or dismiss it first), a
 locked session, confinement, an authentication dialog. `--then ui` reads the
