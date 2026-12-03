@@ -102,7 +102,7 @@ def test_hidden_window_is_captured_as_a_toplevel_not_a_screen_crop(monkeypatch):
     assert calls[0][-2:] == ["-T", "1800002a"]
     assert meta["geometry"] == [10, 20, 800, 600] and meta["scale"] == 1.0
     assert meta["visible"] is False
-    assert "focus" in meta["coords"]  # a pointer click there lands on another window
+    assert "focus" in meta["note"]  # a pointer click there lands on another window
 
 
 def test_shown_window_is_marked_visible(monkeypatch):
@@ -354,16 +354,25 @@ def test_an_xwayland_app_with_its_own_popup_open_is_cropped_from_the_screen(monk
 def test_hidden_window_hints_never_promise_the_old_coordinates(monkeypatch):
     _scene(monkeypatch, [SHOWN, HIDDEN])
     _, meta = screenshot.capture(window="0xb")
-    assert "capture again" in meta["coords"]
+    assert "capture again" in meta["note"] and "click_ui" in meta["note"]
     _, shown = screenshot.capture(window="0xa")
-    assert "focus" not in shown["coords"] and "capture again" not in shown["coords"]
+    assert "note" not in shown and "coords" not in shown
+
+
+def test_metadata_keeps_every_field_and_drops_the_repeated_sentence(monkeypatch):
+    # the map back is in the tool description; every image carried it again
+    _scene(monkeypatch, [SHOWN, HIDDEN])
+    _, shown = screenshot.capture(window="0xa")
+    assert set(shown) == {"target", "window", "class", "geometry", "visible", "source",
+                          "image", "format", "scale"}
 
 
 def test_read_only_hints_do_not_name_tools_that_are_not_there(monkeypatch):
     monkeypatch.setenv("HYPRUSE_READONLY", "1")
     _scene(monkeypatch, [SHOWN, HIDDEN])
     _, meta = screenshot.capture(window="0xb")
-    assert "hypr(" not in meta["coords"] and "ask the human" in meta["coords"]
+    assert "hypr(" not in meta["note"] and "ask the human" in meta["note"]
+    assert "click_ui" not in meta["note"]
     with pytest.raises(screenshot.ScreenshotError) as e:
         screenshot.zoom_region(100, 100, window="0xb")
     assert "hypr(" not in str(e.value) and "ask the human" in str(e.value)

@@ -27,6 +27,15 @@ All notable changes to this project are documented here. The format follows
 - Names in `ui`, `marks` and `click_ui` match with case, spaces, hyphens
   and underscores counting alike, so "release notes" finds
   "release-notes-1.4.md".
+- A `marks` legend row now carries the mark, role, name, and the value or
+  checked state, without x and y: the image shows where each mark is, and
+  `click_ui(mark=N)` clicks it. A 60-mark legend cost about 2,800 tokens.
+  The CLI's legend, and a legend sent without an image (no ImageMagick),
+  keep the points.
+- Capture metadata no longer repeats the sentence on mapping a pixel back
+  (the tool description has it), and a capture of a hidden window says
+  what it may show and what to do in one short note instead of two. Every
+  field is still there.
 
 ### Fixed
 

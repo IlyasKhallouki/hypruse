@@ -126,6 +126,30 @@ def test_marks_builds_legend_and_stores_relative_offsets(wired, monkeypatch):
     assert out[0].text == "pkg:6"  # the MARKED image was packaged, not the original
 
 
+def _marks_legend(monkeypatch, draw=b"M"):
+    monkeypatch.setattr(srv, "_grab_env", lambda **kw: (b"IMG", dict(META)))
+    monkeypatch.setattr(srv, "_draw_marks", lambda *a: draw)
+    monkeypatch.setattr(srv, "_package", lambda data, meta: [])
+    return json.loads(srv.marks()[-1].text)["legend"]
+
+
+def test_a_legend_row_says_only_what_the_image_cannot(wired, monkeypatch):
+    # the image shows where a mark is and click_ui(mark=N) clicks it
+    legend = _marks_legend(monkeypatch)
+    assert legend == [{"mark": 1, "role": "push button", "name": "Save"},
+                      {"mark": 2, "role": "push button", "name": "Save As"},
+                      {"mark": 3, "role": "text", "name": "Body", "value": "hi"}]
+
+
+def test_the_cli_and_a_legend_with_no_image_keep_the_points(wired, monkeypatch):
+    # Hermes places the marks it reads from the CLI by x and y, and without
+    # ImageMagick the legend is all there is
+    assert _marks_legend(monkeypatch, draw=None)[0]["x"] == 150
+    monkeypatch.setattr(srv, "_plain_blocks", True)
+    assert _marks_legend(monkeypatch)[0] == {"mark": 1, "role": "push button", "name": "Save",
+                                             "x": 150, "y": 80, "clickable": True}
+
+
 def test_marks_pixel_math_honors_scale(wired, monkeypatch):
     meta = dict(META, scale=2.0)
     monkeypatch.setattr(srv, "_grab_env", lambda **kw: (b"IMG", meta))

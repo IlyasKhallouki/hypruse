@@ -346,7 +346,7 @@ def screenshot(
     """Capture the focused monitor, a window (`window`: "active" or an
     address from desktop, cheapest for reading one app), or a `region`
     "x,y,WxH". Returns the image (or a file path to read) + JSON metadata
-    with geometry/scale for pixel→global mapping. A window on a hidden
+    with geometry and scale: global = geometry[:2] + pixel / scale. A window on a hidden
     workspace or under another window is still captured as itself
     (metadata `source` "window"; without grim -T a shown window is cropped
     from the screen, `source` "screen", and a hidden one is refused);
@@ -743,15 +743,17 @@ def restore_marks(state: Any) -> None:
 # number an agent copied from yesterday must not become a click today
 _MARKS_TTL_S = 600.0
 
+# what a marks legend row says beside its drawn number
+_LEGEND_KEYS = ("mark", "role", "name", "value", "checked")
+
 
 @journal.journaled("observe")
 def marks(window: str = "", name: str = "") -> list[Any] | str:
     """Set-of-Marks capture: a screenshot of the window WITH its accessible
-    controls drawn as numbered red marks, plus a JSON legend mapping each
-    number to the control's role, name, current value, and exact global
-    click point. One glance replaces the estimate-zoom-estimate loop for
-    every control the accessibility tree knows: read the number off the
-    image and call `click_ui(mark=N)` (or `pointer` at the legend's x,y).
+    controls drawn as numbered red marks, plus a JSON legend giving each
+    number's role, name and current value. One glance replaces the
+    estimate-zoom-estimate loop for every control the accessibility tree
+    knows: read the number off the image, and `click_ui(mark=N)` clicks it.
     `window` is an address from desktop (default: focused); `name` filters
     the marked controls. Falls back to the plain legend when ImageMagick is
     not installed, and to a fall-back-to-vision note when the app exposes
@@ -794,18 +796,21 @@ def marks(window: str = "", name: str = "") -> list[Any] | str:
         if READONLY  # click_ui does not exist in read-only mode
         else "click_ui(mark=N) clicks a numbered mark"
     )
-    legend_text = _text(_dump({"legend": legend, "hint": hint}),
-    )
     marked = _draw_marks(data, meta["format"], points)
     if marked is None:
         return [
             _text("ImageMagick not found, returning the legend only (its "
                 "coordinates are exact; install imagemagick for marked captures)",
             ),
-            legend_text,
+            _text(_dump({"legend": legend, "hint": hint})),
         ]
+    if not _plain_blocks:
+        # the image shows where each mark is and click_ui(mark=N) clicks it,
+        # so a row needs what the image cannot show. The CLI keeps x and y:
+        # its integrations (Hermes) place marks by them
+        legend = [{k: row[k] for k in _LEGEND_KEYS if k in row} for row in legend]
     meta["target"] = "marks"
-    return [*_package(marked, meta), legend_text]
+    return [*_package(marked, meta), _text(_dump({"legend": legend, "hint": hint}))]
 
 
 _OBSERVE_MODES: tuple[str, ...] = get_args(Then)
@@ -3515,7 +3520,7 @@ _READONLY_DOCS = {
     "screenshot": """Capture the focused monitor, a window (`window`: "active" or an
     address from desktop, cheapest for reading one app), or a `region`
     "x,y,WxH". Returns the image (or a file path to read) + JSON metadata
-    with geometry/scale for pixel→global mapping. A window on a hidden
+    with geometry and scale: global = geometry[:2] + pixel / scale. A window on a hidden
     workspace or under another window is still captured as itself
     (metadata `source` "window"; without grim -T a shown window is cropped
     from the screen, `source` "screen", and a hidden one is refused);
@@ -3558,9 +3563,9 @@ _READONLY_DOCS = {
     expose little or nothing); when it does not, fall back to
     screenshot + zoom.""",
     "marks": """Set-of-Marks capture: a screenshot of the window WITH its accessible
-    controls drawn as numbered red marks, plus a JSON legend mapping each
-    number to the control's role, name, current value, and exact global
-    position. One glance shows every control the accessibility tree knows:
+    controls drawn as numbered red marks, plus a JSON legend giving each
+    number's role, name and current value. One glance shows every control
+    the accessibility tree knows:
     read the number off the image and look it up in the legend. `window`
     is an address from desktop (default: focused); `name` filters the
     marked controls. Falls back to the plain legend when ImageMagick is
