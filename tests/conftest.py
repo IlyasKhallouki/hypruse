@@ -275,6 +275,9 @@ def hidden_note_unsaid(monkeypatch):
     """No window has had its not-on-screen note yet: the server says it once
     a session, and each test is a session of its own."""
     monkeypatch.setattr(server, "_hidden_noted", set())
+    # nor the GTK 4 positions note, nor a window known to be GTK 4
+    monkeypatch.setattr(server, "_gtk4_windows", set())
+    monkeypatch.setattr(server, "_gtk4_noted", set())
 
 
 @pytest.fixture(autouse=True)

@@ -700,6 +700,9 @@ def _ui_read(
         # one must be of this window, not a same-titled one: prove the frame
         exact = _proven_frame(bus, client, app)
         frame = exact or frame
+        with contextlib.suppress(Exception):  # a note only: never fails the read
+            if _gtk4(bus, frame[0]):
+                _gtk4_windows.add(client["address"])
         # one element past the page says whether another page follows
         report: dict[str, Any] = {}
         elements, truncated = a11y.find_elements(
@@ -806,6 +809,26 @@ def ui(
 # windows whose ui reads already said they are not on screen: said once a
 # session, since it was the same note on every read of a background window
 _hidden_noted: set[str] = set()
+# windows a read found to be GTK 4 apps, and those already told so
+_gtk4_windows: set[str] = set()
+_gtk4_noted: set[str] = set()
+# GTK 4 adds up each accessible parent's bounds, but a child's bounds are
+# relative to its parent's content box, so every padded ancestor's CSS
+# border and padding is dropped (gtkatspiutils.c with gtkwidget.c, 4.24):
+# a check box in a padded box reads 19 px left and 15 px up of its box
+_GTK4_NOTE = ("GTK 4 reports positions up to about 25 px up and left of where its controls "
+              "are drawn: press them with click_ui, not the pointer at these points")
+_GTK4_MARKS_NOTE = ("GTK 4 reports positions up to about 25 px up and left of where its "
+                    "controls are drawn, so a number can sit beside its control: pick by the "
+                    "legend and press with click_ui(mark=N), not the pointer")
+
+
+def _gtk4_note(address: str) -> str:
+    """The GTK 4 positions note, the first time a window is read; else ""."""
+    if address in _gtk4_windows and address not in _gtk4_noted:
+        _gtk4_noted.add(address)
+        return _GTK4_NOTE
+    return ""
 
 
 def _with_hidden_note(window: str, view: list[Any] | str) -> list[Any] | str:
@@ -813,10 +836,13 @@ def _with_hidden_note(window: str, view: list[Any] | str) -> list[Any] | str:
     screen. Its points are where its controls sit inside it, and the screen
     at those points shows something else, usually the human's own window,
     which a pointer click there would hit. Background mode makes such
-    windows common."""
+    windows common. Also the first time a GTK 4 window is read: its points
+    can sit up to about 25 px off its controls."""
     if isinstance(view, list):
         with contextlib.suppress(Exception):
             client = _resolve_window(window)
+            if (gtk4 := _gtk4_note(client["address"])) and not READONLY:
+                view.append({"note": gtk4})
             if client["address"] in _hidden_noted:
                 return view
             monitors, clients = hyprctl.batch_query(["monitors", "clients"])
@@ -962,13 +988,16 @@ def marks(window: str = "", name: str = "") -> list[Any] | str:
         if READONLY  # click_ui does not exist in read-only mode
         else "click_ui(mark=N) clicks a numbered mark"
     )
+    tail: dict[str, Any] = {"legend": legend, "hint": hint}
+    if _gtk4_note(addr) and not READONLY:
+        tail["note"] = _GTK4_MARKS_NOTE
     marked = _draw_marks(data, meta["format"], points)
     if marked is None:
         return [
             _text("ImageMagick not found, returning the legend only (its "
                 "coordinates are exact; install imagemagick for marked captures)",
             ),
-            _text(_dump({"legend": legend, "hint": hint})),
+            _text(_dump(tail)),
         ]
     if not _plain_blocks:
         # the image shows where each mark is and click_ui(mark=N) clicks it,
@@ -977,7 +1006,8 @@ def marks(window: str = "", name: str = "") -> list[Any] | str:
         legend = [{k: row[k] for k in _LEGEND_KEYS if k in row} for row in legend]
     meta["target"] = "marks"
     _register_shot(meta)
-    return [*_package(marked, meta), _text(_dump({"legend": legend, "hint": hint}))]
+    tail["legend"] = legend
+    return [*_package(marked, meta), _text(_dump(tail))]
 
 
 _OBSERVE_MODES: tuple[str, ...] = get_args(Then)

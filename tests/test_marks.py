@@ -560,3 +560,27 @@ def test_a_tiled_permission_prompt_still_takes_the_click(monkeypatch, target):
     _scene(monkeypatch, [dict(PERMISSION, floating=False)])
     with pytest.raises(srv.trust.TrustError, match="Hyprland's own dialog"):
         _check(dict(make_client(), **target))
+
+
+def test_marks_of_a_gtk4_window_say_a_number_can_sit_beside_its_control(wired, monkeypatch):
+    monkeypatch.setattr(srv, "_gtk4_windows", {"0xa"})
+    monkeypatch.setattr(srv, "_grab_env", lambda **kw: (b"IMG", dict(META)))
+    monkeypatch.setattr(srv, "_draw_marks", lambda *a: b"M")
+    monkeypatch.setattr(srv, "_package", lambda data, meta: [])
+    tail = json.loads(srv.marks()[-1].text)
+    assert tail["note"] == srv._GTK4_MARKS_NOTE and "click_ui(mark=N)" in tail["note"]
+    assert "note" not in json.loads(srv.marks()[-1].text)  # once per window a session
+
+
+def test_a_legend_without_an_image_carries_the_gtk4_note_too(wired, monkeypatch):
+    monkeypatch.setattr(srv, "_gtk4_windows", {"0xa"})
+    monkeypatch.setattr(srv, "_grab_env", lambda **kw: (b"IMG", dict(META)))
+    monkeypatch.setattr(srv, "_draw_marks", lambda *a: None)
+    assert json.loads(srv.marks()[1].text)["note"] == srv._GTK4_MARKS_NOTE
+
+
+def test_marks_of_another_toolkit_carry_no_note(wired, monkeypatch):
+    monkeypatch.setattr(srv, "_grab_env", lambda **kw: (b"IMG", dict(META)))
+    monkeypatch.setattr(srv, "_draw_marks", lambda *a: b"M")
+    monkeypatch.setattr(srv, "_package", lambda data, meta: [])
+    assert "note" not in json.loads(srv.marks()[-1].text)
