@@ -419,8 +419,14 @@ keys to the app past Hyprland's binds; text or a key that layout lacks goes
 to a Wayland window through wtype instead. Any other window gets them in
 the background: text goes into
 its text field through the accessibility interface when the window has a
-focused field or only one, otherwise key by key through sendshortcut on the
-keyboard layout, and a combo always goes through sendshortcut.
+focused field, only one, or only one showing among several (a GTK window
+reports no focus while it is inactive), otherwise key by key through
+sendshortcut on the keyboard layout, and a combo always goes through
+sendshortcut. A GTK file chooser never gets a path key by key, since its
+location field completes as it is typed and garbles it: the path replaces
+the location field's text through the accessibility interface, after a
+ctrl+l that shows the field when it is hidden, and a trailing newline is
+pressed as Return after it.
 
 Output, on the human's window:
 
@@ -437,6 +443,7 @@ In the background:
 typed 12 characters into the text field in yad through the accessibility interface (the human's focus untouched); the field now holds the typed text (12 characters)
 sent 5 keys to 0x564859226b80 (yad) with sendshortcut, to the control the app has focused (the human's focus untouched)
 sent ctrl+a to 0x564859226b80 (yad) with sendshortcut, to the control the app has focused (the human's focus untouched)
+pressed ctrl+l to show its location field, then set the location field of the file chooser in xdg-desktop-portal-gtk to 42 characters through the accessibility interface, then pressed Return with sendshortcut (the human's focus untouched); the field now holds the given text (42 characters)
 ```
 
 Exit codes: 0, 1, 2, 3.

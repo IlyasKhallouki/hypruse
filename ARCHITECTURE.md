@@ -223,8 +223,16 @@ ask the human.
 - `keyboard` with `window=` goes through `_keyboard_in_background`. Text
   goes into the focused text field with `EditableText.InsertText` at the
   caret. GTK reports no FOCUSED state inside an inactive window, so a
-  window with exactly one editable field uses that one; a password field
-  among several refuses without `allow_auth`. Text with a newline, tab or
+  window with exactly one editable field uses that one, and a window with
+  several uses the only one that reports SHOWING (`a11y.showing_fields`,
+  read again for up to 0.3 s while none shows, since a ctrl+l sent just
+  before shows its field a moment later). A password field among several
+  refuses without `allow_auth`, unless the text goes into a showing field
+  that is not one. A GTK file chooser (its window's role is FILE_CHOOSER)
+  never gets text key by key, since its location field completes inline:
+  `_set_chooser_location` sets that field's whole text with
+  SetTextContents, after sending ctrl+l when no field shows, and presses
+  Return after it for a trailing newline. Text with a newline, tab or
   backspace goes key by key, as wtype would press them, and the result
   describes the field without repeating it, since the journal stores
   every result line. InsertText's

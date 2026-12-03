@@ -84,6 +84,16 @@ def wired_bg(monkeypatch):
     s["fields_complete"] = True
     monkeypatch.setattr(srv.a11y, "editable_fields",
                         lambda bus, svc, path: (s["fields"], s["fields_complete"]))
+    s["showing"] = None  # the paths of the fields that report SHOWING; None: all of them
+    s["showing_reads"] = 0
+
+    def showing_fields(bus, fields):
+        s["showing_reads"] += 1
+        return [f for f in fields if s["showing"] is None or f[1] in s["showing"]]
+
+    monkeypatch.setattr(srv.a11y, "showing_fields", showing_fields)
+    s["chooser"] = False
+    monkeypatch.setattr(srv.a11y, "is_file_chooser", lambda bus, svc, path: s["chooser"])
     texts = {"field": ""}
 
     def insert(bus, svc, path, text):
@@ -477,6 +487,191 @@ def test_several_fields_and_no_focus_report_fall_back_to_keys(wired_bg):
     wired_bg["fields"] = [("svc", "/a", 61), ("svc", "/b", 61)]
     srv.keyboard("type", text="hi", window="0xa")
     assert wired_bg["inserted"] == [] and len(wired_bg["shortcuts"]) == 2
+
+
+def test_the_only_showing_field_of_several_gets_accessibility_text(wired_bg):
+    # a hidden GTK window reports no focus; one of its fields shows
+    wired_bg["fields"] = [("svc", "/search", 61), ("svc", "/name", 61)]
+    wired_bg["showing"] = {"/name"}
+    out = srv.keyboard("type", text="Ada Lovelace", window="0xa")
+    assert wired_bg["inserted"] == [("svc", "/name", "Ada Lovelace")]
+    assert wired_bg["shortcuts"] == []
+    assert out.startswith("typed 12 characters into the only showing text field of the 2 "
+                          "in gedit through the accessibility interface")
+    assert "Ada" not in out
+
+
+def test_several_showing_fields_still_go_by_keys_and_say_how_many_show(wired_bg):
+    wired_bg["fields"] = [("svc", "/a", 61), ("svc", "/b", 61), ("svc", "/c", 61)]
+    wired_bg["showing"] = {"/a", "/b"}
+    srv.keyboard("type", text="hi", window="0xa")
+    assert wired_bg["inserted"] == [] and len(wired_bg["shortcuts"]) == 2
+    with pytest.raises(srv.trust.TrustError, match="which of its 3 text fields has its "
+                                                   "focus, and 2 of them are showing"):
+        srv.keyboard("type", text="上", window="0xa")
+    wired_bg["showing"] = set()
+    with pytest.raises(srv.trust.TrustError, match="and none of them is showing"):
+        srv.keyboard("type", text="上", window="0xa")
+
+
+def test_a_field_that_shows_a_moment_later_is_waited_for(wired_bg, monkeypatch):
+    # a sequence sent ctrl+l in the step before: the field shows a moment
+    # after the key arrives, and typing right away went key by key
+    wired_bg["fields"] = [("svc", "/search", 61), ("svc", "/name", 61)]
+    reads = iter([[], [], [("svc", "/name", 61)]])
+    monkeypatch.setattr(srv.a11y, "showing_fields", lambda bus, fields: next(reads))
+    srv.keyboard("type", text="Ada", window="0xa")
+    assert wired_bg["inserted"] == [("svc", "/name", "Ada")]
+
+
+def test_the_showing_rule_needs_the_whole_window_read(wired_bg):
+    # a walk cut short may have missed another showing field
+    wired_bg["fields"] = [("svc", "/a", 61), ("svc", "/b", 61)]
+    wired_bg["fields_complete"] = False
+    wired_bg["showing"] = {"/b"}
+    srv.keyboard("type", text="hi", window="0xa")
+    assert wired_bg["inserted"] == [] and len(wired_bg["shortcuts"]) == 2
+
+
+def test_the_only_showing_field_is_refused_when_it_is_a_password_field(wired_bg):
+    wired_bg["fields"] = [("svc", "/user", 79), ("svc", "/pw", 40)]
+    wired_bg["showing"] = {"/pw"}
+    with pytest.raises(srv.trust.TrustError, match="the only showing text field in gedit is "
+                                                   "a password field"):
+        srv.keyboard("type", text="hunter2", window="0xa")
+    assert wired_bg["inserted"] == [] and wired_bg["shortcuts"] == []
+    out = srv.keyboard("type", text="hunter2", window="0xa", allow_auth=True)
+    assert wired_bg["inserted"] == [("svc", "/pw", "hunter2")]
+    assert "the only showing password field" in out and out.endswith("not read back")
+
+
+def test_a_hidden_password_field_lets_text_into_the_showing_one(wired_bg):
+    # accessibility text goes into the showing field alone, never the
+    # hidden password field, so no consent is needed for it
+    wired_bg["fields"] = [("svc", "/user", 79), ("svc", "/pw", 40)]
+    wired_bg["showing"] = {"/user"}
+    srv.keyboard("type", text="ada", window="0xa")
+    assert wired_bg["inserted"] == [("svc", "/user", "ada")]
+
+
+def test_keys_are_refused_when_the_showing_field_cannot_take_them_and_a_password_hides(
+        wired_bg, monkeypatch):
+    # keys go to whatever the app has focused, which it does not name: with
+    # a password field among the fields that needs consent, as before
+    wired_bg["fields"] = [("svc", "/user", 79), ("svc", "/pw", 40)]
+    wired_bg["showing"] = {"/user"}
+    with pytest.raises(srv.trust.TrustError, match="refusing to send it keys"):
+        srv.keyboard("type", text="ada\n", window="0xa")
+    monkeypatch.setattr(srv.a11y, "insert_text", lambda *a: False)
+    with pytest.raises(srv.trust.TrustError, match="refusing to send it keys"):
+        srv.keyboard("type", text="ada", window="0xa")
+    assert wired_bg["shortcuts"] == []
+    srv.keyboard("type", text="ada", window="0xa", allow_auth=True)
+    assert len(wired_bg["shortcuts"]) == 3
+
+
+def test_a_dry_run_names_the_only_showing_field(wired_bg, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    wired_bg["fields"] = [("svc", "/search", 61), ("svc", "/name", 61)]
+    wired_bg["showing"] = {"/name"}
+    out = srv.keyboard("type", text="/tmp", window="0xa")
+    assert out == ("DRY RUN, nothing was delivered: would type 4 characters into the only "
+                   "showing text field of the 2 in gedit through the accessibility interface")
+    assert wired_bg["inserted"] == []
+
+
+# --- a GTK file chooser in the background ---------------------------------------
+
+PATH = "/home/alice/Documents/release-notes-1.4.md"
+
+
+@pytest.fixture
+def chooser(wired_bg, monkeypatch):
+    """xdg-desktop-portal-gtk's Open Files dialog on a hidden workspace: a
+    location field, a search field and a name field, none focused."""
+    wired_bg["chooser"] = True
+    wired_bg["fields"] = [("svc", "/location", 61), ("svc", "/search", 61),
+                          ("svc", "/other", 61)]
+    texts = {"/location": ""}
+    wired_bg["set"] = []
+
+    def set_text(bus, svc, path, text):
+        wired_bg["set"].append((path, text))
+        texts[path] = text
+        return True
+
+    monkeypatch.setattr(srv.a11y, "set_text", set_text)
+    monkeypatch.setattr(srv.a11y, "text_of", lambda bus, svc, path: texts.get(path, ""))
+    return wired_bg
+
+
+def test_a_path_goes_whole_into_the_showing_location_field(chooser):
+    chooser["showing"] = {"/location"}  # the agent pressed ctrl+l before
+    out = srv.keyboard("type", text=PATH, window="0xa")
+    assert chooser["set"] == [("/location", PATH)]
+    assert chooser["shortcuts"] == [] and chooser["inserted"] == []
+    assert out == ("set the location field of the file chooser in gedit to 42 characters "
+                   "through the accessibility interface (the human's focus untouched); "
+                   "the field now holds the given text (42 characters)")
+    assert "alice" not in out
+
+
+def test_the_location_field_is_shown_with_ctrl_l_when_none_shows(chooser, monkeypatch):
+    chooser["showing"] = set()
+    sent = []
+
+    def shortcuts(chords, addr):
+        sent.extend(chords)
+        chooser["showing"] = {"/location"}  # ctrl+l showed it
+
+    monkeypatch.setattr(srv.hyprctl, "send_shortcuts", shortcuts)
+    out = srv.keyboard("type", text=PATH, window="0xa")
+    assert sent == [("CTRL", "code:46")]  # ctrl+l alone, never the path's characters
+    assert chooser["set"] == [("/location", PATH)]
+    assert out.startswith("pressed ctrl+l to show its location field, then set the location "
+                          "field of the file chooser in gedit to 42 characters")
+
+
+def test_a_trailing_newline_opens_the_path_after_it_went_in_whole(chooser):
+    chooser["showing"] = {"/location"}
+    out = srv.keyboard("type", text=PATH + "\n", window="0xa")
+    assert chooser["set"] == [("/location", PATH)]
+    assert [(m, k) for m, k, _a in chooser["shortcuts"]] == [("", "code:36")]  # Return
+    assert "then pressed Return with sendshortcut" in out
+
+
+def test_a_chooser_never_gets_a_path_key_by_key(chooser, monkeypatch):
+    # no field shows even after ctrl+l: refused, nothing but ctrl+l was sent
+    chooser["showing"] = set()
+    sent = []
+    monkeypatch.setattr(srv.hyprctl, "send_shortcuts", lambda chords, addr: sent.extend(chords))
+    with pytest.raises(srv.trust.TrustError, match="completes a path as it is typed, so keys "
+                                                   "sent one by one garble it"):
+        srv.keyboard("type", text=PATH, window="0xa")
+    assert sent == [("CTRL", "code:46")] and chooser["set"] == []
+    # other keys inside the text would go key by key: refused before any key
+    sent.clear()
+    with pytest.raises(srv.trust.TrustError, match="newlines, tabs and backspaces are keys"):
+        srv.keyboard("type", text="/home\talice", window="0xa")
+    assert sent == []
+
+
+def test_a_chooser_dry_run_says_it_would_press_ctrl_l(chooser, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    chooser["showing"] = set()
+    out = srv.keyboard("type", text=PATH + "\n", window="0xa")
+    assert out == ("DRY RUN, nothing was delivered: would press ctrl+l in gedit to show the "
+                   "location field of its file chooser, then set that field to 42 characters "
+                   "through the accessibility interface and press Return")
+    assert chooser["shortcuts"] == [] and chooser["set"] == []
+
+
+def test_a_window_that_is_no_chooser_keeps_inserting_at_the_caret(wired_bg, monkeypatch):
+    wired_bg["fields"] = [("svc", "/a", 61), ("svc", "/b", 61)]
+    wired_bg["showing"] = {"/b"}
+    monkeypatch.setattr(srv.a11y, "set_text", lambda *a: pytest.fail("not replaced"))
+    srv.keyboard("type", text="x", window="0xa")
+    assert wired_bg["inserted"] == [("svc", "/b", "x")]
 
 
 # --- pointer, hypr, use_bind --------------------------------------------------

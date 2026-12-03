@@ -50,6 +50,23 @@ All notable changes to this project are documented here. The format follows
   earlier one under its metadata. Files are now named
   `shot-<ms>-<counter>` and created exclusively, so no capture overwrites
   another, even one from another process.
+- A path typed with `keyboard(window=...)` into a GTK file chooser in the
+  background arrived garbled. The keys went one by one through
+  `sendshortcut`, and the location field's inline completion ran between
+  them, so `/home/alice/Documents/...` arrived as `/home/alice/lice/`. In
+  the benchmark one file pick took 31 calls this way. The path now goes
+  into the location field whole, through the accessibility interface: the
+  field's text is replaced, `ctrl+l` is pressed first when the field is
+  hidden, and a trailing newline is pressed as Return after it. A file
+  chooser never gets a path key by key any more; when the field cannot be
+  set, the typing is refused.
+- In other hidden GTK windows with several text fields, none of which
+  reports focus, typed text now goes through the accessibility interface
+  into the field that is showing when only one is, where it used to go
+  key by key. A field that shows a moment after a key sent just before
+  (`ctrl+l` in the step before) is waited for, up to 0.3 s. A password
+  field still needs `allow_auth=true`, and so do keys sent to a window
+  with a password field among its fields.
 
 ## [0.16.1] - 2026-11-30
 

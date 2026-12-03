@@ -659,6 +659,31 @@ def test_an_unnamed_editable_field_is_listed_under_its_label():
 
 
 
+def test_showing_fields_keeps_the_fields_laid_out_on_screen():
+    # a GTK file chooser: the location field shows, the search field does not
+    loc, search = ("app", "/loc"), ("app", "/search")
+    ed = {a11y._STATE_EDITABLE}
+    nodes = {
+        loc: {"role": 61, "name": "", "children": [], "states": ALL_STATES | ed},
+        search: {"role": 61, "name": "", "children": [],
+                 "states": (ALL_STATES - {a11y._STATE_SHOWING}) | ed},
+    }
+    # an object that no longer answers ("/gone") is not counted as showing
+    fields = [("app", "/search", 61), ("app", "/loc", 61), ("app", "/gone", 61)]
+    assert a11y.showing_fields(FakeBus(nodes), fields) == [("app", "/loc", 61)]
+    assert a11y.showing_fields(FakeBus(nodes), []) == []
+
+
+def test_a_file_chooser_is_told_by_its_windows_role():
+    nodes = {("app", "/dialog"): {"role": 19, "name": "Open Files", "children": [],
+                                  "states": ALL_STATES},
+             ("app", "/form"): {"role": 23, "name": "Form", "children": [],
+                                "states": ALL_STATES}}
+    assert a11y.is_file_chooser(FakeBus(nodes), "app", "/dialog")
+    assert not a11y.is_file_chooser(FakeBus(nodes), "app", "/form")
+    assert not a11y.is_file_chooser(FakeBus(nodes), "app", "/gone")
+
+
 def test_editable_fields_lists_only_editable_text():
     root, a, b, ro = ("app", "/root"), ("app", "/a"), ("app", "/b"), ("app", "/ro")
     ed = ALL_STATES | {a11y._STATE_EDITABLE}

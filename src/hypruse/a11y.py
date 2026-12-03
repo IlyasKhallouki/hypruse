@@ -1251,6 +1251,30 @@ def editable_fields(
     return out, not walk.truncated
 
 
+def showing_fields(
+    bus: Bus, fields: list[tuple[str, str, int]]
+) -> list[tuple[str, str, int]]:
+    """The fields among `fields` that report SHOWING (laid out in a mapped
+    part of the window), their states read in one round trip. A GTK file
+    chooser holds a location field and a search field, and only the one in
+    use is showing; a field whose state cannot be read is not counted."""
+    if not fields:
+        return []
+    replies = bus.call_many([(svc, path, _ACCESSIBLE, "GetState") for svc, path, _r in fields])
+    return [f for f, reply in zip(fields, replies, strict=True)
+            if _STATE_SHOWING in _read("states", reply)]
+
+
+FILE_CHOOSER_ROLE = 19  # AtspiRole FILE_CHOOSER: GTK's file dialog reports it on its window
+
+
+def is_file_chooser(bus: Bus, svc: str, path: str) -> bool:
+    """Whether this window is a GTK file chooser dialog: its location field
+    completes a path inline as it is typed, so keys sent one at a time
+    garble the path."""
+    return _role_num(bus, svc, path) == FILE_CHOOSER_ROLE
+
+
 def do_action(bus: Bus, svc: str, path: str, index: int = 0) -> bool:
     """Invoke an accessible's action (default index 0, usually the click),
     with no pointer, so it works even when the window is not visible."""

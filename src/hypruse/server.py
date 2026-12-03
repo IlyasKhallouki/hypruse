@@ -1240,7 +1240,8 @@ def keyboard(
     the keys in the background, with the human's focus left alone: text
     goes into its text field through the accessibility interface, or key
     by key through Hyprland's sendshortcut (a character the keyboard layout
-    has no key for is refused on that path). Keys sent that way, and key
+    has no key for is refused on that path). A path typed into a GTK file
+    chooser goes whole into its location field. Keys sent that way, and key
     combos, go to the control the app itself has focused, which is not the
     field text went into through accessibility: focus a field first with
     click_ui. On the human's screen keys go through sendshortcut too, past
@@ -1712,6 +1713,8 @@ def _keyboard_in_background(
     kmap = keymap.for_layout(*layout)
     if action == "type":
         field, fields, unsure, complete = None, [], False, True
+        showing: list[tuple[str, str, int]] | None = None  # read when several fields
+        chooser = False  # a GTK file chooser, whose location field completes as it is typed
         bus = None
         try:
             bus = a11y.connect()
@@ -1724,40 +1727,75 @@ def _keyboard_in_background(
                 if field is None:  # GTK reports no focus inside an inactive window
                     fields, complete = a11y.editable_fields(bus, *frame)
                     # one field among the elements read is not the only one
-                    field = fields[0] if len(fields) == 1 and complete else None
+                    if complete and len(fields) == 1:
+                        field = fields[0]
+                    elif complete and fields:
+                        # of several, the one laid out where it can be seen is
+                        # where text goes: a GTK file chooser shows its location
+                        # field and hides its search field
+                        chooser = a11y.is_file_chooser(bus, *frame)
+                        showing = _showing_fields(bus, fields)
+                        field = showing[0] if len(showing) == 1 else None
             elif unsure:  # whatever window it is, a password field anywhere counts
                 fields, complete = a11y.editable_fields(bus, *app)
         except a11y.A11yError:
-            field, fields = None, []  # no accessibility: keys are the way in
-        password = (field is not None and field[2] == a11y.PASSWORD_ROLE) or (
-            field is None and any(f[2] == a11y.PASSWORD_ROLE for f in fields))
-        if password and not allow_auth:
-            where = ("the focused field" if field is not None
-                     else "a text field it cannot place" if unsure
-                     else f"one of its {len(fields)} text fields, and it does not say which "
-                     "has its focus,")
-            raise trust.TrustError(
-                f"{where} in {cls} is a password field; refusing to type into it. "
-                "Pass allow_auth=true only if a human intends this credential entry."
-            )
-        keys_only = any(ch in keymap.CONTROL_CHARS for ch in text)
-        if field is not None and bus is not None and not keys_only:
+            field, fields, showing = None, [], None  # no accessibility: keys are the way in
+        among = any(f[2] == a11y.PASSWORD_ROLE for f in fields)
+        several = (f"one of its {len(fields)} text fields, and it does not say which has its "
+                   "focus,")
+        _refuse_password_typing(field, fields, unsure, among, several, cls, allow_auth)
+        # a typed path in a file chooser: a trailing newline opens it, as a key
+        # pressed after the path went in whole
+        enter = chooser and text.endswith("\n") and not any(
+            ch in keymap.CONTROL_CHARS for ch in text[:-1])
+        body = text[:-1] if enter else text
+        keys_only = any(ch in keymap.CONTROL_CHARS for ch in body)
+        shown = ""  # ctrl+l showed the location field
+        if chooser and field is None and not showing and not keys_only and bus is not None:
+            # its location field shows on ctrl+l, the shortcut a person uses
             if journal.dry_run():
-                return _acted(f"{_DRY} type {len(text)} characters into the text field in "
-                              f"{cls} through the accessibility interface", then, window=addr)
-            seat = _seat_now()
+                return _acted(f"{_DRY} press ctrl+l in {cls} to show the location field of its "
+                              f"file chooser, then set that field to {len(body)} characters "
+                              "through the accessibility interface"
+                              + (" and press Return" if enter else ""), then, window=addr)
+            _send_chords(_layout_chords("key", "", "ctrl+l", kmap, layout, bg.refuse), addr)
+            showing = _showing_fields(bus, fields, polls=10)
+            field = showing[0] if len(showing) == 1 else None
+            shown = "pressed ctrl+l to show its location field, then "
+            _refuse_password_typing(field, fields, unsure, among, several, cls, allow_auth)
+        # a field picked as the only showing one takes accessibility text, but
+        # it is not proven to be the control the app's keys go to
+        picked = field is not None and len(fields) > 1
+        into = (f"the only showing text field of the {len(fields)} in {cls}" if picked
+                else f"the text field in {cls}")
+        if field is not None and bus is not None and not keys_only:
             secret = field[2] == a11y.PASSWORD_ROLE  # never read, only typed with consent
+            if chooser and picked and not secret:
+                return _set_chooser_location(client, bus, field, body, enter, shown, then,
+                                             kmap, layout)
+            if journal.dry_run():
+                return _acted(f"{_DRY} type {len(text)} characters into {into} through the "
+                              "accessibility interface", then, window=addr)
+            seat = _seat_now()
             before = "" if secret else a11y.text_of(bus, field[0], field[1])
             if a11y.insert_text(bus, field[0], field[1], text):
                 seen = ("not read back" if secret
                         else _read_back(before, a11y.text_of(bus, field[0], field[1]), text))
                 untouched, warning = _seat_report(seat)
                 paren = " (the human's focus untouched)" if untouched else ""
-                kind = "password field" if secret else "text field"
+                if secret:
+                    into = into.replace("text field", "password field", 1)
                 return _acted(
-                    f"typed {len(text)} characters into the {kind} in {cls} through the "
+                    f"typed {len(text)} characters into {into} through the "
                     f"accessibility interface{paren}; {seen}{warning}",
                     then, window=addr, fallback=False)
+        if picked and among and not allow_auth:
+            # the keys below go to the control the app has focused, which it
+            # does not name, and a password field is among its fields
+            raise trust.TrustError(
+                f"{several} in {cls} is a password field; refusing to send it keys. "
+                "Pass allow_auth=true only if a human intends this credential entry."
+            )
         if keys_only:
             why = "newlines, tabs and backspaces are keys, so the whole text goes key by key"
         elif field is not None:
@@ -1769,8 +1807,18 @@ def _keyboard_in_background(
                    "focused text field was not among them")
         elif fields:
             why = f"{cls} does not say which of its {len(fields)} text fields has its focus"
+            if showing is not None:
+                why += (f", and {len(showing)} of them are showing" if showing
+                        else ", and none of them is showing")
         else:
             why = f"{cls} has no accessibility text field to put it in"
+        if chooser:
+            # never key by key into a field that completes as it is typed
+            bg.refuse(f"{cls} is a file chooser whose location field completes a path as it "
+                      f"is typed, so keys sent one by one garble it, and {why}"
+                      + (" after ctrl+l" if shown else ""),
+                      "type the path alone (a trailing newline is pressed as Return after "
+                      "it), or set the field with click_ui(text=...)")
     else:
         why = ""
     # what an XWayland window cannot get here it cannot get on the human's
@@ -1794,6 +1842,78 @@ def _keyboard_in_background(
     # window is not the field text went into through accessibility
     return _acted(f"sent {what} to {addr} ({cls}) with sendshortcut, to the control the app "
                   f"has focused{paren}{warning}", then, window=addr, fallback=False)
+
+
+def _showing_fields(
+    bus: a11y.Bus, fields: list[tuple[str, str, int]], polls: int = 3
+) -> list[tuple[str, str, int]]:
+    """The fields that report SHOWING. While none does, they are read again
+    every 0.1 s, up to `polls` more times: a key sent just before (ctrl+l in
+    a file chooser, the previous step of a sequence) shows a field a moment
+    after it arrives."""
+    showing = a11y.showing_fields(bus, fields)
+    for _ in range(polls):
+        if showing:
+            break
+        time.sleep(0.1)
+        showing = a11y.showing_fields(bus, fields)
+    return showing
+
+
+def _refuse_password_typing(
+    field: tuple[str, str, int] | None, fields: list[tuple[str, str, int]], unsure: bool,
+    among: bool, several: str, cls: str, allow_auth: bool,
+) -> None:
+    """Refuse typing into a password field without allow_auth: the field the
+    text would go into, or, when the app names none, any of its fields."""
+    password = (field is not None and field[2] == a11y.PASSWORD_ROLE) or (
+        field is None and among)
+    if not password or allow_auth:
+        return
+    picked = field is not None and len(fields) > 1
+    where = ("the only showing text field" if picked
+             else "the focused field" if field is not None
+             else "a text field it cannot place" if unsure
+             else several)
+    raise trust.TrustError(
+        f"{where} in {cls} is a password field; refusing to type into it. "
+        "Pass allow_auth=true only if a human intends this credential entry."
+    )
+
+
+def _set_chooser_location(
+    client: dict[str, Any], bus: a11y.Bus, field: tuple[str, str, int], text: str,
+    enter: bool, shown: str, then: str, kmap: keymap.Keymap, layout: tuple[str, str, str],
+) -> list[Any] | str:
+    """A path typed into a hidden GTK file chooser: its location field, the
+    only one showing, is set to the whole path through EditableText, since
+    keys sent one by one raced its inline completion (a path arrived as
+    /home/alice/lice/), then Return is pressed when the text ended with a
+    newline. The field held what the chooser put there (the folder, or
+    nothing), so the path replaces it as typing into a freshly shown field
+    does."""
+    addr, cls = client["address"], client.get("class", "")
+    where = f"the location field of the file chooser in {cls}"
+    ret = " and press Return" if enter else ""
+    if journal.dry_run():
+        return _acted(f"{_DRY} {shown}set {where} to {len(text)} characters through the "
+                      f"accessibility interface{ret}", then, window=addr)
+    chords = _layout_chords("key", "", "Return", kmap, layout, bg.refuse) if enter else []
+    seat = _seat_now()
+    before = a11y.text_of(bus, field[0], field[1])
+    if not a11y.set_text(bus, field[0], field[1], text):
+        bg.refuse(f"{where} did not accept accessibility text, and keys sent one by one "
+                  "garble a path there", "set the field with click_ui(text=...)")
+    seen = _text_read_back(before, a11y.text_of(bus, field[0], field[1]), text)
+    pressed = ""
+    if chords:
+        _send_chords(chords, addr)
+        pressed = ", then pressed Return with sendshortcut"
+    untouched, warning = _seat_report(seat)
+    paren = " (the human's focus untouched)" if untouched else ""
+    return _acted(f"{shown}set {where} to {len(text)} characters through the accessibility "
+                  f"interface{pressed}{paren}; {seen}{warning}", then, window=addr,
+                  fallback=False)
 
 
 def _read_back(before: str, after: str, text: str) -> str:
