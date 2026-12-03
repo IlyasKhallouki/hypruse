@@ -42,7 +42,7 @@ def test_ui_maps_window_extent_to_global(wired):
     )
     out = srv.ui(window="0xw")
     # global = at + extent origin + half-size: (100+10+40, 200+20+20)
-    assert out == [{"role": "button", "name": "Save", "x": 150, "y": 240, "clickable": True}]
+    assert out == [{"role": "button", "name": "Save", "x": 150, "y": 240}]
 
 
 def test_ui_defaults_to_active_window(wired):
@@ -99,6 +99,35 @@ def test_ui_drops_elements_outside_the_window(wired):
     assert [e["name"] for e in out if "name" in e] == ["Inside"]
     assert out[-1] == {"note": "elements 0 to 1, 1 of them left out because they lie outside "
                                "the window (scrolled out of view, or never laid out)"}
+
+
+def test_clickable_is_said_only_when_false(wired):
+    # true on nearly every row cost tokens and said nothing
+    wired.setattr(srv.a11y, "app_for_pid", lambda *a: ("a", "/root"))
+    wired.setattr(srv.a11y, "find_elements", lambda *a, **k: ([
+        {"role": "button", "name": "Save", "extent": (10, 20, 80, 40), "clickable": True},
+        {"role": "button", "name": "Apply", "extent": (10, 70, 80, 40), "clickable": False},
+    ], False))
+    out = srv.ui(window="0xw")
+    assert "clickable" not in out[0]
+    assert out[1] == {"role": "button", "name": "Apply", "x": 150, "y": 290, "clickable": False}
+
+
+def test_a_hidden_window_note_is_one_short_line(wired, monkeypatch):
+    wired.setattr(srv.a11y, "app_for_pid", lambda *a: ("a", "/root"))
+    wired.setattr(srv.a11y, "find_elements", lambda *a, **k: (
+        [{"role": "button", "name": "Save", "extent": (10, 20, 80, 40), "clickable": True}],
+        False))
+    monkeypatch.setattr(srv.shot, "_hidden_reason",
+                        lambda c, m, cl=None: "no monitor is showing its workspace 99")
+    monkeypatch.setattr(srv.hyprctl, "batch_query", lambda cmds: [[], []])
+    note = srv.ui(window="0xw")[-1]["note"]
+    assert note == ("0xw is not on screen (no monitor is showing its workspace 99): use "
+                    "click_ui; a pointer at these points hits what is on screen")
+    monkeypatch.setattr(srv, "READONLY", True)  # no click_ui to offer there
+    note = srv.ui(window="0xw")[-1]["note"]
+    assert note == ("0xw is not on screen (no monitor is showing its workspace 99): the "
+                    "screen shows something else at these points")
 
 
 def test_ui_truncation_is_surfaced(wired):

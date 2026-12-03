@@ -534,13 +534,9 @@ def _ui_read(
         # and clicking it would land on some other window
         if not (ax <= x < ax + aw and ay <= y < ay + ah):
             continue
-        item = {
-            "role": e["role"],
-            "name": e["name"],
-            "x": x,
-            "y": y,
-            "clickable": e["clickable"],
-        }
+        item: dict[str, Any] = {"role": e["role"], "name": e["name"], "x": x, "y": y}
+        if not e["clickable"]:  # said only when false: true on nearly every row said nothing
+            item["clickable"] = False
         for key in ("value", "percent", "checked", "action"):  # only where it applies
             if key in e:
                 item[key] = e[key]
@@ -596,7 +592,8 @@ def ui(
     a `name` that matches none of those, it keeps named elements in other
     roles that have an accessibility action (a web app's list row), with
     the action's name as `action`.
-    Returns [{role, name, x, y, clickable}] where x,y is the click point:
+    Returns [{role, name, x, y}] where x,y is the click point, plus
+    `clickable: false` on a control that is hidden or disabled now:
     focus the window, then click it with `pointer` (the window must be
     visible to receive the click, and focusing can move it, so read again
     after focusing), or do both in one call with `click_ui`. At most 60
@@ -629,13 +626,9 @@ def _with_hidden_note(window: str, view: list[Any] | str) -> list[Any] | str:
             monitors, clients = hyprctl.batch_query(["monitors", "clients"])
             reason = shot._hidden_reason(client, monitors, clients)
             if reason is not None:
-                tail = "." if READONLY else (
-                    ", so press its controls with click_ui; a pointer click at these "
-                    "points would land on whatever is on screen there"
-                )
-                view.append({"note": f"{client['address']} is not on screen ({reason}): "
-                                     f"these points are inside it, not on what the human "
-                                     f"sees{tail}"})
+                tail = ("the screen shows something else at these points" if READONLY
+                        else "use click_ui; a pointer at these points hits what is on screen")
+                view.append({"note": f"{client['address']} is not on screen ({reason}): {tail}"})
     return view
 
 
@@ -3627,7 +3620,8 @@ _READONLY_DOCS = {
     menu items, ...); with a `name` that matches none of those, it keeps
     named elements in other roles that have an accessibility action (a web
     app's list row), with the action's name as `action`. Returns
-    [{role, name, x, y, clickable}], at most 60 per call: when more follow,
+    [{role, name, x, y}] (plus `clickable: false` on a control that is
+    hidden or disabled now), at most 60 per call: when more follow,
     a last note gives the `offset` that reads the next 60. Controls
     that carry a CURRENT VALUE also report it: `value` (text typed into an
     entry, or a slider/spinner number), `percent` for a slider's position,

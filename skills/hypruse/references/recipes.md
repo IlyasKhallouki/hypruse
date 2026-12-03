@@ -417,7 +417,7 @@ hypruse ui --window $W
 # [0] text "Name" @981,538 value=""
 # [1] check box "Agree" @960,501 checked=false
 # [2] button "OK" @1019,578
-# note 0x564859226b80 is not on screen (no monitor is showing its workspace 99): these points are inside it, not on what the human sees, so press its controls with click_ui; a pointer click at these points would land on whatever is on screen there
+# note 0x564859226b80 is not on screen (no monitor is showing its workspace 99): use click_ui; a pointer at these points hits what is on screen
 
 hypruse click_ui Agree --window $W
 # pressed check box 'Agree' through its accessibility action (no pointer, the human's focus untouched) in yad; now: checked=true
@@ -427,7 +427,7 @@ hypruse keyboard type "Ada Lovelace" --window $W --then ui
 # [0] text "Name" @981,538 value="Ada Lovelace"
 # [1] check box "Agree" @960,501 checked=true
 # [2] button "OK" @1019,578
-# note 0x564859226b80 is not on screen (no monitor is showing its workspace 99): these points are inside it, not on what the human sees, so press its controls with click_ui; a pointer click at these points would land on whatever is on screen there
+# note 0x564859226b80 is not on screen (no monitor is showing its workspace 99): use click_ui; a pointer at these points hits what is on screen
 ```
 
 The `now:` part, `the field now holds the typed text` and the `--then ui`

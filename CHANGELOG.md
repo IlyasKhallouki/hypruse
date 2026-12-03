@@ -19,6 +19,14 @@ All notable changes to this project are documented here. The format follows
   GTK 2 or 3 while `focus_on_activate` is on), a password field needs
   `allow_auth=true`, and text with a newline, tab or backspace is refused.
   In the window you are in it is still refused.
+- `ui` replies are shorter. An element carries `clickable` only when it is
+  `false` (hidden or disabled now), since `true` sat on nearly every row;
+  the same goes for `then='ui'`, the `marks` legend and the candidates of
+  an ambiguous `click_ui`. The note on a window that is not on screen is
+  one short line: `0x... is not on screen (<reason>): use click_ui; a
+  pointer at these points hits what is on screen`. Nothing in this
+  repository needs the key: the Hermes backend copies it only when it is
+  there.
 
 ### Fixed
 
