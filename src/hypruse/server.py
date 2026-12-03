@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import functools
+import itertools
 import json
 import math
 import os
@@ -300,6 +301,26 @@ def _grab_env(
     return grab(window, region, scale=scale, lossless=lossless)
 
 
+_shot_count = itertools.count()
+
+
+def _new_shot_path(d: Path, fmt: str) -> Path:
+    """A capture file name no other capture has: the time in ms (so the
+    names sort oldest first for _prune_shots), then a counter, since two
+    captures can be packaged within a millisecond and the same name would
+    let the later one overwrite the earlier one under its metadata. Created
+    exclusively, so another process's capture in the same millisecond is
+    not overwritten either."""
+    ms = int(time.time() * 1000)
+    while True:
+        path = d / f"shot-{ms}-{next(_shot_count) % 1_000_000:06d}.{fmt}"
+        try:
+            path.touch(exist_ok=False)
+        except FileExistsError:
+            continue
+        return path
+
+
 def _package(data: bytes, meta: dict[str, Any]) -> list[Any]:
     """Package an image for MCP transport: inline + metadata in image mode,
     a saved file path + metadata otherwise."""
@@ -309,7 +330,7 @@ def _package(data: bytes, meta: dict[str, Any]) -> list[Any]:
         )
         return [image_block, _text(_dump(meta))]
     d = _runtime_dir()
-    path = d / f"shot-{int(time.time() * 1000)}.{meta['format']}"
+    path = _new_shot_path(d, meta["format"])
     path.write_bytes(data)
     _prune_shots(d)
     meta["path"] = str(path)  # the CLI reads it from here, not from the sentence

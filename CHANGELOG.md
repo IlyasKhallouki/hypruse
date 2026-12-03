@@ -20,6 +20,14 @@ All notable changes to this project are documented here. The format follows
   `allow_auth=true`, and text with a newline, tab or backspace is refused.
   In the window you are in it is still refused.
 
+### Fixed
+
+- With `HYPRUSE_SCREENSHOT_MODE=file`, two captures saved in the same
+  millisecond got the same file name, and the later one overwrote the
+  earlier one under its metadata. Files are now named
+  `shot-<ms>-<counter>` and created exclusively, so no capture overwrites
+  another, even one from another process.
+
 ## [0.16.1] - 2026-11-30
 
 ### Fixed
