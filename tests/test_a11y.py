@@ -701,6 +701,33 @@ def test_a_file_chooser_is_told_by_its_windows_role():
     assert not a11y.is_file_chooser(FakeBus(nodes), "app", "/gone")
 
 
+def test_a_file_chooser_that_is_its_apps_only_window_is_told_through_the_app_root():
+    """window_frame_for hands a lone window over as its application root (a
+    portal chooser is the only window of xdg-desktop-portal-gtk), so the
+    role is read one level down."""
+    def tree(window_role, extra=()):
+        frames = [("app", "/win"), *extra]
+        nodes = {("app", "/root"): {"role": 75, "name": "xdg-desktop-portal-gtk",
+                                    "children": frames, "states": ALL_STATES},
+                 ("app", "/win"): {"role": window_role, "name": "Open Files", "children": [],
+                                   "states": ALL_STATES}}
+        for f in extra:
+            nodes[f] = {"role": 19, "name": "Other", "children": [], "states": ALL_STATES}
+        return FakeBus(nodes)
+
+    bus = tree(19)
+    lone = a11y.window_frame_for(bus, "app", "/root", "Open Files", (800, 600), [])
+    assert lone == ("app", "/root")
+    assert a11y.is_file_chooser(bus, "app", "/root")
+    # a lone window of another kind is not one
+    assert not a11y.is_file_chooser(tree(23), "app", "/root")
+    # a root with several windows names none of them: only a frame's own role counts
+    assert not a11y.is_file_chooser(tree(23, extra=(("app", "/other"),)), "app", "/root")
+    # a root with no window at all
+    assert not a11y.is_file_chooser(
+        FakeBus({("app", "/root"): {"role": 75, "name": "x", "children": []}}), "app", "/root")
+
+
 def test_editable_fields_lists_only_editable_text():
     root, a, b, ro = ("app", "/root"), ("app", "/a"), ("app", "/b"), ("app", "/ro")
     ed = ALL_STATES | {a11y._STATE_EDITABLE}

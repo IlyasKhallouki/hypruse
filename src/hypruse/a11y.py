@@ -1613,13 +1613,20 @@ def parent_name(bus: Bus, svc: str, path: str) -> str:
 
 
 FILE_CHOOSER_ROLE = 19  # AtspiRole FILE_CHOOSER: GTK's file dialog reports it on its window
+_APPLICATION_ROLE = 75  # AtspiRole APPLICATION: an app's root
 
 
 def is_file_chooser(bus: Bus, svc: str, path: str) -> bool:
     """Whether this window is a GTK file chooser dialog: its location field
     completes a path inline as it is typed, so keys sent one at a time
-    garble the path."""
-    return _role_num(bus, svc, path) == FILE_CHOOSER_ROLE
+    garble the path. window_frame_for hands an app's only window over as
+    the application root, and a portal's chooser is the only window of its
+    process, so for a root the role is read from its one frame."""
+    role = _role_num(bus, svc, path)
+    if role == _APPLICATION_ROLE:
+        frames = _children(bus, svc, path)
+        return len(frames) == 1 and _role_num(bus, *frames[0]) == FILE_CHOOSER_ROLE
+    return role == FILE_CHOOSER_ROLE
 
 
 # AtspiRole numbers and the state that GTK 4's dropdown refusal and the

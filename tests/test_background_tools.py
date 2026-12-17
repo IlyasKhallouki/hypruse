@@ -647,12 +647,52 @@ def test_the_location_field_is_shown_with_ctrl_l_when_none_shows(chooser, monkey
                           "field of the file chooser in gedit to 42 characters")
 
 
+def test_a_location_field_gtk_makes_on_ctrl_l_is_found(chooser, monkeypatch):
+    # GTK 3 makes an open dialog's location field when ctrl+l asks for it:
+    # before the key the dialog lists only its search and other fields
+    location = ("svc", "/location", 61)
+    chooser["fields"] = [f for f in chooser["fields"] if f != location]
+    chooser["showing"] = set()
+    sent = []
+
+    def shortcuts(chords, addr):
+        sent.extend(chords)
+        chooser["fields"] = [location, *chooser["fields"]]
+        chooser["showing"] = {"/location"}
+
+    monkeypatch.setattr(srv.hyprctl, "send_shortcuts", shortcuts)
+    out = srv.keyboard("type", text=PATH, window="0xa")
+    assert sent == [("CTRL", "code:46")]
+    assert chooser["set"] == [("/location", PATH)]
+    assert out.startswith("pressed ctrl+l to show its location field, then set the location "
+                          "field of the file chooser in gedit to 42 characters")
+
+
 def test_a_trailing_newline_opens_the_path_after_it_went_in_whole(chooser):
     chooser["showing"] = {"/location"}
     out = srv.keyboard("type", text=PATH + "\n", window="0xa")
     assert chooser["set"] == [("/location", PATH)]
     assert [(m, k) for m, k, _a in chooser["shortcuts"]] == [("", "code:36")]  # Return
     assert "then pressed Return with sendshortcut" in out
+
+
+def test_return_waits_for_the_chooser_to_take_the_path(chooser, monkeypatch):
+    # GTK 3 ignores a Return that comes within about 0.1 s of the field's
+    # text being set, so the path is given time to settle first
+    order = []
+    monkeypatch.setattr(srv.a11y, "set_text",
+                        lambda bus, svc, path, text: order.append("set") or True)
+    monkeypatch.setattr(srv.time, "sleep", lambda s_: order.append(("sleep", s_)))
+    monkeypatch.setattr(srv.hyprctl, "send_shortcuts",
+                        lambda chords, addr: order.append("return"))
+    chooser["showing"] = {"/location"}
+    srv.keyboard("type", text=PATH + "\n", window="0xa")
+    between = order[order.index("set"):order.index("return")]
+    assert sum(x[1] for x in between if isinstance(x, tuple)) >= 0.2
+    # a path with no Return after it waits for nothing
+    order.clear()
+    srv.keyboard("type", text=PATH, window="0xa")
+    assert "return" not in order and ("sleep", srv._CHOOSER_SETTLE) not in order
 
 
 def test_a_chooser_never_gets_a_path_key_by_key(chooser, monkeypatch):

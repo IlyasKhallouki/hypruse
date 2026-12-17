@@ -2362,10 +2362,14 @@ def _keyboard_in_background(
                                   f"of its file chooser, then set that field to {len(body)} "
                                   "characters through the accessibility interface"
                                   + (" and press Return" if enter else ""), then, window=addr)
-                if not fields:
-                    fields, complete = a11y.editable_fields(bus, *frame)
                 _send_chords(_layout_chords("key", "", "ctrl+l", kmap, layout, bg.refuse), addr)
-                showing = _showing_fields(bus, fields, polls=10)
+                # GTK 3 makes an open dialog's location field when ctrl+l
+                # asks for it, so the fields listed before the key do not
+                # hold it: they are read again
+                fields, complete, showing = _fields_after_key(bus, frame)
+                among = any(f[2] == a11y.PASSWORD_ROLE for f in fields)
+                several = (f"one of its {len(fields)} text fields, and it does not say which "
+                           "has its focus,")
                 field = showing[0] if len(showing) == 1 else None
                 layer = a11y.parent_name(bus, field[0], field[1]) if field is not None else ""
                 if "search" in layer.lower():
@@ -2486,6 +2490,25 @@ def _showing_fields(
     return showing
 
 
+def _fields_after_key(
+    bus: a11y.Bus, frame: tuple[str, str], polls: int = 10
+) -> tuple[list[tuple[str, str, int]], bool, list[tuple[str, str, int]]]:
+    """The window's text fields read again after a key, whether that read
+    was complete, and the fields that report SHOWING. A list read before
+    the key can miss the field the key made: GTK 3 creates an open dialog's
+    location field on ctrl+l. While no field shows, the window is read
+    again every 0.1 s, up to `polls` more times."""
+    fields, complete = a11y.editable_fields(bus, *frame)
+    showing = a11y.showing_fields(bus, fields)
+    for _ in range(polls):
+        if showing:
+            break
+        time.sleep(0.1)
+        fields, complete = a11y.editable_fields(bus, *frame)
+        showing = a11y.showing_fields(bus, fields)
+    return fields, complete, showing
+
+
 def _refuse_password_typing(
     field: tuple[str, str, int] | None, fields: list[tuple[str, str, int]], unsure: bool,
     among: bool, several: str, cls: str, allow_auth: bool,
@@ -2505,6 +2528,13 @@ def _refuse_password_typing(
         f"{where} in {cls} is a password field; refusing to type into it. "
         "Pass allow_auth=true only if a human intends this credential entry."
     )
+
+
+# How long a file chooser gets between its location field being set and the
+# Return that opens the path. GTK 3 drops a Return that comes right after
+# the text changed: in a hidden GTK 3.24.52 dialog it was ignored up to
+# 0.1 s after and taken from 0.2 s, in folders of 60 and of 5,800 entries.
+_CHOOSER_SETTLE = 0.3
 
 
 def _set_chooser_location(
@@ -2540,6 +2570,7 @@ def _set_chooser_location(
     _note_state(where, f"holds {len(after)} characters")
     pressed, scope = "", None
     if chords:  # Return can open a dialog of its own (replace the file?)
+        time.sleep(_CHOOSER_SETTLE)
         with _dialog_scope(client) as scope:
             _send_chords(chords, addr)
         pressed = ", then pressed Return with sendshortcut"
