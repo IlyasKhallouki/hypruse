@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-17
+
 ### Added
 
 - A name that matches nothing in `ui` or `click_ui` now says when the page
