@@ -523,14 +523,17 @@ its text field through the accessibility interface when the window has a
 focused field, only one, or only one showing among several (a GTK window
 reports no focus while it is inactive), otherwise key by key through
 sendshortcut on the keyboard layout, and a combo always goes through
-sendshortcut. A GTK file chooser never gets a path key by key, since its
-location field completes as it is typed and garbles it: the path replaces
-the location field's text through the accessibility interface, after a
-ctrl+l that shows the field when it is hidden or the search field shows, and a trailing newline is
-pressed as Return after it. In an XWayland app neither key goes out in the
+sendshortcut. A GTK file dialog (a portal's included) never gets a path key
+by key, since its location field completes as it is typed and garbles it:
+the path replaces the location field's text through the accessibility
+interface, after a ctrl+l that shows the field when it is hidden or the
+search field shows, and a trailing newline is pressed as Return 0.3 s after
+it. In an XWayland app neither key goes out in the
 background, since Hyprland sends keys between two XWayland windows to the
 focused one: a hidden field or a trailing newline is refused there (type
-the path alone, then press Open with `click_ui`).
+the path alone, then press Open with `click_ui`). A chooser that sits
+inside another dialog (`yad --file`) is not recognised as one, and its keys
+go one by one.
 
 Output, on the human's window:
 

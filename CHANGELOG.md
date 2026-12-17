@@ -201,8 +201,11 @@ All notable changes to this project are documented here. The format follows
   into the location field whole, through the accessibility interface: the
   field's text is replaced, `ctrl+l` is pressed first when the field is
   hidden or the search field shows, and a trailing newline is pressed as
-  Return after it. A file chooser never gets a path key by key any more;
-  when the field cannot be set, the typing is refused. In an XWayland app,
+  Return 0.3 s after it, since GTK ignores a Return that comes right after
+  the text changed. A GTK file dialog, a portal's included, never gets a
+  path key by key any more; when the field cannot be set, the typing is
+  refused. A chooser that sits inside another dialog (`yad --file`) is not
+  recognised as one and still gets its keys one by one. In an XWayland app,
   where Hyprland sends background keys to the focused window instead,
   neither `ctrl+l` nor Return is sent: the path still goes in when the
   location field shows, and the agent presses Open with `click_ui`.
