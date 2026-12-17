@@ -1097,7 +1097,11 @@ def keyboard(
     'F5'; aliases enter/esc/tab/backspace/pgup/pgdn/arrows, else XKB
     keysyms). Pass `window` (an address from desktop) so keystrokes land in the intended
     app rather than whatever currently holds focus. The window the human
-    is in is focused and typed into on their screen. Any other window gets
+    is in is typed into on their screen without focusing it again: its
+    focus is checked once, right before the keys, and if it has lost the
+    focus by then nothing is sent (with
+    HYPRUSE_BACKGROUND=0 or background=false it is focused first, as is a
+    window they are not in). Any other window gets
     the keys in the background, with the human's focus left alone: text
     goes into its text field through the accessibility interface, or key
     by key through Hyprland's sendshortcut (a character the keyboard layout
@@ -1135,11 +1139,17 @@ def keyboard(
         hinput.parse_combo(keys)
     addr_str = _addr(window) if window else ""  # validate the address format first
     target_client = None
+    # the automatic rule sends keys to the human's screen only because the
+    # window has their focus: they go in while it keeps it, and focusing it
+    # again would pull the human back into a window they just left
+    stay = False
     if window:
         target_client = _resolve_window(window)
         if bg.decide(target_client["address"] == _active_address(), background):
             return _keyboard_in_background(target_client, action, text, keys, then, allow_auth)
-        _refuse_while_held("focusing the window for the keys warps the cursor into it")
+        stay = background is None and bg.mode() == bg.AUTO
+        if not stay:
+            _refuse_while_held("focusing the window for the keys warps the cursor into it")
     elif bg.decide(True, background):
         bg.refuse("keyboard needs window= on one of the agent's workspaces to type there")
     # a locked session eats all input, and a mapped launcher layer holds
@@ -1208,10 +1218,21 @@ def keyboard(
     if journal.dry_run():
         plan = f"type {len(text)} characters" if action == "type" else f"press {keys}"
         return _acted(f"{_DRY} {plan}{into}{how}{note}", then)
-    if window:
+    if window and not stay:
         hyprctl.dispatch("focuswindow", addr_str)
         time.sleep(0.05)  # let keyboard focus settle before typing into it
-    if chords is not None:
+    if stay and chords is None:
+        # wtype types into whatever has the keyboard, so the same check as
+        # sendshortcut's below, held through to the last key
+        with hinput.seat_held():
+            if _active_address() != keyed["address"]:
+                raise trust.TrustError(f"{keyed['address']} does not have keyboard focus "
+                                       "any more, so no key was sent")
+            if action == "type":
+                hinput.type_text(text)
+            else:
+                hinput.key_combo(keys)
+    elif chords is not None:
         # make sure the window is still the focused one: between two
         # XWayland windows Hyprland delivers to the focused one, and a
         # Wayland window's keys go to the keyboard focus with no window
@@ -1223,7 +1244,7 @@ def keyboard(
         # check to the last key, as for wtype's.
         with hinput.seat_held():
             if _active_address() != keyed["address"]:
-                after = " after focusing it" if window else ""
+                after = " after focusing it" if window and not stay else ""
                 raise trust.TrustError(f"{keyed['address']} does not have keyboard focus"
                                        f"{after}, so no key was sent")
             _send_chords(chords, keyed["address"], named=xwayland or _hyprlang_keys())
