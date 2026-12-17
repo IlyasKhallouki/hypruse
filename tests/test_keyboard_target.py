@@ -1,5 +1,7 @@
-"""keyboard(window=...) focuses the target window before typing, so
-keystrokes never land in whatever happens to hold focus."""
+"""keyboard(window=...) never lets keystrokes land in whatever happens to hold
+focus. With background=false or HYPRUSE_BACKGROUND=0 it focuses the target
+first; in automatic mode it types only while the window still has focus and
+refuses otherwise."""
 
 import re
 import threading

@@ -3126,8 +3126,10 @@ _SEQ_HANDLERS = {
 # (activewindow/activewindowv2) and title updates are intentionally NOT
 # watched: a normal click focuses a window, so watching focus events would
 # abort the sequence on its own clicks. The consequence is that a bare
-# focus steal is NOT caught; a keyboard step's window= (which focuses
-# first) is the reliable guard against typing into the wrong window.
+# focus steal is NOT caught; a keyboard step's window= is the reliable
+# guard against typing into the wrong window: in automatic mode it checks
+# focus right before the keys and refuses if it has gone, and with
+# background=false or HYPRUSE_BACKGROUND=0 it focuses the target first.
 # Layer events count only for kinds that take the seat over: a launcher
 # popping up mid-sequence swallows the next keystrokes, and an on-screen
 # keyboard, while it does not grab the keyboard, covers the area the next
@@ -3189,7 +3191,9 @@ def _step_may_switch_workspace(step: dict[str, Any]) -> bool:
     if op == "hypr":
         return action in ("workspace", "focus_window", "fullscreen", "maximize")
     if op == "keyboard":
-        return bool(step.get("window"))  # window= focuses the target first
+        # window= focuses first only with background=false or
+        # HYPRUSE_BACKGROUND=0; in automatic mode it checks focus instead.
+        return bool(step.get("window"))
     return op == "click_ui"  # click_ui always focuses its target window first
 
 
