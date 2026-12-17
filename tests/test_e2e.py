@@ -20,7 +20,7 @@ from hypruse.hyprctl import query as real_query  # noqa: E402
 from hypruse.trust import _compositor_locked as real_compositor_locked  # noqa: E402
 from hypruse.trust import session_locked as real_session_locked  # noqa: E402
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.usefixtures("live_session")]
 
 needs_hyprland = pytest.mark.skipif(
     not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"),

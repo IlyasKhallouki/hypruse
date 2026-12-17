@@ -33,6 +33,7 @@ from hypruse.trust import session_locked as real_session_locked  # noqa: E402
 
 pytestmark = [
     pytest.mark.background,
+    pytest.mark.usefixtures("live_session"),
     pytest.mark.skipif(
         not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or not shutil.which("yad"),
         reason="needs a live Hyprland session and yad",

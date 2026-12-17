@@ -22,6 +22,7 @@ from hypruse import screenshot as shot
 REAL_GRIM = shot._grim
 REAL_NOTIFY = hyprctl.notify
 REAL_FRESHEN = server._freshen
+REAL_EVENT_SOCKET = events._socket_path
 
 
 @pytest.fixture(autouse=True)
@@ -251,6 +252,17 @@ def no_live_events(monkeypatch):
         raise events.EventError("no Hyprland event socket in unit tests")
 
     monkeypatch.setattr(events, "_socket_path", no_socket)
+
+
+@pytest.fixture
+def live_session(monkeypatch):
+    """For the suites that drive a live session (pytest -m e2e, -m
+    background): the hyprctl binary, grim, Hyprland's on-screen notice and
+    the event socket are the real ones again. No unit test asks for it."""
+    monkeypatch.setattr(hyprctl, "subprocess", subprocess)
+    monkeypatch.setattr(shot, "_grim", REAL_GRIM)
+    monkeypatch.setattr(hyprctl, "notify", REAL_NOTIFY)
+    monkeypatch.setattr(events, "_socket_path", REAL_EVENT_SOCKET)
 
 
 @pytest.fixture
