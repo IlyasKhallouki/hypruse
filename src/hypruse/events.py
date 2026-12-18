@@ -25,6 +25,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from hypruse import peer
+
 
 class EventError(RuntimeError):
     """The event socket is unreachable."""
@@ -101,6 +103,11 @@ class EventStream:
         except OSError as exc:
             self._sock.close()
             raise EventError(f"cannot connect to Hyprland event socket: {exc}") from exc
+        try:
+            peer.verify(self._sock, "Hyprland event socket")
+        except peer.PeerError as exc:
+            self._sock.close()
+            raise EventError(str(exc)) from exc
         self._buf = b""
 
     def wait_for(

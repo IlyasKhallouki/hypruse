@@ -29,7 +29,7 @@ import socket
 import subprocess
 from typing import Any
 
-from hypruse import journal
+from hypruse import journal, peer
 
 
 class HyprctlError(RuntimeError):
@@ -129,6 +129,10 @@ def _over_socket(path: str, request: str, what: str, batch: bool) -> str:
             sock.connect(path)
         except OSError as exc:  # nothing was written
             raise _NotSent(str(exc)) from exc
+        try:
+            peer.verify(sock, f"hyprctl {what}")
+        except peer.PeerError as exc:  # not _NotSent: the binary would not check either
+            raise RequestRefused(f"{exc}; nothing was sent") from exc
         chunks: list[bytes] = []
         try:
             sock.sendall(request.encode("utf-8", "surrogateescape"))
