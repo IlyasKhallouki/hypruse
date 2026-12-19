@@ -7,6 +7,7 @@ anything that touches the machine gets neutralized by default and a
 test that wants the interesting state opts in explicitly.
 """
 
+import os
 import subprocess
 from types import SimpleNamespace
 
@@ -326,3 +327,15 @@ def no_dialog_timers(monkeypatch):
     """
     monkeypatch.setattr(dialogs, "_later", lambda delay, fn: None)
     monkeypatch.setattr(dialogs, "_warm", False)  # no test inherits another's portal
+
+
+@pytest.fixture(autouse=True)
+def peer_is_this_interpreter(monkeypatch):
+    """The Hyprland a stand-in socket must be is this test process: the
+    peer check is on, as it is by default, and a stand-in server in a test
+    is a thread of the interpreter running it. A test of a peer that is not
+    Hyprland points HYPRUSE_HYPRLAND_EXE back at a path that is not this
+    interpreter's."""
+    monkeypatch.setenv("HYPRUSE_HYPRLAND_EXE", os.readlink("/proc/self/exe"))
+    monkeypatch.delenv("HYPRUSE_HYPRLAND_PID", raising=False)
+    monkeypatch.delenv("HYPRUSE_PEERCHECK", raising=False)

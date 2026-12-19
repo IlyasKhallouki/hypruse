@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- hypruse now checks who it is talking to on Hyprland's request and event
+  sockets. A process of the same user could delete the socket and bind its
+  own, then read every dispatch hypruse sent and answer with any reply
+  (a `clients` list that moves a click to another window). After connect()
+  and before anything is written, the peer must be your uid with
+  `/usr/bin/Hyprland` as its executable, else the call is refused and
+  nothing is sent (the hyprctl binary is not tried: it would not check
+  either). `HYPRUSE_HYPRLAND_EXE` names Hyprland where it is installed
+  elsewhere, `HYPRUSE_HYPRLAND_PID` pins its pid, and `HYPRUSE_PEERCHECK=0`
+  turns the check off.
+
 ## [0.17.0] - 2026-12-17
 
 ### Added
