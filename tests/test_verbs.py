@@ -546,6 +546,16 @@ def test_out_names_a_format_the_capture_cannot_have(capture, tmp_path, capsys, a
     assert capture["calls"] == [] and not dest.exists()
 
 
+def test_out_refuses_webp_without_a_system_mime_database(capture, tmp_path, capsys,
+                                                         monkeypatch):
+    # Python before 3.13 knows .webp only from /etc/mime.types, absent on Arch
+    monkeypatch.setattr(verbs.mimetypes, "guess_type", lambda name: (None, None))
+    for name in ("x.webp", "x.AVIF"):
+        assert verbs.main(["screenshot", "--out", str(tmp_path / name)]) == verbs.EXIT_USAGE
+        assert "PNG or JPEG" in capsys.readouterr().err
+    assert capture["calls"] == []
+
+
 def test_then_observations_render_in_their_own_shape(stub, capsys):
     stub("hypr", [TextContent(type="text", text="on workspace 3"),
                   TextContent(type="text", text=json.dumps(SNAP))])
