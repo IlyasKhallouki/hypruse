@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `--out x.webp` (and `.avif`) is refused again on Python 3.11 and 3.12
+  without a system `mime.types`, as on a stock Arch install, instead of
+  saving a PNG or JPEG under a WebP name.
+
 ## [0.17.0] - 2026-12-17
 
 ### Added
