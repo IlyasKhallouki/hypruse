@@ -24,10 +24,11 @@ MONS = [{"id": 0, "name": "eDP-1", "x": 0, "y": 0, "width": 1920, "height": 1080
          "scale": 1.0, "activeWorkspace": {"id": 5}, "specialWorkspace": {"id": 0}}]
 
 
+# as _ui_read gives them: `clickable` only when false
 ELEMENTS = [
-    {"role": "push button", "name": "Save", "x": 150, "y": 80, "clickable": True},
-    {"role": "push button", "name": "Save As", "x": 250, "y": 80, "clickable": True},
-    {"role": "text", "name": "Body", "x": 400, "y": 300, "clickable": True, "value": "hi"},
+    {"role": "push button", "name": "Save", "x": 150, "y": 80},
+    {"role": "push button", "name": "Save As", "x": 250, "y": 80},
+    {"role": "text", "name": "Body", "x": 400, "y": 300, "value": "hi"},
 ]
 
 META = {
@@ -124,6 +125,39 @@ def test_marks_builds_legend_and_stores_relative_offsets(wired, monkeypatch):
     assert srv._last_marks["items"][1] == {"dx": 50, "dy": 30, "label": "push button 'Save'",
                                            "role": "push button"}
     assert out[0].text == "pkg:6"  # the MARKED image was packaged, not the original
+
+
+def _marks_legend(monkeypatch, draw=b"M"):
+    monkeypatch.setattr(srv, "_grab_env", lambda **kw: (b"IMG", dict(META)))
+    monkeypatch.setattr(srv, "_draw_marks", lambda *a: draw)
+    monkeypatch.setattr(srv, "_package", lambda data, meta: [])
+    return json.loads(srv.marks()[-1].text)["legend"]
+
+
+def test_a_legend_row_says_only_what_the_image_cannot(wired, monkeypatch):
+    # the image shows where a mark is and click_ui(mark=N) clicks it
+    legend = _marks_legend(monkeypatch)
+    assert legend == [{"mark": 1, "role": "push button", "name": "Save"},
+                      {"mark": 2, "role": "push button", "name": "Save As"},
+                      {"mark": 3, "role": "text", "name": "Body", "value": "hi"}]
+
+
+def test_a_legend_row_still_says_a_control_is_disabled(wired, monkeypatch):
+    # ui says clickable only when false, and a greyed-out button can look
+    # like any other in the image
+    monkeypatch.setattr(srv, "_ui_read", lambda *a, **k: [
+        {"role": "push button", "name": "Save", "x": 150, "y": 80, "clickable": False}])
+    assert _marks_legend(monkeypatch) == [
+        {"mark": 1, "role": "push button", "name": "Save", "clickable": False}]
+
+
+def test_the_cli_and_a_legend_with_no_image_keep_the_points(wired, monkeypatch):
+    # Hermes places the marks it reads from the CLI by x and y, and without
+    # ImageMagick the legend is all there is
+    assert _marks_legend(monkeypatch, draw=None)[0]["x"] == 150
+    monkeypatch.setattr(srv, "_plain_blocks", True)
+    assert _marks_legend(monkeypatch)[0] == {"mark": 1, "role": "push button", "name": "Save",
+                                             "x": 150, "y": 80}
 
 
 def test_marks_pixel_math_honors_scale(wired, monkeypatch):
@@ -526,3 +560,27 @@ def test_a_tiled_permission_prompt_still_takes_the_click(monkeypatch, target):
     _scene(monkeypatch, [dict(PERMISSION, floating=False)])
     with pytest.raises(srv.trust.TrustError, match="Hyprland's own dialog"):
         _check(dict(make_client(), **target))
+
+
+def test_marks_of_a_gtk4_window_say_a_number_can_sit_beside_its_control(wired, monkeypatch):
+    monkeypatch.setattr(srv, "_gtk4_windows", {"0xa"})
+    monkeypatch.setattr(srv, "_grab_env", lambda **kw: (b"IMG", dict(META)))
+    monkeypatch.setattr(srv, "_draw_marks", lambda *a: b"M")
+    monkeypatch.setattr(srv, "_package", lambda data, meta: [])
+    tail = json.loads(srv.marks()[-1].text)
+    assert tail["note"] == srv._GTK4_MARKS_NOTE and "click_ui(mark=N)" in tail["note"]
+    assert "note" not in json.loads(srv.marks()[-1].text)  # once per window a session
+
+
+def test_a_legend_without_an_image_carries_the_gtk4_note_too(wired, monkeypatch):
+    monkeypatch.setattr(srv, "_gtk4_windows", {"0xa"})
+    monkeypatch.setattr(srv, "_grab_env", lambda **kw: (b"IMG", dict(META)))
+    monkeypatch.setattr(srv, "_draw_marks", lambda *a: None)
+    assert json.loads(srv.marks()[1].text)["note"] == srv._GTK4_MARKS_NOTE
+
+
+def test_marks_of_another_toolkit_carry_no_note(wired, monkeypatch):
+    monkeypatch.setattr(srv, "_grab_env", lambda **kw: (b"IMG", dict(META)))
+    monkeypatch.setattr(srv, "_draw_marks", lambda *a: b"M")
+    monkeypatch.setattr(srv, "_package", lambda data, meta: [])
+    assert "note" not in json.loads(srv.marks()[-1].text)

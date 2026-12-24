@@ -132,6 +132,11 @@ def _fit_ladder(start_scale: float, lossless: bool = False) -> list[tuple[str, i
     return [("png", None, s), *jpeg] if lossless else jpeg
 
 
+def _scale_args(s: float, base_scale: float) -> list[str]:
+    """grim's -s for a fraction `s` of the native pixels (see _grab_fitting)."""
+    return ["-s", f"{base_scale * s:g}"] if abs(s - 1.0) > 1e-6 else []
+
+
 def _grab_fitting(
     base_args: list[str],
     start_scale: float,
@@ -150,9 +155,7 @@ def _grab_fitting(
     That holds for -g and -o; a -T capture scales the window's own
     buffer instead, so _grab_toplevel passes base_scale 1.0."""
     for fmt, quality, s in _fit_ladder(start_scale, lossless):
-        args = list(base_args)
-        if abs(s - 1.0) > 1e-6:
-            args = ["-s", f"{base_scale * s:g}", *args]
+        args = [*_scale_args(s, base_scale), *base_args]
         if fmt == "jpeg":
             args = ["-t", "jpeg", "-q", str(quality), *args]
         data = _grim(args)
@@ -249,7 +252,7 @@ def _hidden_reason(
     a tiled one sets no flag, so a shown window can still be partly covered."""
     ws = c.get("workspace") or {}
     ref = hyprctl.workspace_ref(ws)
-    if ref not in hyprctl.visible_workspaces(monitors):
+    if unshown(c, monitors):
         return f"no monitor is showing its workspace {ws.get('name') or ws.get('id')}"
     # an inactive tab in a group: Hyprland 0.56 reports visible false,
     # older releases hidden true
@@ -285,6 +288,30 @@ def _shown(
     return _hidden_reason(c, monitors, clients) is None
 
 
+def unshown(c: dict[str, Any], monitors: list[dict[str, Any]]) -> bool:
+    """Whether no monitor shows the window's workspace: the case where
+    Hyprland sends it no frames (background.enroll)."""
+    ref = hyprctl.workspace_ref(c.get("workspace") or {})
+    return ref not in hyprctl.visible_workspaces(monitors)
+
+
+def wake(c: dict[str, Any]) -> bool:
+    """One capture of the window's own surface (grim -T), thrown away. A
+    hidden window that gets no frames is drawn for it and gets a frame
+    callback, which is what a starved Chromium needs to put its page in its
+    accessibility tree. Never a crop of the screen, so nothing of the
+    human's is captured, and not while the session is locked. False when it
+    could not (no window id, grim without -T, a lock)."""
+    toplevel = c.get("stableId")
+    if not toplevel or trust.session_locked():
+        return False
+    try:
+        _grim(["-t", "jpeg", "-T", str(toplevel)])
+    except ScreenshotError:
+        return False
+    return True
+
+
 def _readonly() -> bool:
     return os.environ.get("HYPRUSE_READONLY", "").lower() in ("1", "true", "yes", "on")
 
@@ -302,7 +329,18 @@ def _bring_forward(c: dict[str, Any], reason: str = "") -> str:
         )
     if _readonly():
         return "ask the human to bring it on screen"
-    return f"bring it on screen with hypr(action='focus_window', target='{c['address']}')"
+    return (f"bring it on screen with hypr(action='focus_window', target='{c['address']}'), "
+            "which takes over the human's screen")
+
+
+def _hidden_hint(c: dict[str, Any], reason: str, see: str) -> str:
+    """What to do with a window that is not on screen: first the tools that
+    work on it where it is and leave the human's screen alone, then, for
+    `see` (what the pixels are wanted for), bringing it forward."""
+    if _readonly():
+        return f"Read its controls with ui; {see}, {_bring_forward(c, reason)}"
+    return (f"Act on it where it is with click_ui and keyboard(window='{c['address']}'), "
+            f"which leave the human's screen alone; {see}, {_bring_forward(c, reason)}")
 
 
 def _not_shown(
@@ -312,8 +350,8 @@ def _not_shown(
     again cannot help (no -T, no window id): capture_stable stops on it."""
     cls = CaptureRefused if final else ScreenshotError
     return cls(
-        f"window {c['address']} is not shown ({reason}), and {why}. To see it, "
-        f"{_bring_forward(c, reason)}."
+        f"window {c['address']} is not shown ({reason}), and {why}. "
+        f"{_hidden_hint(c, reason, 'to see it')}."
     )
 
 
@@ -365,7 +403,7 @@ def _grab_toplevel(
     max_bytes: int | None,
     lossless: bool,
     own_scale: float,
-) -> tuple[bytes, str, float]:
+) -> tuple[bytes, str, float, list[str]]:
     """The window's own surface via `grim -T`, so a window on a hidden
     workspace or under another window still returns its own pixels.
     Hyprland's stableId is the window's ext-foreign-toplevel-list
@@ -383,7 +421,8 @@ def _grab_toplevel(
     when the image is not the window's size: a client-side shadow around
     the surface would offset every mapped point, where the screen crop
     maps exactly. Other failures (grim missing, the byte budget) raise
-    ScreenshotError as themselves."""
+    ScreenshotError as themselves. The fourth item is grim's arguments
+    for the same capture (capture_raw)."""
     toplevel = c.get("stableId")
     if not toplevel:
         raise _NoToplevel("this Hyprland gives no window id to capture it by")
@@ -405,7 +444,63 @@ def _grab_toplevel(
             f"its capture came back {iw}x{ih}, not the window's size (it may be mid-animation)",
             retry=True,
         )
-    return data, fmt, factor
+    return data, fmt, factor, [*_scale_args(applied, 1.0), "-T", str(toplevel)]
+
+
+def _views(monitors: list[dict[str, Any]], rect: tuple[int, int, int, int]) -> dict[str, Any]:
+    from hypruse import shots  # shots imports this module
+
+    return shots.views_of(monitors, rect)
+
+
+def _monitor_name(
+    monitors: list[dict[str, Any]], c: dict[str, Any] | None, x: float, y: float
+) -> str:
+    """The monitor a capture is of: a window's own, else the one at the origin."""
+    try:
+        if c is not None:
+            m = next((m for m in monitors if m.get("id") == c.get("monitor")), None)
+            if m is not None:
+                return str(m.get("name", ""))
+        m = hyprctl.monitor_at(monitors, x, y)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return ""
+    return str(m.get("name", "")) if m else ""
+
+
+def parse_ppm(data: bytes) -> tuple[int, int, bytes]:
+    """(width, height, RGB bytes) of a binary PPM, the format grim writes
+    with -t ppm: no encoding, so comparing two captures costs no decoder."""
+    if not data.startswith(b"P6"):
+        raise ScreenshotError("not a binary PPM")
+    fields: list[int] = []
+    i, n = 2, len(data)
+    while len(fields) < 3:
+        while i < n and data[i] in b" \t\r\n":
+            i += 1
+        if data[i:i + 1] == b"#":
+            while i < n and data[i] not in b"\r\n":
+                i += 1
+            continue
+        j = i
+        while j < n and data[j] not in b" \t\r\n":
+            j += 1
+        try:
+            fields.append(int(data[i:j]))
+        except ValueError as exc:
+            raise ScreenshotError("unreadable PPM header") from exc
+        i = j
+    w, h, maxval = fields
+    pixels = data[i + 1:i + 1 + w * h * 3]
+    if maxval != 255 or len(pixels) != w * h * 3:
+        raise ScreenshotError("unexpected PPM layout")
+    return w, h, pixels
+
+
+def capture_raw(args: list[str]) -> tuple[int, int, bytes]:
+    """The capture grim makes with these arguments, as raw RGB: what a
+    shot's pixels are compared with before a click from it (shots)."""
+    return parse_ppm(_grim(["-t", "ppm", *args]))
 
 
 def capture(
@@ -492,11 +587,12 @@ def capture(
                 raise _not_shown(c, hidden, str(grabbed))
             grabbed = None
     if grabbed is not None:
-        data, fmt, factor = grabbed
+        data, fmt, factor, raw = grabbed
         meta["source"] = "window"
     else:
         data, fmt, applied = _grab_fitting(base, start_scale, max_bytes, lossless, base_scale)
         factor = base_scale * applied
+        raw = [*_scale_args(applied, base_scale), *base]
         if window:
             meta["source"] = "screen"
             meta["note"] = (
@@ -506,18 +602,26 @@ def capture(
     meta["image"] = [iw, ih]
     meta["format"] = fmt
     meta["scale"] = round(factor, 6)
-    meta["coords"] = "click a target at global = geometry[:2] + image_pixel / scale"
+    # no sentence on mapping a pixel back rides on every image: the server
+    # puts the shot id first, which pointer and zoom take with this image's
+    # pixels, and the tool descriptions carry the formula. What the server
+    # keeps with that id (server._register_shot pops it): the same capture
+    # as raw pixels, the window, the monitors
+    gx, gy, gw, gh = meta["geometry"]
+    meta["_shot"] = {
+        "raw": raw,
+        "views": _views(monitors, (gx, gy, gw, gh)),
+        "monitor": meta.get("monitor") or _monitor_name(monitors, c if window else None, gx, gy),
+    }
+    if window:
+        meta["_shot"]["stable_id"] = str(c.get("stableId") or "")
     if meta.get("visible") is False:
-        meta["coords"] += (
-            f"; but the window is not on screen ({hidden}), so {_bring_forward(c, hidden)} "
-            "and capture again before clicking: these coordinates now point at "
-            "whatever is shown there, and bringing it forward can move it"
-        )
         # Hyprland marks a window on a hidden workspace suspended, and many
         # apps (kitty, ghostty) stop drawing while suspended
         meta["note"] = (
-            "not on screen: many apps stop drawing while hidden, so this may "
-            "show the window as it last looked, not as it is now."
+            f"not on screen ({hidden}): it may show how it last looked, and a click at "
+            f"these points hits what is shown there. "
+            f"{_hidden_hint(c, hidden, 'to click by pixels')}, then capture again"
         )
     return data, meta
 
@@ -530,7 +634,7 @@ def _toplevel_or_reason(
     lossless: bool,
     own_scale: float,
     hidden: str | None,
-) -> tuple[bytes, str, float] | _NoToplevel:
+) -> tuple[bytes, str, float, list[str]] | _NoToplevel:
     """_grab_toplevel, or why it could not. A hidden window caught
     mid-animation (its buffer not yet at the size hyprctl reports) is
     retried for up to about a second, since nothing else can capture it."""

@@ -9,15 +9,276 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - `keyboard` with `window=` on the window you are in focused that window
-  again just before sending the keys. In automatic background mode that
-  call runs on your screen only because the window has your focus, so the
-  dispatch did nothing, except when you switched away in between: then it
-  pulled you back into the window you had just left and typed there. The
-  window is no longer focused again: its focus is checked under the seat
-  lock right before the keys, and if it has gone nothing is sent. A switch
-  in the middle of a long text can still leave the rest of it with the
-  window you moved to, as before. `background=false` and `HYPRUSE_BACKGROUND=0` still focus the
-  window first.
+  again just before sending the keys, which also moved your cursor to its
+  middle. In automatic background mode that call runs on your screen only
+  because the window has your focus, so the dispatch did nothing useful,
+  except when you switched away in between: then it pulled you back into
+  the window you had just left and typed there. The window is no longer
+  focused again: its focus is checked under the seat lock right before the
+  keys, and if it has gone nothing is sent. A switch in the middle of a
+  long text can still leave the rest of it with the window you moved to,
+  as before. `background=false` and `HYPRUSE_BACKGROUND=0` still focus the
+  window first (#18, thanks @ConsultingFuture4200).
+
+## [0.17.0] - 2026-12-17
+
+### Added
+
+- A name that matches nothing in `ui` or `click_ui` now says when the page
+  is still loading (its web document reports busy), and lists up to 5 of
+  the names the read found that are most like it. `click_ui` sends those
+  names in a second block, so its first line stays the plain miss.
+- Every image hypruse returns (`screenshot`, `zoom`, `marks`, and
+  `then="screenshot"`) now has a short id, `s3`, first in its metadata.
+  `pointer`, `zoom` and a sequence's pointer steps take `shot="s3"` with a
+  point in that image's own pixels, zooms included, and hypruse does the
+  conversion, so the agent no longer works out
+  `geometry[:2] + pixel / scale`. Global coordinates work as before. The
+  shell verbs take `--shot sN` and keep the newest 16 ids in their state
+  file, handed out under its lock so two parallel captures never share
+  one. Thanks to @nyrda, whose hyprmasq showed shot ids with transforms the
+  server keeps.
+- A point from a shot is refused, with a fresh capture to read it again
+  from, when the shot's window closed, was replaced at its address, moved,
+  resized or left the screen, or its monitor shows another workspace. The
+  MCP server also keeps the pixels of its last few captures, in memory and
+  never on disk, and before a click or a drag from one it captures again
+  and compares a 49x49 box around each target: content that moved under a
+  pending click is refused, while a blinking caret or a video that keeps
+  changing is not. A window off screen is refused without any capture,
+  since the pointer cannot reach it, and nothing is captured for a pointer
+  action refused in the background. Thanks to @nyrda, whose hyprmasq
+  refuses a stale target this way and whose thresholds tell a moved edge
+  from a caret.
+- A `sequence` reply ends with one line giving the state of what its steps
+  set, from the values they already read back: a slider's value, a check
+  box's state, a field's length (never its text), for example
+  `end state, as the steps read it back: slider 'Volume' 50; check box
+  'Agree' checked=true`. It reads nothing itself.
+- `wait_for(event="ui", window=..., match=...)` waits for a control
+  instead of a compositor event: until an element whose name contains
+  `match` (folded as `ui` folds names) is in the window's accessibility
+  tree, or with `gone=true` until none is. It counts what `ui` would list,
+  any role, and in a browser the page only, since a tab carries the page's
+  name before the page is in the tree. It reads the tree every 0.25 s
+  until the timeout, off the tool lock like the other waits, and registers
+  for no accessibility events. The reply is the control's role and name,
+  with its number or tick where it has one (never a text field's text),
+  and `already: true` when it was there at the first read; a timeout lists
+  the nearest names. A page not yet in the tree, or a tree larger than one
+  read takes, never counts as gone. Sequence steps take the same wait, and
+  the CLI has `hypruse wait_for ui --match NAME [--window ADDR] [--gone]`.
+  Use it instead of reading `ui` again and again until a page shows a
+  control.
+- `pointer(action="scroll")` aimed at a window you are not in, with the new
+  `window=` or a `shot=` of that window, scrolls it in the background. It
+  sets the window's vertical scroll bar through accessibility, by about
+  what a wheel notch scrolls, and reads it back; it used to be refused,
+  since the pointer is your cursor. A window that is not on screen is then
+  captured once by itself, because GTK 4 lays out a hidden window only when
+  it draws, and until then its controls keep their old positions. Modifier
+  keys and sideways scrolls are refused there. The shell verb takes
+  `pointer scroll DY --window ADDR`.
+
+### Changed
+
+- `click_ui(text=...)` fills a web page's text field in Chrome or
+  Chromium in a window you are not in. Chromium offers no accessibility
+  text to replace there, so the call used to refuse and the agent had to
+  click the field and type in two more calls. Now the field takes the
+  app's focus through accessibility, `ctrl+a` selects what it holds, the
+  text is typed over it with `sendshortcut`, and the field is read back.
+  The keys go only once the app reports the field focused. The same
+  rules as a background click on a field apply (refused in GTK 4, and in
+  GTK 2 or 3 while `focus_on_activate` is on), a password field needs
+  `allow_auth=true`, and text with a newline, tab or backspace is refused.
+  In the window you are in it is still refused.
+- `ui` replies are shorter. An element carries `clickable` only when it is
+  `false` (hidden or disabled now), since `true` sat on nearly every row;
+  the same goes for `then='ui'`, the `marks` legend and the candidates of
+  an ambiguous `click_ui`. The note on a window that is not on screen is
+  one short line: `0x... is not on screen (<reason>): use click_ui; a
+  pointer at these points hits what is on screen`. Nothing in this
+  repository needs the key: the Hermes backend copies it only when it is
+  there.
+- `wait_for` answers from an event that arrived after your last action,
+  while the agent was deciding to wait. The MCP server now keeps one
+  Hyprland event stream open across calls. Before, a wait listened only
+  from the moment it was called: in the benchmark a page title changed
+  0.8 s after a click, the agent called `wait_for` 1.7 s after it, and
+  the wait timed out; a file dialog that opened during a `click_ui` step
+  of a `sequence` was missed the same way. Such an event now answers at
+  once with `already: true`. An event from before your last action never
+  answers, so a title that already matched before a click does not count,
+  and each event answers one wait only. A `window_open` also matches a
+  window whose title is set just after it opens, as well as its class.
+  The CLI verb still listens from the moment it starts.
+- Other tool calls run while `wait_for` blocks. A `ui` call the agent sent
+  alongside a 20 s wait used to sit behind it until the wait ended. A wait
+  inside a `sequence` still holds the other calls back.
+- `click_ui(name=...)` right after your own `ui`, `marks` or `then='ui'`
+  read of the same window presses the control from that read instead of
+  reading the whole tree again, which takes 8 to 12 s in a large app. It
+  checks the one control live first, in one round trip: its name, role,
+  states and position must be as read. Anything else reads the tree again,
+  as before: a difference, another action in between, a read over 30 s
+  old, a window that changed size or class, a Hyprland event about the
+  window, a browser read that left its tabs and toolbar out, or a name
+  the read does not settle on one control. Setting a
+  value or text, and a text field, always read the tree, so the password
+  check is never skipped.
+- Reading accessibility trees costs fewer calls. The accessibility bus
+  address is asked once and kept while it answers, where every call
+  started a `busctl` process. Each app's toolkit is read once. A name
+  search that finds a label reads the fields it names in batches, and one
+  that falls back to elements in other roles checks them in batches after
+  the walk, where each took 4 to 7 calls in turn.
+- A screenshot or `zoom` of a window that is not on screen no longer
+  tells the agent to bring it forward with `hypr(action='focus_window')`
+  first. It now offers `click_ui` and `keyboard(window=...)`, which work
+  on the window where it is, and warns that `focus_window` takes over
+  your screen.
+- In a browser window (Chromium, Firefox), `ui` without a name, and
+  `then='ui'`, list the page only. The browser's own tabs, toolbar and
+  address bar are left out, and a short note says that `ui(name=...)`
+  still finds them. They were about 40% of the characters in the Chromium
+  `ui` replies of the December benchmark runs. `marks` still numbers every
+  control.
+- The MCP server says a window is not on screen once per window, not on
+  every read of it. One benchmark round had that note 48 times.
+- Names in `ui`, `marks` and `click_ui` match with case, spaces, hyphens
+  and underscores counting alike, so "release notes" finds
+  "release-notes-1.4.md".
+- A `marks` legend row now carries the mark, role, name, the value or
+  checked state, and `clickable: false` on a hidden or disabled control,
+  without x and y: the image shows where each mark is, and
+  `click_ui(mark=N)` clicks it. A 60-mark legend cost about 2,800 tokens.
+  The CLI's legend, and a legend sent without an image (no ImageMagick),
+  keep the points.
+- Capture metadata no longer carries the `coords` sentence on mapping a
+  pixel back: the shot id leads it, and the tool descriptions say how to
+  pass it or map a pixel by hand. A capture of a hidden window says what
+  it may show and what to do in one short note instead of two.
+- The tool descriptions are about 30% shorter (11,100 characters, from
+  15,400, with this release's new rules in them), since a client sends
+  them with every request. The rules stay,
+  among them what to do after a refusal, `allow_auth` for password fields,
+  and what each acting tool does in the background. Event and action names
+  the schema already lists are no longer repeated.
+- A `sequence` reply has a new second line saying what reached the
+  desktop: `delivery: complete`, `delivery: none`, or `delivery: partial at
+  step 2 (steps 0-1 done)`. The first line is unchanged. A sequence that
+  clicks or drags from a shot compares every such target with its shot
+  once, before step 0, since later steps change the screen on purpose.
+- The server instructions no longer teach the coordinate arithmetic; they
+  say to pass `shot=` with image pixels. The room it left goes to what
+  changed elsewhere: `ui` in a browser lists the page only, `wait_for`
+  counts an event since your last action and waits for a control with
+  `event="ui"`, `sequence` checks all its steps first and says how far
+  delivery got, and the pointer scrolls a window in the background.
+- The first `ui` or `marks` read of a GTK 4 window says its positions can
+  sit up to about 25 px up and left of where its controls are drawn, and to
+  press them with `click_ui`, not the pointer. GTK 4 drops each padded
+  parent's border and padding from a control's position: a check box in
+  the benchmark's questionnaire read 19 px left and 15 px up of its box.
+
+### Fixed
+
+- A window on a workspace no monitor shows stopped updating its
+  accessibility tree. Hyprland sends such a window no frames, and Chromium
+  then kept an empty stand-in for a new page in its tree until it got one,
+  through any number of reads and sleeps (46 s in one benchmark run). The
+  first time hypruse acts on or reads such a window (`click_ui`,
+  `keyboard(window=...)`, a background `pointer` scroll, `ui`, `marks`, a
+  window `screenshot`, `wait_for(event="ui")`), it turns Hyprland's
+  `render_unfocused` on for that window alone and tags it `hypruse-fresh`.
+  In a probe on Hyprland 0.57.2 a hidden page was then fresh after 10 of
+  10 navigations, as fast as a visible one. Hyprland 0.57.2 keeps sending
+  the window frames until it closes, even after the property is turned off
+  again, so only windows the agent works on get it: never one in read-only
+  mode, in a dry run or outside `HYPRUSE_CONFINE`, and the window's
+  `focus_on_activate` is left as it was. Where Hyprland refuses the
+  property (before 0.53), the MCP server waits, after a background action
+  and without holding up the reply, for the window's next title (up to 6
+  s), then captures it once with `grim -T` and throws the capture away.
+  Either way, a read that finds the stand-in page captures a hidden window
+  once and reads it once more, and if the page is still missing, the reply
+  says it has not reached the accessibility tree yet.
+- With `HYPRUSE_SCREENSHOT_MODE=file`, two captures saved in the same
+  millisecond got the same file name, and the later one overwrote the
+  earlier one under its metadata. Files are now named
+  `shot-<ms>-<counter>` and created exclusively, so no capture overwrites
+  another, even one from another process.
+- A path typed with `keyboard(window=...)` into a GTK file chooser in the
+  background arrived garbled. The keys went one by one through
+  `sendshortcut`, and the location field's inline completion ran between
+  them, so `/home/alice/Documents/...` arrived as `/home/alice/lice/`. In
+  the benchmark one file pick took 31 calls this way. The path now goes
+  into the location field whole, through the accessibility interface: the
+  field's text is replaced, `ctrl+l` is pressed first when the field is
+  hidden or the search field shows, and a trailing newline is pressed as
+  Return 0.3 s after it, since GTK ignores a Return that comes right after
+  the text changed. A GTK file dialog, a portal's included, never gets a
+  path key by key any more; when the field cannot be set, the typing is
+  refused. A chooser that sits inside another dialog (`yad --file`) is not
+  recognised as one and still gets its keys one by one. In an XWayland app,
+  where Hyprland sends background keys to the focused window instead,
+  neither `ctrl+l` nor Return is sent: the path still goes in when the
+  location field shows, and the agent presses Open with `click_ui`.
+- In other hidden GTK windows with several text fields, none of which
+  reports focus, typed text now goes through the accessibility interface
+  into the field that is showing when only one is, where it used to go
+  key by key. A field that shows a moment after a key sent just before
+  (`ctrl+l` in the step before) is waited for, up to 0.3 s. A password
+  field still needs `allow_auth=true`, and so do keys sent to a window
+  with a password field among its fields.
+- A walk of a Qt app's tree no longer lists a container with more
+  children than a walk reads (6000), or one that makes its children on
+  demand with more than 1000 of them. Qt's bridge lists every child
+  however many there are, so a LibreOffice sheet on the Qt backend could
+  stall the read. The ATK bridge already refuses a list of more than
+  65536 children.
+- A `click_ui` step in a `sequence` that hit an ambiguous name wrote its
+  candidates, field values included, as Python object text into the
+  sequence's first line, which is the line a journal records. A step now
+  reports its first line only.
+- A `sequence` checked only each step's op and action before step 0, so a
+  point off every monitor or outside its image, keys that do not parse, a
+  character an XWayland window's keyboard layout has no key for, a window
+  that does not exist or a marks number that is gone was found only at its
+  turn, after the steps before it were sent. Every step's arguments are now
+  checked first, and a bad one refuses the whole sequence with nothing
+  sent. Thanks to @nyrda, whose hyprmasq checks a whole batch before any
+  of it is sent and reports delivery as none, partial or complete.
+- A file chooser that a press in a window you are not in opened (a
+  `click_ui` press, or Return, space or a ctrl shortcut sent with
+  `keyboard(window=...)`) mapped on your workspace and took your keyboard.
+  Moving it after it opens cannot help, since Hyprland focuses a new window
+  in the same step it announces it. On Hyprland 0.57+ with a Lua config,
+  such a press now first switches on a window rule, with one `hyprctl
+  eval`, that maps portal file choosers silently on the target window's
+  workspace with no focus. The rule goes off at the first chooser that
+  maps, or after 15 s inside Hyprland, so a hypruse that crashed cannot
+  leave it on. Once hypruse has seen one chooser, it also turns the rule
+  off about 2 s after a press that opened nothing. Before that it waits,
+  since a portal starting cold opened its first chooser 5.6 s after the
+  press returned. The result says `a file chooser opened on workspace N`
+  when one did. A chooser you open yourself while the rule is on lands on
+  the agent's workspace too, since no rule can tell the two apart. A
+  `hyprland.conf` session gets nothing new.
+- A background result said `the human's focus untouched` whenever your
+  focused window read the same before and after the action. That missed a
+  window that took your focus for 0.14 s and gave it back, and keys you
+  typed then went to it. The MCP server now also reads Hyprland's focus
+  events since the action and ends the result with a `WARNING` naming the
+  window that took your focus.
+- `click_ui` on a GTK 4 dropdown in a window you are not in pressed the
+  button inside it, and its list opened as a popup that takes your
+  keyboard until it closes. A GTK 4 dropdown, and the button inside it,
+  are now refused in the background. A GTK 4 check box or radio button
+  stays refused there too: it has no accessibility action, and GTK 4
+  drops its focus as soon as `sendshortcut` hands the keyboard back, so
+  keys cannot be aimed at it.
 
 ## [0.16.1] - 2026-11-30
 

@@ -157,7 +157,7 @@ def test_keyboard_window_on_other_workspace_does_not_abort(wired, monkeypatch):
     monkeypatch.setattr(srv.hyprctl, "query", lambda cmd: {"name": "8"})  # focus landed on ws 8
     _stream(monkeypatch, [[("workspace", {"name": "8"})]])
     steps = [
-        {"op": "keyboard", "action": "type", "text": "echo hi", "window": "0xterm"},
+        {"op": "keyboard", "action": "type", "text": "echo hi", "window": "0xa7e"},
         {"op": "keyboard", "action": "key", "keys": "enter"},
     ]
     out = srv.sequence(steps, then="none")
@@ -171,7 +171,7 @@ def test_click_ui_step_focus_switch_is_excused(wired, monkeypatch):
     monkeypatch.setattr(srv.hyprctl, "query", lambda cmd: {"name": "5"})
     _stream(monkeypatch, [[("workspace", {"name": "5"})]])
     steps = [
-        {"op": "click_ui", "name": "Save", "window": "0xapp"},
+        {"op": "click_ui", "name": "Save", "window": "0xa99"},
         {"op": "keyboard", "action": "key", "keys": "enter"},
     ]
     out = srv.sequence(steps, then="none")
@@ -466,11 +466,30 @@ def test_dispatch_wraps_bad_args(monkeypatch):
         srv._dispatch_step({"op": "pointer", "nonsense": 1})
 
 
-def test_dispatch_strips_then(monkeypatch):
+def test_dispatch_runs_every_step_with_then_none(monkeypatch):
+    # a step's own `then`, or its tool's default, would give each step an
+    # observation of its own and paste its blocks into the sequence head
     seen = {}
-    monkeypatch.setattr(srv, "_SEQ_HANDLERS", {"x": lambda **kw: seen.update(kw) or "ok"})
-    srv._dispatch_step({"op": "x", "action": "go", "then": "desktop"})
-    assert "then" not in seen and seen["action"] == "go"
+
+    def record(**kw):
+        seen.update(kw)
+        return "ok"
+
+    for op in ("pointer", "keyboard", "hypr", "click_ui"):
+        seen.clear()
+        monkeypatch.setattr(srv, "_SEQ_HANDLERS", {op: record})
+        srv._dispatch_step({"op": op, "action": "go", "then": "desktop"})
+        assert seen == {"action": "go", "then": "none"}
+        seen.clear()
+        srv._dispatch_step({"op": op, "action": "go"})
+        assert seen["then"] == "none"
+
+
+def test_dispatch_gives_wait_for_no_then(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(srv, "_SEQ_HANDLERS", {"wait_for": lambda **kw: seen.update(kw) or "ok"})
+    srv._dispatch_step({"op": "wait_for", "event": "window_open", "then": "desktop"})
+    assert "then" not in seen and seen["event"] == "window_open"
 
 
 def test_expected_signatures_mapping():
@@ -582,11 +601,17 @@ def test_a_config_reload_wait_without_a_match_still_passes_the_check():
                       {"op": "wait_for", "event": "config_reload", "match": ""}])
 
 
+# the arguments each value needs: the check reads them too
+_NEEDS = {"move": {"x": 1, "y": 2}, "drag": {"x": 1, "y": 2, "to_x": 3, "to_y": 4},
+          "scroll": {"scroll_dy": 1}, "type": {"text": "hi"}, "key": {"keys": "esc"},
+          "ui": {"match": "Saved"}}
+
 _ACCEPTED = (
-    [{"op": "pointer", "action": a} for a in get_args(srv.PointerAction)]
-    + [{"op": "keyboard", "action": a} for a in get_args(srv.KeyboardAction)]
+    [{"op": "pointer", "action": a, **_NEEDS.get(a, {})} for a in get_args(srv.PointerAction)]
+    + [{"op": "keyboard", "action": a, **_NEEDS.get(a, {})}
+       for a in get_args(srv.KeyboardAction)]
     + [{"op": "hypr", "action": a} for a in get_args(srv.HyprAction)]
-    + [{"op": "wait_for", "event": e} for e in get_args(srv.WaitEvent)]
+    + [{"op": "wait_for", "event": e, **_NEEDS.get(e, {})} for e in get_args(srv.WaitEvent)]
     + [{"op": "click_ui", "name": "Save"}]
 )
 
@@ -605,3 +630,15 @@ def test_a_steps_own_then_is_still_not_checked(wired, monkeypatch):
     steps = [{"op": "keyboard", "action": "key", "keys": "esc", "then": "Desktop"}]
     out = srv.sequence(steps, then="none")
     assert [s["op"] for s in wired] == ["keyboard"] and "all 1/1" in _head(out)
+
+
+def test_a_step_that_answers_in_blocks_reports_its_head_line_only(wired, monkeypatch):
+    # a click_ui miss sends its nearest names, and an ambiguous name its
+    # candidates with their values, as a second block: in a sequence that
+    # second block would land in the sequence's own head line
+    _stream(monkeypatch, [])
+    monkeypatch.setattr(srv, "_dispatch_step", lambda step: [
+        srv._text("no matching 'Sav' elements in yad"), srv._text("nearest names: 'Save'")])
+    out = srv.sequence([{"op": "click_ui", "name": "Sav"}], then="none")
+    assert "[0] click_ui : no matching 'Sav' elements in yad" in _head(out)
+    assert "nearest names" not in _head(out)

@@ -18,8 +18,11 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
 import subprocess
+from collections.abc import Callable, Iterable
+from difflib import SequenceMatcher
 from typing import Any
 
 from hypruse import dbuswire, journal
@@ -51,6 +54,7 @@ COORD_WINDOW = 1  # ATSPI_COORD_TYPE_WINDOW: extents relative to the toplevel
 _STATE_ENABLED, _STATE_SENSITIVE, _STATE_SHOWING, _STATE_VISIBLE = 8, 24, 25, 30
 _STATE_FOCUSED = 12
 _STATE_EDITABLE = 7
+_STATE_BUSY = 3  # a web document that is still loading
 
 # AtspiRelationType: a label names a field through these
 _REL_LABEL_FOR, _REL_LABELLED_BY = 1, 2
@@ -122,6 +126,61 @@ ACTIONABLE_ROLE_NUMS = frozenset(
         88,  # link
     }
 )
+
+# A browser's own chrome is what it draws around the page: tab strip,
+# toolbar, address bar, bookmarks. A read of the page can leave it out.
+DOC_WEB_ROLE = 95  # document web: a page, or a frame inside one
+_CHROME_SIGNS = frozenset({38, 63})  # page tab list, tool bar: a browser draws these
+# drawn by the browser over its page, and kept with it: an alert or a
+# dialog is something the page waits on
+_OVER_PAGE = frozenset({2, 16, 101, 102})  # alert, dialog, notification, info bar
+# the names an empty search offers as nearest: names of controls, labels,
+# headings and rows, never a text field's contents
+# label, list item, table cell, heading, tree item
+_NEAR_ROLES = ACTIONABLE_ROLE_NUMS | {29, 32, 56, 83, 91}
+_NEAR_MAX = 3000  # distinct names a walk keeps for the comparison
+
+
+def fold_name(text: str) -> str:
+    """A name as a search compares it: case, and runs of spaces, hyphens and
+    underscores, count alike ("release notes" finds "release-notes-1.4.md")."""
+    return re.sub(r"[\s_-]+", " ", text.casefold()).strip()
+
+
+def name_matcher(name: str) -> Callable[[str], bool]:
+    """Whether an accessible name contains `name`, folded. A name that is
+    only separators ("-") is matched as it is, or it would match everything."""
+    want = fold_name(name)
+    if want:
+        return lambda nm: want in fold_name(nm)
+    raw = name.casefold()
+    return lambda nm: raw in nm.casefold()
+
+
+def same_name(a: str, b: str) -> bool:
+    """An exact match, folded the way a search folds."""
+    fa, fb = fold_name(a), fold_name(b)
+    return fa == fb if (fa or fb) else a.casefold() == b.casefold()
+
+
+def nearest_names(name: str, names: Iterable[str], n: int = 5) -> list[str]:
+    """Up to `n` of `names` most like `name`, best first: a cheap string
+    similarity plus a bonus for whole words in common. Nothing far off."""
+    want = fold_name(name) or name.casefold()
+    words = set(want.split())
+    sm = SequenceMatcher(autojunk=False)
+    sm.set_seq2(want)
+    scored: list[tuple[float, int, str]] = []
+    for i, nm in enumerate(names):
+        got = fold_name(nm)[:80]
+        if not got:
+            continue
+        sm.set_seq1(got)
+        shared = len(words & set(got.split())) / max(len(words), 1)
+        score = sm.ratio() + shared / 2
+        if score >= 0.5:
+            scored.append((-score, i, nm))
+    return [nm for _s, _i, nm in sorted(scored)[:n]]
 
 
 def _busctl(address: str, verb: str, *args: str) -> Any:
@@ -231,6 +290,9 @@ class Bus:
     def __init__(self, address: str):
         self.address = address
         self._busctl = False  # set once the socket could not be reached
+        # svc -> (ToolkitName, Version): a unique bus name is never reused on
+        # a bus, so what its app said stays true while the connection lives
+        self.toolkits_seen: dict[str, tuple[str, str]] = {}
 
     def _wire(self) -> dbuswire.Connection | None:
         if self._busctl:
@@ -316,8 +378,31 @@ class Bus:
             return None
 
 
+# The connection to the accessibility bus, kept while its socket can be
+# reached: asking the session bus for the address spawned busctl on every
+# call, and the kept Bus also remembers each app's toolkit.
+_kept: Bus | None = None
+
+
 def connect() -> Bus:
-    return Bus(bus_address())
+    """The accessibility bus. Its address is asked of the session bus once
+    and kept while a socket to it can be opened; when it cannot (the bus
+    restarted at another address), it is asked again."""
+    global _kept
+    kept = _kept
+    if kept is not None:
+        try:
+            dbuswire.connection(kept.address)
+            return kept
+        except dbuswire.Unreachable:
+            _kept = None
+    bus = Bus(bus_address())
+    try:
+        dbuswire.connection(bus.address)
+    except dbuswire.Unreachable:
+        return bus  # busctl carries its calls; nothing to keep
+    _kept = bus
+    return bus
 
 
 def apps(bus: Bus) -> list[tuple[str, str]]:
@@ -649,6 +734,12 @@ def element_value(bus: Bus, svc: str, path: str, role: int, states: set[int]) ->
     return {}
 
 
+def shown_text(text: str) -> str:
+    """`text` as element_value reports a field that holds it: a long text
+    cut to its head, ending with "..."."""
+    return text if len(text) <= _MAX_TEXT else text[:_MAX_TEXT] + "..."
+
+
 def _percent(current: float, low: float, high: float) -> dict[str, int]:
     """Where a value sits in its range, or nothing when the toolkit reports
     NaN or infinity (round() raises on them, which failed the whole read)."""
@@ -676,6 +767,11 @@ WALK_BUDGET = 6000
 
 _PROPERTIES = "org.freedesktop.DBus.Properties"
 _PREFETCH = 64  # objects whose basics one round trip asks for
+# container roles whose children a Qt walk counts before listing them: list,
+# table, tree, tree table, document spreadsheet, list box
+_CONTAINER_ROLES = frozenset({31, 55, 65, 66, 92, 98})
+_STATE_MANAGES_DESCENDANTS = 31
+_MANAGED_CHILDREN = 1000  # children a container that makes them on demand may list
 
 
 def _state_bits(words: Any) -> set[int]:
@@ -709,6 +805,7 @@ class _Walk:
                  state_roles: frozenset[int] = frozenset()):
         self._bus, self._root, self._max = bus, root, max_nodes
         self._state_roles = state_roles
+        self._guard: bool | None = None  # whether children need checking first (Qt)
         self.parents: dict[tuple[str, str], tuple[str, str]] = {}
         self._want = tuple(dict.fromkeys((*fields, "children")))  # the walk itself needs children
         self._info: dict[tuple[str, str], dict[str, Any]] = {}
@@ -735,7 +832,47 @@ class _Walk:
             self._fetch([node], (key,))
         return self._info[node][key]
 
+    def _guarded(self) -> bool:
+        """Whether a container's children must be counted before they are
+        listed. Qt's bridge lists every child however many there are (a
+        spreadsheet's cells), where the ATK bridge refuses past 65536."""
+        if self._guard is None:
+            self._guard = toolkit(self._bus, self._root[0])[0].lower().startswith("qt")
+        return self._guard
+
     def _fetch(self, nodes: list[tuple[str, str]], keys: tuple[str, ...]) -> None:
+        if "children" in keys and self._guarded():
+            first = tuple(k for k in keys if k != "children")
+            self._fetch_keys(nodes, first if "role" in first else (*first, "role"))
+            self._fetch_children(nodes)
+            return
+        self._fetch_keys(nodes, keys)
+
+    def _fetch_children(self, nodes: list[tuple[str, str]]) -> None:
+        """Children for `nodes`, whose roles are read, without listing a
+        container that would flood the walk: one in a container role with
+        more children than a walk reads, or one that makes its children on
+        demand (MANAGES_DESCENDANTS) with more than _MANAGED_CHILDREN. Those
+        read as having none, as the ATK bridge's refusal does."""
+        need = [n for n in nodes if "children" not in self._info[n]]
+        big = [n for n in need if self._info[n].get("role") in _CONTAINER_ROLES]
+        calls: list[tuple[str, ...]] = []
+        for svc, path in big:
+            calls += [(svc, path, _PROPERTIES, "Get", "ss", _ACCESSIBLE, "ChildCount"),
+                      (svc, path, _ACCESSIBLE, "GetState")]
+        replies = self._bus.call_many(calls) if calls else []
+        listed = [n for n in need if n not in big]
+        for i, node in enumerate(big):
+            count, states = _count(replies[2 * i]), _read("states", replies[2 * i + 1])
+            managed = _STATE_MANAGES_DESCENDANTS in states
+            if 0 <= count <= WALK_BUDGET and not (managed and count > _MANAGED_CHILDREN):
+                listed.append(node)
+            else:
+                self._info[node]["children"] = []
+        if listed:
+            self._fetch_keys(listed, ("children",))
+
+    def _fetch_keys(self, nodes: list[tuple[str, str]], keys: tuple[str, ...]) -> None:
         calls: list[tuple[str, ...]] = []
         plan: list[tuple[tuple[str, str], str]] = []
         for node in nodes:
@@ -759,7 +896,7 @@ class _Walk:
             text_nodes = [n for n in nodes if self._info[n].get("role") in self._state_roles
                           and "states" not in self._info[n]]
             if text_nodes:
-                self._fetch(text_nodes, ("states",))
+                self._fetch_keys(text_nodes, ("states",))
 
     def __iter__(self):
         stack: list[tuple[str, str]] = [self._root]
@@ -842,70 +979,102 @@ def find_elements(
     actionable: bool = True,
     max_nodes: int = WALK_BUDGET,
     max_results: int = 60,
+    page_only: bool = False,
+    report: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Depth-first over a window's subtree, returning (matching elements,
     truncated). Elements carry logical WINDOW-relative extents (the caller
     adds the window origin). Chromium web bounds are calibrated against
     their native container; the toolkit's raw units stay inside this module.
-    Filters by `name` substring (case-insensitive) and, when
+    Filters by `name` (contained, folded as fold_name folds) and, when
     `actionable`, to interactive roles. `truncated` is True when the walk hit
     the max_nodes budget before exhausting the tree, so the caller can tell
     'nothing there' from 'stopped early' instead of reporting a false
-    absence."""
-    needle = name.lower()
+    absence.
+
+    `page_only` leaves a browser's own chrome out: when the walk met a web
+    document and, outside every document, a tab strip or a toolbar, the
+    elements outside the documents are not returned (an alert or dialog
+    stays). Without both, nothing is left out. `report`, when given, gets
+    `chrome`: how many elements were left out; `placeholder` True when the
+    page is still Chromium's empty stand-in (_placeholder); and on an empty
+    result `busy`: whether a web document is still loading, and for a name
+    `near`: up to 5 names the walk read that are most like it."""
+    match = name_matcher(name) if name else None
     results: list[dict[str, Any]] = []
-    fallback: list[dict[str, Any]] = []  # named, with an action, in a role not listed
+    # named elements in a role not listed: the ones with an action stand in
+    # when no listed control matches
+    fallback: list[tuple[str, str, int, str]] = []
     seen: set[tuple[str, str]] = set()  # a field found through its label is not listed twice
     # elements the main path will build, in walk order, built a batch at a
     # time: a result's states, extents, role name and value in one round
     # trip with the others' instead of one call after another
     pending: list[tuple[str, str, int, str]] = []
+    # where each result and pending element came in the walk: elements held
+    # back outside the page go back in order when it is not a browser's
+    order: list[int] = []
+    pending_at: list[int] = []
+    held: list[tuple[int, tuple[str, str, int, str]]] = []
+    outside = 0  # elements outside every document, held or not
+    in_page: set[tuple[str, str]] = set()
+    docs: list[tuple[str, str]] = []
+    signs = False
+    near: dict[str, None] = {}  # the names read, in order, for an empty search
 
     def flush() -> None:
-        for (svc, path, _r, _n), item in zip(pending, _elements(bus, pending), strict=True):
+        built = _elements(bus, pending)
+        for at, (svc, path, _r, _n), item in zip(pending_at, pending, built, strict=True):
             if item is not None and len(results) < max_results:
                 seen.add((svc, path))
                 results.append(item)
+                order.append(at)
         pending.clear()
+        pending_at.clear()
 
     walk = _Walk(bus, (app_svc, app_path), max_nodes, state_roles=_TEXT_ROLES)
     transforms: dict[tuple[str, str], _ExtentTransform] = {}
     chromium = None
-    for svc, path in walk:
+    for position, (svc, path) in enumerate(walk):
         if len(results) >= max_results:
             break
         node = (svc, path)
         role_num = walk.role(node)  # also gates the value read below
         parent = walk.parents.get(node)
         transform = transforms.get(parent)
-        if role_num == 95 and parent is not None and transform is None:  # document web
+        if role_num == DOC_WEB_ROLE and parent is not None and transform is None:
             if chromium is None:
                 chromium = toolkit(bus, app_svc)[0].lower() == "chromium"
             if chromium:
                 transform = _document_transform(bus, node, parent)
         if transform is not None:
             transforms[node] = transform
+        if role_num == DOC_WEB_ROLE and len(docs) < 8:
+            docs.append(node)
+        if page_only:
+            if role_num in _OVER_PAGE or role_num == DOC_WEB_ROLE or parent in in_page:
+                in_page.add(node)
+            elif role_num in _CHROME_SIGNS:
+                signs = True
         nm = walk.name((svc, path))
-        if (needle and needle not in nm.lower()) or (svc, path) in seen:
+        if match is not None and nm and role_num in _NEAR_ROLES and len(near) < _NEAR_MAX:
+            near.setdefault(nm[:200], None)
+        if (match is not None and not match(nm)) or (svc, path) in seen:
             continue
-        if needle and role_num == _LABEL_ROLE:
+        if match is not None and role_num == _LABEL_ROLE:
             # a name search: the field this label names (GTK's entries are
             # unnamed text, named only by the label beside them). The queue
             # goes first, so results keep walk order and `seen` is current.
             flush()
             if len(results) >= max_results:
                 break
-            for fs, fp in _related(bus, svc, path, _REL_LABEL_FOR):
-                if (fs, fp) in seen:
-                    continue
-                field = _element(bus, fs, fp, _role_num(bus, fs, fp), nm, actionable=True)
-                if field is not None:
-                    seen.add((fs, fp))
-                    if node in transforms:
-                        # a label and its field share a document, and the
-                        # walk may stop before it reaches the field
-                        transforms.setdefault((fs, fp), transforms[node])
-                    results.append(field)
+            for field in _labelled_fields(bus, svc, path, nm, seen):
+                seen.add((field["svc"], field["path"]))
+                if node in transforms:
+                    # a label and its field share a document, and the
+                    # walk may stop before it reaches the field
+                    transforms.setdefault((field["svc"], field["path"]), transforms[node])
+                results.append(field)
+                order.append(position)
             if actionable:
                 continue  # the label itself is not something to click
         editable = role_num in _TEXT_ROLES and _STATE_EDITABLE in walk.states(node)
@@ -913,26 +1082,40 @@ def find_elements(
             # a name can still find a control in a role the list leaves out (a
             # web app's list row or cell) when it has an action, but only when
             # no listed control matches: a name that found one keeps finding it
-            if needle and len(fallback) < max_results and _has_actions(bus, svc, path):
-                item = _element(bus, svc, path, role_num, nm, actionable=False)
-                if item is not None:
-                    item["action"] = action_name(bus, svc, path)
-                    fallback.append(item)
+            if match is not None and len(fallback) < _FALLBACK_CANDIDATES:
+                fallback.append((svc, path, role_num, nm))  # checked after the walk, in batches
             continue
         if editable and not nm:
             nm = next((_name(bus, ls, lp) for ls, lp in
                        _related(bus, svc, path, _REL_LABELLED_BY)), "")
-        if not nm and not needle and role_num not in _VALUE_BEARING_ROLES:
+        if not nm and match is None and role_num not in _VALUE_BEARING_ROLES:
             # unnamed and valueless: nothing to target or report. An unnamed
             # slider or checkbox still carries a reading worth returning.
             continue
+        if page_only and node not in in_page:
+            # the browser's own, or an app's that has no page: decided at the
+            # end unless the walk already met both a page and a tab strip
+            outside += 1
+            if not (docs and signs) and len(held) < max_results:
+                held.append((position, (svc, path, role_num, nm)))
+            continue
         pending.append((svc, path, role_num, nm))
+        pending_at.append(position)
         # never more queued than the cap has room for: when they all build,
         # the walk stops where reading one at a time stopped
         if len(pending) >= min(_ELEMENT_BATCH, max_results - len(results)):
             flush()
     flush()
-    results = results or fallback
+    browser = page_only and bool(docs) and signs
+    if held and not browser:
+        merged = list(zip(order, results, strict=True))
+        built = _elements(bus, [cand for _at, cand in held])
+        merged += [(at, item) for (at, _c), item in zip(held, built, strict=True)
+                   if item is not None]
+        merged.sort(key=lambda pair: pair[0])  # stable: a label's fields keep their order
+        results = [item for _at, item in merged][:max_results]
+    if not results and fallback:
+        results = _with_actions(bus, fallback, max_results)
     for item in results:
         transform = transforms.get((item["svc"], item["path"]))
         if transform is not None:
@@ -940,7 +1123,64 @@ def find_elements(
             x, y, w, h = item["extent"]
             item["extent"] = (round(lx + (x - px) / sx), round(ly + (y - py) / sy),
                               max(1, round(w / sx)), max(1, round(h / sy)))
+    if report is not None:
+        report["chrome"] = outside if browser else 0
+        if _placeholder(bus, walk, docs):
+            report["placeholder"] = True
+        if not results:
+            report["busy"] = _loading(bus, docs)
+            if match is not None:
+                report["near"] = nearest_names(name, near)
     return results, walk.truncated and len(results) < max_results
+
+
+_DOCUMENT = "org.a11y.atspi.Document"
+
+
+def _placeholder(bus: Bus, walk: _Walk, docs: list[tuple[str, str]]) -> bool:
+    """Whether a page is Chromium's stand-in: a top-level web document with
+    no children and no URI. Chromium puts one in the tree when a navigation
+    commits and the real document after its next frame, which a window on
+    a hidden workspace never gets (background.enroll)."""
+    empty = []
+    for doc in docs:
+        if walk.children(doc):
+            continue
+        up, top = walk.parents.get(doc), True
+        while up is not None:
+            if walk.role(up) == DOC_WEB_ROLE:
+                top = False  # an empty frame inside a page is the page's own
+                break
+            up = walk.parents.get(up)
+        if top:
+            empty.append(doc)
+    if not empty:
+        return False
+    try:
+        replies = bus.call_many([(svc, path, _DOCUMENT, "GetAttributes") for svc, path in empty])
+    except A11yError:
+        return False  # only a hint, as _loading
+    for reply in replies:
+        if isinstance(reply, CallRefused):
+            continue
+        try:
+            attrs = reply[0]
+        except (IndexError, TypeError):
+            continue
+        if isinstance(attrs, dict) and not attrs.get("URI"):
+            return True
+    return False
+
+
+def _loading(bus: Bus, docs: list[tuple[str, str]]) -> bool:
+    """Whether one of these web documents says it is still loading."""
+    if not docs:
+        return False
+    try:
+        replies = bus.call_many([(svc, path, _ACCESSIBLE, "GetState") for svc, path in docs])
+    except A11yError:
+        return False  # only a hint: a failed read says nothing either way
+    return any(_STATE_BUSY in _read("states", reply) for reply in replies)
 
 
 _ELEMENT_BATCH = 32  # elements whose details one batch of calls reads
@@ -984,8 +1224,104 @@ def _elements(bus: Bus, cands: list[tuple[str, str, int, str]]) -> list[dict[str
             "svc": svc,
             "path": path,
             "field": (role in _TEXT_ROLES or role == PASSWORD_ROLE) and _STATE_EDITABLE in states,
+            # as read, for a later check that the element is still this one
+            "states": frozenset(states),
+            "raw_extent": extents,
         })
     return out
+
+
+_FALLBACK_CANDIDATES = 600  # named elements in unlisted roles a name search keeps to check
+
+
+def _labelled_fields(
+    bus: Bus, svc: str, path: str, nm: str, seen: set[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    """The actionable fields a label names (LABEL_FOR), as find_elements
+    records, named by the label: their roles in one round trip, then their
+    details batched, where each was read with calls one after another."""
+    targets = [t for t in _related(bus, svc, path, _REL_LABEL_FOR) if t not in seen]
+    if not targets:
+        return []
+    roles = [_read("role", r) for r in
+             bus.call_many([(ts, tp, _ACCESSIBLE, "GetRole") for ts, tp in targets])]
+    items = _elements(bus, [(ts, tp, role, nm) for (ts, tp), role in zip(targets, roles,
+                                                                         strict=True)])
+    out = []
+    for role, item in zip(roles, items, strict=True):
+        if item is None:
+            continue
+        editable = role in _TEXT_ROLES and _STATE_EDITABLE in item["states"]
+        if role in ACTIONABLE_ROLE_NUMS or editable:
+            out.append(item)
+    return out
+
+
+def _with_actions(
+    bus: Bus, cands: list[tuple[str, str, int, str]], max_results: int
+) -> list[dict[str, Any]]:
+    """The candidates (svc, path, role, name) that have an action, as
+    find_elements records with the action's name, in walk order, at most
+    `max_results`. Read a batch at a time: interfaces, then the action
+    count, then the details, then the action's name, where each candidate
+    took 4 to 7 calls one after another."""
+    out: list[dict[str, Any]] = []
+    for start in range(0, len(cands), _PREFETCH):
+        chunk = cands[start:start + _PREFETCH]
+        ifaces = bus.call_many([(cs, cp, _ACCESSIBLE, "GetInterfaces") for cs, cp, _r, _n in chunk])
+        acting = [c for c, reply in zip(chunk, ifaces, strict=True)
+                  if "Action" in _interfaces_from(reply)]
+        if not acting:
+            continue
+        counts = bus.call_many([(cs, cp, _PROPERTIES, "Get", "ss", _ACTION, "NActions")
+                                for cs, cp, _r, _n in acting])
+        acting = [c for c, reply in zip(acting, counts, strict=True) if _count(reply) > 0]
+        built = [(c, item) for c, item in zip(acting, _elements(bus, acting), strict=True)
+                 if item is not None]
+        names = bus.call_many([(item["svc"], item["path"], _ACTION, "GetName", "i", "0")
+                               for _c, item in built])
+        for (_c, item), reply in zip(built, names, strict=True):
+            item["action"] = "" if isinstance(reply, CallRefused) else _first_str(reply)
+            out.append(item)
+            if len(out) >= max_results:
+                return out
+    return out
+
+
+def _count(reply: Any) -> int:
+    """A count property's reply (NActions, ChildCount), -1 when unreadable."""
+    try:
+        return -1 if isinstance(reply, CallRefused) else int(reply[0])
+    except (IndexError, ValueError, TypeError):
+        return -1
+
+
+def _first_str(reply: Any) -> str:
+    try:
+        return str(reply[0])
+    except (IndexError, TypeError):
+        return ""
+
+
+def element_now(bus: Bus, svc: str, path: str) -> dict[str, Any] | None:
+    """The element's name, role (number and name), states and window
+    extents, read live in one round trip; None when it no longer answers.
+    For a check that a control read earlier is still the same one before it
+    is pressed."""
+    replies = bus.call_many([
+        (svc, path, _PROPERTIES, "Get", "ss", _ACCESSIBLE, "Name"),
+        (svc, path, _ACCESSIBLE, "GetRole"),
+        (svc, path, _ACCESSIBLE, "GetRoleName"),
+        (svc, path, _ACCESSIBLE, "GetState"),
+        (svc, path, _COMPONENT, "GetExtents", "u", str(COORD_WINDOW)),
+    ])
+    if any(isinstance(r, CallRefused) for r in replies[:2] + replies[3:4]):
+        return None
+    role = _read("role", replies[1])
+    return {"name": _read("name", replies[0]), "role_num": role,
+            "role": _role_name_from(replies[2], role),
+            "states": frozenset(_read("states", replies[3])),
+            "extent": _extents_from(replies[4])}
 
 
 def _values_of(
@@ -1103,6 +1439,8 @@ def _element(
         # (GTK4 says "text box"), and pressing a field's action activates it
         "field": (role_num in _TEXT_ROLES or role_num == PASSWORD_ROLE)
         and _STATE_EDITABLE in states,
+        "states": frozenset(states),
+        "raw_extent": ext,
     }
 
 
@@ -1134,11 +1472,6 @@ def current_value(bus: Bus, svc: str, path: str) -> dict[str, Any]:
         return element_value(bus, svc, path, _role_num(bus, svc, path), _states(bus, svc, path))
     except CallRefused:
         return {}
-
-
-def _has_actions(bus: Bus, svc: str, path: str) -> bool:
-    # the interface first: NActions on an object without one is an error
-    return "Action" in _interfaces(bus, svc, path) and has_action(bus, svc, path)
 
 
 def action_name(bus: Bus, svc: str, path: str, index: int = 0) -> str:
@@ -1186,13 +1519,21 @@ def text_of(bus: Bus, svc: str, path: str) -> str:
 
 def toolkit(bus: Bus, svc: str) -> tuple[str, str]:
     """(ToolkitName, Version) of the app on `svc`, ("", "") when unknown.
-    GTK 3 says ("gtk", "3.24.52"), GTK 4 ("GTK", "4.22.4"), Qt ("Qt", "6.11.1")."""
+    GTK 3 says ("gtk", "3.24.52"), GTK 4 ("GTK", "4.22.4"), Qt ("Qt", "6.11.1").
+    Read once per app on a kept Bus (connect), where every walk, insert and
+    focus check used to ask again."""
+    seen = getattr(bus, "toolkits_seen", None)
+    if isinstance(seen, dict) and svc in seen:
+        return seen[svc]
     try:
         name = bus.prop(svc, _ROOT, "org.a11y.atspi.Application", "ToolkitName")
         version = bus.prop(svc, _ROOT, "org.a11y.atspi.Application", "Version")
-        return str(name), str(version)
+        out = (str(name), str(version))
     except CallRefused:
         return "", ""
+    if isinstance(seen, dict):
+        seen[svc] = out
+    return out
 
 
 def insert_text(bus: Bus, svc: str, path: str, text: str) -> bool:
@@ -1245,6 +1586,95 @@ def editable_fields(
     return out, not walk.truncated
 
 
+def showing_fields(
+    bus: Bus, fields: list[tuple[str, str, int]]
+) -> list[tuple[str, str, int]]:
+    """The fields among `fields` that report SHOWING (laid out in a mapped
+    part of the window), their states read in one round trip. A GTK file
+    chooser holds a location field and a search field, and only the one in
+    use is showing; a field whose state cannot be read is not counted."""
+    if not fields:
+        return []
+    replies = bus.call_many([(svc, path, _ACCESSIBLE, "GetState") for svc, path, _r in fields])
+    return [f for f, reply in zip(fields, replies, strict=True)
+            if _STATE_SHOWING in _read("states", reply)]
+
+
+def parent_name(bus: Bus, svc: str, path: str) -> str:
+    """The accessible name of the element's parent, "" when unreadable. GTK
+    3's file chooser puts its location field in a box named "Location
+    Layer", which tells it from the search field."""
+    try:
+        ref = bus.prop(svc, path, _ACCESSIBLE, "Parent")
+        psvc, ppath = ref
+    except (CallRefused, ValueError, TypeError):
+        return ""
+    return _name(bus, str(psvc), str(ppath))
+
+
+FILE_CHOOSER_ROLE = 19  # AtspiRole FILE_CHOOSER: GTK's file dialog reports it on its window
+_APPLICATION_ROLE = 75  # AtspiRole APPLICATION: an app's root
+
+
+def is_file_chooser(bus: Bus, svc: str, path: str) -> bool:
+    """Whether this window is a GTK file chooser dialog: its location field
+    completes a path inline as it is typed, so keys sent one at a time
+    garble the path. window_frame_for hands an app's only window over as
+    the application root, and a portal's chooser is the only window of its
+    process, so for a root the role is read from its one frame."""
+    role = _role_num(bus, svc, path)
+    if role == _APPLICATION_ROLE:
+        frames = _children(bus, svc, path)
+        return len(frames) == 1 and _role_num(bus, *frames[0]) == FILE_CHOOSER_ROLE
+    return role == FILE_CHOOSER_ROLE
+
+
+# AtspiRole numbers and the state that GTK 4's dropdown refusal and the
+# background scroll read
+COMBO_BOX_ROLE, TOGGLE_ROLE, SCROLL_BAR_ROLE = 11, 62, 48
+_STATE_VERTICAL = 29
+
+
+def parent_role(bus: Bus, svc: str, path: str) -> int:
+    """The AtspiRole number of the element's parent, -1 when unreadable."""
+    try:
+        psvc, ppath = bus.prop(svc, path, _ACCESSIBLE, "Parent")
+    except (CallRefused, ValueError, TypeError):
+        return -1
+    return _role_num(bus, str(psvc), str(ppath))
+
+
+def scroll_bars(
+    bus: Bus, svc: str, path: str, max_nodes: int = WALK_BUDGET
+) -> list[dict[str, Any]]:
+    """The window's showing vertical scroll bars that carry a value, in tree
+    order: each as {svc, path, extent, value, min, max}, the extents
+    window-relative. Their extents and values come in one round trip."""
+    walk = _Walk(bus, (svc, path), max_nodes, fields=("role", "states"))
+    found = [n for n in walk if walk.role(n) == SCROLL_BAR_ROLE
+             and {_STATE_VERTICAL, _STATE_SHOWING} <= walk.states(n)]
+    calls: list[tuple[str, ...]] = []
+    for bs, bp in found:
+        calls.append((bs, bp, _COMPONENT, "GetExtents", "u", str(COORD_WINDOW)))
+        calls += [(bs, bp, _PROPERTIES, "Get", "ss", _VALUE, name)
+                  for name in ("CurrentValue", "MinimumValue", "MaximumValue")]
+    replies = bus.call_many(calls) if calls else []
+    out = []
+    for k, (bs, bp) in enumerate(found):
+        ext, cur, low, high = replies[4 * k:4 * k + 4]
+        extent = _extents_from(ext)
+        try:
+            if any(isinstance(r, CallRefused) for r in (cur, low, high)):
+                continue
+            value, lo, hi = float(cur[0]), float(low[0]), float(high[0])
+        except (IndexError, ValueError, TypeError):
+            continue
+        if extent is not None and all(map(math.isfinite, (value, lo, hi))):
+            out.append({"svc": bs, "path": bp, "extent": extent, "value": value,
+                        "min": lo, "max": hi})
+    return out
+
+
 def do_action(bus: Bus, svc: str, path: str, index: int = 0) -> bool:
     """Invoke an accessible's action (default index 0, usually the click),
     with no pointer, so it works even when the window is not visible."""
@@ -1295,6 +1725,17 @@ def text_field_role(bus: Bus, svc: str, path: str) -> int | None:
     if "EditableText" not in _interfaces(bus, svc, path):
         return None
     return _role_num(bus, svc, path)
+
+
+def field_role(bus: Bus, svc: str, path: str) -> int | None:
+    """The role number of an editable text field (text, entry or password
+    text with the EDITABLE state), whatever interfaces it has; None for any
+    other element. Chromium's web inputs are such fields without
+    EditableText, so their text can only go in as keys."""
+    role = _role_num(bus, svc, path)
+    if role in _TEXT_ROLES | {PASSWORD_ROLE} and _STATE_EDITABLE in _states(bus, svc, path):
+        return role
+    return None
 
 
 def set_text(bus: Bus, svc: str, path: str, text: str) -> bool:

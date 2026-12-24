@@ -17,7 +17,7 @@ compatibility: Linux with a running Hyprland session and the hypruse CLI on PATH
 allowed-tools: Bash(hypruse doctor:*) Bash(hypruse desktop:*) Bash(hypruse screenshot:*) Bash(hypruse zoom:*) Bash(hypruse ui:*) Bash(hypruse marks:*) Bash(hypruse binds:*) Bash(hypruse wait_for:*) Bash(hypruse wait-for:*) Bash(hypruse --help) Read
 metadata:
   author: IlyasKhallouki
-  version: "0.16.1"
+  version: "0.17.0"
   homepage: https://github.com/IlyasKhallouki/hypruse
 ---
 
@@ -52,12 +52,17 @@ they are visible; screenshot when visibility matters.
 | set a slider, spin button or a field's whole text | `hypruse click_ui NAME --window ADDR --value N` or `--text TEXT` | no pointer and no focus change, in any window, read back |
 | read a form's state, list what is clickable | `hypruse ui --window ADDR [--name N]` | a few hundred exact tokens, no image |
 | see the clickable controls numbered | `hypruse marks --window ADDR`, then `hypruse click_ui --mark N` | numbered screenshot plus legend |
-| look at what the tree cannot name (terminal, canvas, Electron/Chrome without the a11y flag) | `hypruse screenshot --window ADDR`, then `hypruse zoom X Y` | coarse to fine |
-| click, drag or scroll at a point | `hypruse pointer click X Y` | last resort, only after zoom |
+| look at what the tree cannot name (terminal, canvas, Electron/Chrome without the a11y flag) | `hypruse screenshot --window ADDR`, then `hypruse zoom X Y --shot sN` | coarse to fine, in the image's own pixels |
+| click, drag or scroll at a point | `hypruse pointer click X Y --shot sN` | last resort, only after zoom; refused with a fresh capture when the window moved |
 | type text, press an app shortcut | `hypruse keyboard type TEXT --window ADDR`, `hypruse keyboard key ctrl+s --window ADDR` | `--window` aims the keys, in the background on any window but the human's |
 | run a compositor keybind (super+...) | `hypruse binds`, then `hypruse use_bind SUPER+F` | `keyboard` never runs a compositor bind |
 | wait for something to happen | `hypruse wait_for window_open --match firefox` | instead of sleep |
-| click, type, enter as one process | `hypruse sequence '[...]'` | one round-trip; stops on an unexpected structural change |
+| click, type, enter as one process | `hypruse sequence '[...]'` | one round-trip; checks every step first; says how far delivery got |
+
+In a browser window, `ui` without `--name` lists the page only; `--name`
+still finds the tabs, toolbar and address bar. A name matches with case,
+spaces, hyphens and underscores counting alike, and a miss lists the nearest
+names it read.
 
 ## The loop: see, act, verify
 
@@ -86,9 +91,20 @@ background: their cursor, keyboard focus and workspace stay where they are.
   accessibility tree, and `keyboard ... --window ADDR` types into the
   window's text field or sends the keys to that window alone. The result
   line says which method it used and what it read back. A line ending in
-  `WARNING: the human's focused window changed` means their focus moved
-  during the action (the app brought a window forward, or the human
+  `WARNING: the human's focused window changed` (or `... took the
+  human's focus during this action and gave it back`) means their focus
+  moved during the action (the app brought a window forward, or the human
   switched): stop and tell the user.
+- A file chooser a background press opens lands on the window's own
+  workspace on Hyprland 0.57+; the result says `a file chooser opened on
+  workspace N`. Work in it there with `click_ui` and `keyboard --window`.
+- A GTK 4 check box or radio button has no accessibility action, so
+  `click_ui` refuses it in the background before any key: ask the user, or
+  pass `background=false` when they expect it. A GTK 4 dropdown is refused
+  in the background too: its list takes the human's keyboard.
+- GTK 4 positions in `ui` and `marks` can sit up to about 25 px up and
+  left of the drawn controls: press them with `click_ui`, never the
+  pointer.
 - Keys (`keyboard key`, or text that goes key by key) reach the control
   the app itself has focused, not the field text went into: run
   `click_ui FIELD --window ADDR` first, then send the keys.
@@ -99,9 +115,15 @@ background: their cursor, keyboard focus and workspace stay where they are.
   WebEngine row did not open it. Check the effect with `ui` before going
   on, and tell the user when a row will not open in the background.
 - Read a hidden window with `ui`, not a screenshot: hidden apps often stop
-  drawing, so their pixels can be stale.
+  drawing, so their pixels can be stale. The first verb that acts on or
+  reads a hidden window has Hyprland send it frames (`render_unfocused`,
+  tagged `hypruse-fresh`, until it closes), so its tree keeps up. When a
+  page has not reached the tree yet, `ui` says so: wait with
+  `wait_for ui --match NAME --window ADDR` instead of reading it again.
 - `pointer` is the human's cursor and is refused over any window but
-  theirs. Press controls with `click_ui` instead.
+  theirs. Press controls with `click_ui` instead. To scroll another
+  window, `pointer scroll DY --window ADDR` sets its vertical scroll bar
+  through accessibility, with no pointer.
 - A background refusal (exit 3) says why and names what works instead.
   `--foreground` does the action on the human's screen and takes it over;
   use it only when the user asked for that. Under HYPRUSE_BACKGROUND=1
@@ -114,14 +136,14 @@ background: their cursor, keyboard focus and workspace stay where they are.
 
 One space everywhere: Hyprland global logical pixels, the space window `at`,
 the cursor and every click argument use. Screenshots are pixel space. Each
-capture prints its file path on line 1 and, on line 2, JSON with `geometry`
-[x, y, w, h], `scale` and `image` [w, h], so
-`global = geometry[:2] + image_pixel / scale`. Zoomed captures come back
-near scale 1.0 with their origin in `geometry`, so
-`global = geometry[:2] + image_pixel` lands cleanly. On scale 1.0 monitors
-image pixels are global coordinates. The formula already covers
-multi-monitor layouts and fractional scale; never convert by hand from
-`hyprctl monitors`. Read the file a capture prints to see it.
+capture prints its file path on line 1 and, on line 2, JSON that starts with
+its `shot` id (`s3`). For a point you read off a capture, pass that id with
+the point in the image's own pixels: `hypruse pointer click 412 88 --shot s3`,
+or `hypruse zoom 412 88 --shot s3` and then click from the zoom's own id.
+hypruse converts, across monitors and fractional scale, and refuses (exit 3,
+with a fresh capture) when the capture's window has moved, resized, closed
+or left the screen since. Never convert by hand from `hyprctl monitors`.
+Read the file a capture prints to see it.
 
 ## Exit codes
 
@@ -173,9 +195,9 @@ hypruse launch kitty --workspace 2         # 0x55a4479a1200 kitty "~" workspace 
 hypruse launch --workspace 2 -- firefox --new-window https://example.org   # the app's own flags go after --
 hypruse ui --window 0x5f2a --name Save     # [0] push button "Save" @1204,88
 hypruse click_ui Save --window 0x5f2a --then ui
-hypruse screenshot --window 0x5f2a         # path, then {"geometry":[x,y,w,h],"scale":1.0,"image":[w,h],...}
-hypruse zoom 1180 840 --window 0x5f2a
-hypruse pointer click 1183 842             # move X Y | drag X Y TO_X TO_Y | scroll DY [DX] --at X Y
+hypruse screenshot --window 0x5f2a         # path, then {"shot":"s3","geometry":[x,y,w,h],...}
+hypruse zoom 412 88 --shot s3              # pixels of s3; prints shot s4
+hypruse pointer click 240 180 --shot s4    # move X Y | drag X Y TO_X TO_Y | scroll DY [DX] --at X Y
 hypruse keyboard type "hello" --window 0x5f2a
 hypruse keyboard key ctrl+shift+t --window 0x5f2a
 hypruse use_bind SUPER+RETURN              # combos come from `hypruse binds`
@@ -188,9 +210,11 @@ hypruse sequence '[{"op":"click_ui","name":"Search","window":"0x5f2a"},
 
 `wait_for` events: window_open, window_close, workspace, title_change,
 layer_open, layer_close, urgent, screencast, scratchpad, fullscreen,
-monitor_added, monitor_removed, keyboard_layout, config_reload. Every
-verb takes `--json` for one compact `{"ok":true,"tool":...,"result":...}`
-line.
+monitor_added, monitor_removed, keyboard_layout, config_reload, and ui:
+`hypruse wait_for ui --match "Upload complete" --window 0x5f2a` waits for
+a control to be in the window's tree (`--gone` for it to leave), instead
+of reading `ui` again and again. Every verb takes `--json` for one compact
+`{"ok":true,"tool":...,"result":...}` line.
 
 ## When the tree exposes nothing
 

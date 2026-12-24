@@ -138,15 +138,41 @@ def test_replay_reports_an_empty_range(journal_file, live, capsys):
 def test_execute_reissues_the_recorded_calls(journal_file, live, calls, capsys):
     assert cli.replay([str(journal_file), "--execute", "--yes"]) == 0
     assert [name for name, _ in calls] == ["pointer", "keyboard"]
-    assert calls[0][1] == {"action": "click", "x": 800, "y": 60}
+    assert calls[0][1] == {"action": "click", "x": 800, "y": 60, "then": "none"}
     assert "replayed 2 action(s)" in capsys.readouterr().out
 
 
 def test_execute_drops_the_recorded_observation(journal_file, live, calls):
     # then='desktop' was useful to the agent at the time; on replay it
-    # would bury the progress output under a snapshot per step
+    # would bury the progress output under a snapshot per step. It is set
+    # to none, not dropped, so a tool whose default observes does not
+    # observe here either
     cli.replay([str(journal_file), "--execute", "--yes"])
-    assert "then" not in calls[0][1]
+    assert calls[0][1]["then"] == "none"
+    assert calls[1][1]["then"] == "none"
+
+
+def test_execute_prints_the_head_of_a_list_result_not_its_repr(
+    journal_file, live, monkeypatch, capsys
+):
+    # an observation's blocks would put an image's base64 or a field's
+    # value on the terminal line
+    head = srv.Block("text", text="clicked at (800, 60)\nsecond line")
+    shot = srv.Block("image", data="SECRETBASE64", mimeType="image/png")
+    for name in ("pointer", "keyboard"):
+        monkeypatch.setattr(srv, name, lambda **kw: [head, shot])
+    assert cli.replay([str(journal_file), "--execute", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "pointer: clicked at (800, 60)" in out
+    assert "SECRETBASE64" not in out and "Block(" not in out and "second line" not in out
+
+
+def test_replay_args_set_then_only_where_the_tool_takes_it():
+    def entry(tool):
+        return {"tool": tool, "args": {"then": "desktop", "command": "x"}}
+
+    assert cli._replay_args(entry("launch")) == {"command": "x"}
+    assert cli._replay_args(entry("use_bind"))["then"] == "none"
 
 
 def test_from_and_to_bound_the_range(journal_file, live, calls):

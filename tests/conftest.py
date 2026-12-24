@@ -7,10 +7,22 @@ anything that touches the machine gets neutralized by default and a
 test that wants the interesting state opts in explicitly.
 """
 
+import subprocess
+from types import SimpleNamespace
+
 import pytest
 
-from hypruse import a11y, dbuswire, hyprctl, journal, server, trust, wire
+from hypruse import a11y, dbuswire, dialogs, events, hyprctl, journal, server, shots, trust, wire
+from hypruse import background as bg
 from hypruse import input as hinput
+from hypruse import screenshot as shot
+
+# The real functions the guards below replace, for the tests of those
+# functions themselves (which stub what lies under them)
+REAL_GRIM = shot._grim
+REAL_NOTIFY = hyprctl.notify
+REAL_FRESHEN = server._freshen
+REAL_EVENT_SOCKET = events._socket_path
 
 
 @pytest.fixture(autouse=True)
@@ -37,6 +49,21 @@ def no_ambient_journal(monkeypatch):
     # a dry `down` rehearses its hold for the dry calls after it; a test that
     # ran one must not leave the next dry run holding a button
     monkeypatch.setattr(hinput, "_rehearsed", None)
+
+
+@pytest.fixture(autouse=True)
+def no_shots_carried_over(monkeypatch):
+    """Every test starts with no screenshot ids, its own counter, and no
+    reference captures.
+
+    Same rule: a verb's restore installs a counter kept in the runtime
+    directory's state file, and the server's keeps grim running in the
+    background; neither may outlive the test that set it up.
+    """
+    shots.reset()
+    monkeypatch.setattr(shots, "keep_pixels", False)
+    yield
+    shots.reset()
 
 
 @pytest.fixture(autouse=True)
@@ -110,6 +137,22 @@ def no_live_hyprland_socket(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_live_hyprctl_binary(monkeypatch):
+    """The hyprctl binary cannot be started unless a test stubs
+    hyprctl.subprocess.run (as the argv and socket tests do).
+
+    Same rule: with no request socket, hyprctl._run starts the real hyprctl,
+    and a test that forgot to stub hyprctl.dispatch sent its dispatch to the
+    developer's own Hyprland (a focuswindow did, on its way to a key press).
+    """
+    def no_binary(argv, **_k):
+        raise hyprctl.HyprctlError(f"no hyprctl binary in unit tests: {argv[:2]}")
+
+    monkeypatch.setattr(hyprctl, "subprocess", SimpleNamespace(
+        run=no_binary, TimeoutExpired=subprocess.TimeoutExpired))
+
+
+@pytest.fixture(autouse=True)
 def no_live_batch_query(monkeypatch):
     """hyprctl.batch_query and hyprctl.query fail unless a test stubs them.
 
@@ -179,3 +222,107 @@ def session_switch_untouched(monkeypatch):
 
     monkeypatch.setattr(a11y, "session_switch", lambda: None)
     monkeypatch.setattr(a11y, "set_session_switch", no_write)
+
+
+@pytest.fixture(autouse=True)
+def no_live_screen(monkeypatch):
+    """grim and Hyprland's on-screen notice fail unless a test stubs them.
+
+    Same rule: grim captures the developer's own screen, and a test that
+    stubbed `monitors` and called an acting tool would put that screen into
+    test memory; `hyprctl notify` draws on it. A test that wants a capture
+    stubs screenshot._grim with fake bytes.
+    """
+    def no_screen(*_a, **_k):
+        raise shot.ScreenshotError("no screen in unit tests")
+
+    monkeypatch.setattr(shot, "_grim", no_screen)
+    monkeypatch.setattr(hyprctl, "notify", no_screen)
+
+
+@pytest.fixture(autouse=True)
+def no_live_events(monkeypatch):
+    """Hyprland's event socket cannot be found unless a test stubs
+    events.EventStream.
+
+    Same rule: socket2 carries the developer's own desktop, every window
+    title they open included.
+    """
+    def no_socket():
+        raise events.EventError("no Hyprland event socket in unit tests")
+
+    monkeypatch.setattr(events, "_socket_path", no_socket)
+
+
+@pytest.fixture
+def live_session(monkeypatch):
+    """For the suites that drive a live session (pytest -m e2e, -m
+    background): the hyprctl binary, grim, Hyprland's on-screen notice and
+    the event socket are the real ones again. No unit test asks for it."""
+    monkeypatch.setattr(hyprctl, "subprocess", subprocess)
+    monkeypatch.setattr(shot, "_grim", REAL_GRIM)
+    monkeypatch.setattr(hyprctl, "notify", REAL_NOTIFY)
+    monkeypatch.setattr(events, "_socket_path", REAL_EVENT_SOCKET)
+
+
+@pytest.fixture
+def real_grim(monkeypatch):
+    """The real screenshot._grim, for a test that stubs subprocess under it."""
+    monkeypatch.setattr(shot, "_grim", REAL_GRIM)
+
+
+@pytest.fixture
+def real_notify(monkeypatch):
+    """The real hyprctl.notify, for a test that stubs hyprctl._run under it."""
+    monkeypatch.setattr(hyprctl, "notify", REAL_NOTIFY)
+
+
+@pytest.fixture(autouse=True)
+def no_remembered_reads(monkeypatch):
+    """click_ui presses from no read another test made: the memory of the
+    agent's recent reads starts empty in every test."""
+    monkeypatch.setattr(server, "_ui_memory", {})
+
+
+@pytest.fixture(autouse=True)
+def hidden_note_unsaid(monkeypatch):
+    """No window has had its not-on-screen note yet: the server says it once
+    a session, and each test is a session of its own."""
+    monkeypatch.setattr(server, "_hidden_noted", set())
+    # nor the GTK 4 positions note, nor a window known to be GTK 4
+    monkeypatch.setattr(server, "_gtk4_windows", set())
+    monkeypatch.setattr(server, "_gtk4_noted", set())
+
+
+@pytest.fixture(autouse=True)
+def no_fresh_enrolling(request, monkeypatch):
+    """No window is enrolled for frames while hidden, unless a test asks for
+    it (real_freshen), and none was enrolled before the test.
+
+    Same rule: enrolling sets a property and a tag on the window through
+    Hyprland, and the tests written before it count their dispatches.
+    """
+    monkeypatch.setattr(bg, "_enrolled", set())
+    monkeypatch.setattr(bg, "_unenrollable", set())
+    if request.node.get_closest_marker("e2e") or request.node.get_closest_marker("background"):
+        return
+    monkeypatch.setattr(server, "_freshen", lambda client: None)
+
+
+@pytest.fixture
+def real_freshen(monkeypatch):
+    """The real server._freshen, with no settle after an enrollment."""
+    monkeypatch.setattr(server, "_freshen", REAL_FRESHEN)
+    monkeypatch.setattr(server, "_ENROLL_SETTLE", 0)
+
+
+@pytest.fixture(autouse=True)
+def no_dialog_timers(monkeypatch):
+    """A dialog scope's end is never scheduled on a thread of its own: a
+    test that wants it reads dialogs._later.
+
+    Same rule: the timer would fire after the test, into whatever hyprctl
+    stub the next test installed, or into the developer's own Hyprland.
+    """
+    monkeypatch.setattr(dialogs, "_later", lambda delay, fn: None)
+    monkeypatch.setattr(dialogs, "_warm", False)  # no test inherits another's portal

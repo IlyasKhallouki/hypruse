@@ -49,7 +49,7 @@ WAIT_EVENTS = (
     "window_open", "window_close", "workspace", "title_change",
     "layer_open", "layer_close", "urgent", "screencast",
     "scratchpad", "fullscreen", "monitor_added", "monitor_removed", "keyboard_layout",
-    "config_reload",
+    "config_reload", "ui",
 )
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_REFUSED, EXIT_NORESULT = 0, 1, 2, 3, 4
@@ -124,6 +124,8 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("y", type=float)
     v.add_argument("--size", default=_S, metavar="WxH")
     v.add_argument("--window", default=_S, metavar="ADDR", help="clamp to this window")
+    v.add_argument("--shot", default=_S, metavar="sN",
+                   help="X Y are pixels of this capture, by its shot id")
     capture(v)
 
     v = verb("ui", "a window's controls by name with exact click points and values")
@@ -143,8 +145,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     v = verb("wait_for", "block on a compositor event instead of sleeping", ("wait-for",))
     v.add_argument("event", choices=WAIT_EVENTS)
-    v.add_argument("--match", default=_S, metavar="TEXT", help="substring filter")
+    v.add_argument("--match", default=_S, metavar="TEXT",
+                   help="substring filter; for ui, the control's name")
     v.add_argument("--timeout", type=float, default=_S, metavar="S", help="1-60, default 10")
+    v.add_argument("--window", default=_S, metavar="ADDR", help="ui: the window to read")
+    v.add_argument("--gone", action="store_true", default=_S,
+                   help="ui: wait until no control has the name")
 
     v = verb("pointer", "move, click, drag or scroll in global coordinates")
     ps = v.add_subparsers(dest="action", metavar="ACTION")
@@ -170,6 +176,8 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("dx", nargs="?", default=_S, metavar="DX")
     a.add_argument("--at", nargs=2, type=float, default=_S, metavar=("X", "Y"),
                    help="move there first")
+    a.add_argument("--window", default=_S, metavar="ADDR",
+                   help="scroll this window; one you are not in scrolls in the background")
     ps.choices["click"].add_argument("--triple", action="store_true", default=_S)
     for name in ("click", "drag", "scroll"):
         ps.choices[name].add_argument(
@@ -183,6 +191,8 @@ def build_parser() -> argparse.ArgumentParser:
     a = ps.add_parser("up", help="release the held button: in a sequence step only")
     a.add_argument("coords", nargs="*", type=float, metavar="X Y")
     for a in ps.choices.values():
+        a.add_argument("--shot", default=_S, metavar="sN",
+                       help="X Y are pixels of this capture, by its shot id")
         acting(a, auth=True)
         placement(a)
 
@@ -517,6 +527,9 @@ def run(tool: str, kwargs: dict[str, Any], *, json_out: bool = False,
     try:
         result = getattr(server, tool)(**kwargs)
     except (trust.TrustError, hyprctl.RequestRefused) as exc:
+        fresh = getattr(exc, "fresh", None)
+        if fresh:  # a stale shot's refusal: the new capture to read the point from
+            print(render(tool, fresh))
         return _fail("refused", str(exc), EXIT_REFUSED)
     except (ValueError, TypeError) as exc:
         return _fail("error", str(exc), EXIT_ERROR)
@@ -614,9 +627,12 @@ def exit_for(tool: str, result: Any) -> int:
         if result.startswith("DRY RUN"):
             return EXIT_OK
         if tool == "wait_for":
-            if result.startswith("timeout:"):
-                return EXIT_NORESULT
-            return EXIT_ERROR if result.startswith("event socket unavailable") else EXIT_OK
+            # an event comes back as a dict: any string is a wait that ended
+            # without one (a timeout, a ui wait on a window that closed or has
+            # no tree), or the socket that could not be reached
+            if result.startswith("event socket unavailable"):
+                return EXIT_ERROR
+            return EXIT_NORESULT
         if tool == "launch":
             # launch's timeout reply, which starts with this; a command's own
             # text with the phrase in it does not
@@ -632,8 +648,10 @@ def exit_for(tool: str, result: Any) -> int:
         return EXIT_OK
     if isinstance(result, list) and result and _is_block(result[0]):
         head = getattr(result[0], "text", "") or ""
-        if tool == "click_ui" and " is ambiguous (" in head:
-            return EXIT_NORESULT
+        if tool == "click_ui" and (" is ambiguous (" in head or head.startswith("no matching ")):
+            return EXIT_NORESULT  # a miss sends the nearest names as a second block
+        if tool == "wait_for" and head.startswith("timeout:"):
+            return EXIT_NORESULT  # a ui wait's timeout, the nearest names in a second block
         if tool == "sequence" and ": stopped after" in head.split("\n", 1)[0]:
             return EXIT_NORESULT
     return EXIT_OK

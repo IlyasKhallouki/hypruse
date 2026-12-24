@@ -21,7 +21,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import ImageContent, TextContent
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.usefixtures("live_session")]
 
 # bound at import time: conftest stubs them for unit tests
 from hypruse import hyprctl  # noqa: E402
@@ -199,7 +199,7 @@ def test_ui_roundtrip_reads_a11y_tree():
         aw, ah = win["size"]
         for e in elements:  # every click point lands inside the window
             assert ax <= e["x"] < ax + aw and ay <= e["y"] < ay + ah
-            assert e["clickable"] is True
+            assert "clickable" not in e  # said only when false
     finally:
         # suppressed: dispatch raises where the old shell-out swallowed, and
         # a cleanup failure here would mask the assertion that got us here

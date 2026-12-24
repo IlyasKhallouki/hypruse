@@ -11,7 +11,8 @@ src/hypruse/
   verbs.py       the 15 tools as shell verbs: argparse over the same tool
                  functions, the output and exit-code contract, renderers
   cli_state.py   what a one-shot verb remembers between processes (marks
-                 numbering, launched-confinement set, strict seat baseline)
+                 numbering, screenshot ids, launched-confinement set,
+                 strict seat baseline)
   skill.py       the packaged Agent Skill (skills/hypruse) and its install
                  into each agent's skills directory
   server.py      the tools (clipboard is opt-in), docstrings = the
@@ -25,6 +26,9 @@ src/hypruse/
   wire.py        raw Wayland client for zwlr_virtual_pointer_v1
   input.py       pointer orchestration (movecursor + wire) and wtype keyboard
   screenshot.py  grim capture: monitor / window / region + coord metadata
+  shots.py       screenshot ids: each capture's transform, the check that
+                 a shot still shows where things are, and (server only)
+                 its pixels in memory for the stale-target compare
   a11y.py        AT-SPI accessibility-tree reader over D-Bus: named
                  controls, current values, exact coords, and focused-role
                  lookup; backs ui, marks, click_ui, then='ui', and the
@@ -32,10 +36,12 @@ src/hypruse/
                  primitives (DoAction, GrabFocus, InsertText, read-back)
   dbuswire.py    minimal D-Bus client for the accessibility bus: one socket
                  per process, EXTERNAL auth, one method call at a time;
-                 busctl finds the bus and takes over when it cannot connect
+                 busctl finds the bus once (a11y.connect keeps it while its
+                 socket opens) and takes over when it cannot connect
   background.py  background mode: the policy (HYPRUSE_BACKGROUND, the
-                 background= argument, the automatic rule) and the agent's
-                 workspace range (HYPRUSE_AGENT_WORKSPACES / _FILL)
+                 background= argument, the automatic rule), the agent's
+                 workspace range (HYPRUSE_AGENT_WORKSPACES / _FILL), and
+                 the properties a hidden window gets (calm, enroll)
   keymap.py      libxkbcommon over ctypes: which key and modifiers type a
                  character on the active layout, for sendshortcut
   trust.py       opt-in confinement, auth interlock, seat-contention guard,
@@ -68,7 +74,8 @@ paths must not pay.
 
 The CLI adds three things the server does not need. `cli_state.py` carries
 across processes what a long-lived server keeps in memory: the `marks`
-numbering, the `launched` confinement set, and the strict-mode seat
+numbering, the screenshot ids (transforms only; ids are handed out under the
+file's lock, and a verb keeps no pixels), the `launched` confinement set, and the strict-mode seat
 baseline (without which `guard_seat` is a no-op in every fresh process,
 the one case that fails open). It is one file per compositor instance,
 since window addresses are heap pointers, and every consumer degrades to
@@ -95,7 +102,10 @@ One space rules everything: **Hyprland global logical coordinates** (what
   subtree. Nested documents inherit the conversion. Already-logical web
   bounds and other toolkits keep their units.
 - `screenshot` captures *pixels* and returns `geometry` + `scale` per
-  capture so callers map back: `global = origin + pixel / scale`.
+  capture so callers map back: `global = origin + pixel / scale`. Every
+  capture also gets a shot id (`shots.py`), and `pointer` and `zoom` take
+  `shot=` with image pixels and do that mapping themselves, after checking
+  the shot's window and monitor still match.
 
 If you touch anything coordinate-adjacent, preserve this contract; it is
 what keeps multi-monitor and fractional scaling tractable.
@@ -204,19 +214,46 @@ ask the human.
   `keyboard` falls back to sendshortcut, which Hyprland aims by address.
 - `click_ui` resolves the control as before, with its AT-SPI service and
   path kept (marks store them too, so a mark works in the background).
+  Right after the agent's own whole read of the window (`ui`, `marks` or a
+  then='ui' view, `_kept_reads`), `_recalled_control` takes the control
+  from that read instead of walking: only when no acting call ran since,
+  the read is under 30 s old, the window keeps its class, size and pid,
+  no Hyprland event named it on the kept feed, and the name picks one
+  control. `a11y.element_now` then reads the control's name, role,
+  states and extents in one round trip, and any difference walks as
+  before. Never for `value=` or `text=`, and never for a text field.
   `_click_in_background` runs the guards and the reads that can refuse
   (the action check, GTK 3 with `misc:focus_on_activate`) before the dry-run
   return, then calls the control's `DoAction`, or `GrabFocus` for a text
   field (told by role number, since GTK 4 names it "text box"), and reads
-  the control back through `current_value`.
+  the control back through `current_value`. `_focus_refusal` holds the
+  rules for focusing a field (GTK 4, GTK 2 or 3 with `focus_on_activate`).
+- `click_ui(text=)` on a field without `EditableText` (Chromium's web
+  inputs, found by `a11y.field_role`) goes through `_set_text_by_keys` in
+  a window the human is not in: the same `_focus_refusal` rules, then
+  `GrabFocus`, a check that the app reports the field focused (otherwise
+  `ctrl+a` would select another control's text), `ctrl+a` and the text as
+  one sendshortcut batch, and a read-back through `current_value`, whose
+  text is cut as `a11y.shown_text` cuts it.
 - Every background result reads the human's active window and workspace
   before and after (`_seat_now`, `_seat_report`): it may say "the human's
   focus untouched" only when they match, and warns when an app moved them.
 - `keyboard` with `window=` goes through `_keyboard_in_background`. Text
   goes into the focused text field with `EditableText.InsertText` at the
   caret. GTK reports no FOCUSED state inside an inactive window, so a
-  window with exactly one editable field uses that one; a password field
-  among several refuses without `allow_auth`. Text with a newline, tab or
+  window with exactly one editable field uses that one, and a window with
+  several uses the only one that reports SHOWING (`a11y.showing_fields`,
+  read again for up to 0.3 s while none shows, since a ctrl+l sent just
+  before shows its field a moment later). A password field among several
+  refuses without `allow_auth`, unless the text goes into a showing field
+  that is not one. A GTK file chooser (its window's role is FILE_CHOOSER)
+  never gets text key by key, since its location field completes inline:
+  `_set_chooser_location` sets that field's whole text with
+  SetTextContents, after sending ctrl+l when no field shows or the
+  search field does (its box is not "Location Layer"), and presses
+  Return after it for a trailing newline. In an XWayland window both keys
+  are refused before anything is sent, as every background key is there.
+  Text with a newline, tab or
   backspace goes key by key, as wtype would press them, and the result
   describes the field without repeating it, since the journal stores
   every result line. InsertText's
@@ -260,6 +297,59 @@ ask the human.
 Hidden windows' pixels can be stale (many apps stop drawing while hidden),
 so the accessibility tree is the source of truth in the background and
 results are read back from it, never from a screenshot.
+
+### Fresh hidden windows
+
+Hyprland sends a window on a workspace no monitor shows no frame
+callbacks. Chromium waits for one before it puts a new page in its
+accessibility tree: after a navigation it holds an empty placeholder
+document there (a top-level web document with no children and no URI),
+and reading the tree again does not change that. Probe L1 (Hyprland
+0.57.2, 2026-12-03) measured it: 0 of 20 hidden navigations fresh within
+30 s, 10 of 10 with `render_unfocused` on, at the visible control's speed.
+
+- `server._freshen(client)` runs before `ui`, `marks`, `click_ui`, the
+  background `keyboard` path, a window `screenshot` and a ui wait. When
+  `screenshot.unshown` says no monitor shows the window's workspace, it
+  calls `background.enroll`: `set_prop render_unfocused 1`, then
+  `tagwindow +hypruse-fresh` (the Lua spellings on 0.57+, as `hyprctl`
+  translates every dispatcher). The tag change makes Hyprland re-read the
+  window's rules, which puts it on the timer that sends hidden windows
+  frames at `misc:render_unfocused_fps`; the property alone waits for the
+  next title or class change. `background.enrolled` reads the process's
+  own set and the tag (or calm's `hypruse-agent` tag), so a CLI verb does
+  not set it again. It does nothing in read-only mode, in a dry run or
+  outside `HYPRUSE_CONFINE`, and its own failure never fails the call.
+- There is no off: in 0.57.2 the timer forgets a window only when it is
+  destroyed, and `render_unfocused 0` plus untagging left it getting
+  frames. That is why only windows the agent touches are enrolled, and why
+  `focus_on_activate` and `CALM_TAG` stay untouched (doctor's `calmed()`
+  keeps its meaning).
+- `a11y.find_elements` reports `placeholder` (`a11y._placeholder`: a
+  top-level document with no children whose `Document.GetAttributes` has
+  no `URI`). `_ui_read` then calls `_wake_hidden`: if the window is still
+  hidden, `screenshot.wake` captures its own surface once with `grim -T`
+  (never a crop, never under a lock) and throws the image away, and the
+  tree is read once more. If it is still a placeholder, the reply says the
+  page has not reached the accessibility tree yet. There is no polling
+  loop here, since 20 reads over 30 s never brought the page in.
+- When `set_prop` fails (before 0.53), `background._unenrollable` remembers
+  the window, and `_acted` for a background action on it (`fallback=False`)
+  starts `_wake_on_title` on a daemon thread: it waits on the kept event
+  feed, from the action's mark, for a `windowtitlev2` naming the window
+  (at most 6 s), then wakes it once. Only the MCP server keeps a feed, so
+  a CLI verb has the placeholder check alone.
+
+`wait_for(event="ui")` (`_ui_wait`) builds on this. It enrolls the window,
+then, off the tool lock, reads it every 0.25 s with `find_elements(name=,
+actionable=False, page_only=<browser>)`, keeping what `ui` would list
+(inside the window). The page-only read matters: a browser's tab takes the
+page's title at the commit, before the page is in the tree. A placeholder
+read gets one `_wake_hidden` per wait, and neither a placeholder nor a
+walk that hit `WALK_BUDGET` counts as gone. It registers for no AT-SPI
+events: that would make every app on the bus emit them, and a starved
+window sends none. The reply leaves a text field's text out, since inside
+a `sequence` it lands in the journaled head line.
 
 ## Trust layers
 

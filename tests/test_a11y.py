@@ -172,6 +172,10 @@ class FakeBus:
             return node.get("n_actions", 1)
         if name == "CaretOffset":  # likewise a property
             return node.get("caret", 0)
+        if name == "Parent":
+            return node.get("parent", ["", "/"])
+        if name == "ChildCount":
+            return node.get("child_count", len(node.get("children", [])))
         if name in ("CurrentValue", "MinimumValue", "MaximumValue"):
             return node[{"CurrentValue": "cur", "MinimumValue": "min", "MaximumValue": "max"}[name]]
         return node.get("name", "")
@@ -657,6 +661,71 @@ def test_an_unnamed_editable_field_is_listed_under_its_label():
     found, _ = a11y.find_elements(FakeBus(nodes), *root, name="name")
     assert [(e["name"], e["path"]) for e in found] == [("Name", "/field")]
 
+
+
+def test_showing_fields_keeps_the_fields_laid_out_on_screen():
+    # a GTK file chooser: the location field shows, the search field does not
+    loc, search = ("app", "/loc"), ("app", "/search")
+    ed = {a11y._STATE_EDITABLE}
+    nodes = {
+        loc: {"role": 61, "name": "", "children": [], "states": ALL_STATES | ed},
+        search: {"role": 61, "name": "", "children": [],
+                 "states": (ALL_STATES - {a11y._STATE_SHOWING}) | ed},
+    }
+    # an object that no longer answers ("/gone") is not counted as showing
+    fields = [("app", "/search", 61), ("app", "/loc", 61), ("app", "/gone", 61)]
+    assert a11y.showing_fields(FakeBus(nodes), fields) == [("app", "/loc", 61)]
+    assert a11y.showing_fields(FakeBus(nodes), []) == []
+
+
+def test_a_fields_box_is_named_by_its_parent():
+    nodes = {("app", "/loc"): {"role": 61, "name": "", "children": [],
+                               "parent": ["app", "/layer"]},
+             ("app", "/layer"): {"role": 20, "name": "Location Layer", "children": []}}
+    assert a11y.parent_name(FakeBus(nodes), "app", "/loc") == "Location Layer"
+
+    class Gone(FakeBus):
+        def prop(self, svc, path, iface, name):
+            raise a11y.CallRefused("Get failed: UnknownObject")
+
+    assert a11y.parent_name(Gone(nodes), "app", "/loc") == ""
+
+
+def test_a_file_chooser_is_told_by_its_windows_role():
+    nodes = {("app", "/dialog"): {"role": 19, "name": "Open Files", "children": [],
+                                  "states": ALL_STATES},
+             ("app", "/form"): {"role": 23, "name": "Form", "children": [],
+                                "states": ALL_STATES}}
+    assert a11y.is_file_chooser(FakeBus(nodes), "app", "/dialog")
+    assert not a11y.is_file_chooser(FakeBus(nodes), "app", "/form")
+    assert not a11y.is_file_chooser(FakeBus(nodes), "app", "/gone")
+
+
+def test_a_file_chooser_that_is_its_apps_only_window_is_told_through_the_app_root():
+    """window_frame_for hands a lone window over as its application root (a
+    portal chooser is the only window of xdg-desktop-portal-gtk), so the
+    role is read one level down."""
+    def tree(window_role, extra=()):
+        frames = [("app", "/win"), *extra]
+        nodes = {("app", "/root"): {"role": 75, "name": "xdg-desktop-portal-gtk",
+                                    "children": frames, "states": ALL_STATES},
+                 ("app", "/win"): {"role": window_role, "name": "Open Files", "children": [],
+                                   "states": ALL_STATES}}
+        for f in extra:
+            nodes[f] = {"role": 19, "name": "Other", "children": [], "states": ALL_STATES}
+        return FakeBus(nodes)
+
+    bus = tree(19)
+    lone = a11y.window_frame_for(bus, "app", "/root", "Open Files", (800, 600), [])
+    assert lone == ("app", "/root")
+    assert a11y.is_file_chooser(bus, "app", "/root")
+    # a lone window of another kind is not one
+    assert not a11y.is_file_chooser(tree(23), "app", "/root")
+    # a root with several windows names none of them: only a frame's own role counts
+    assert not a11y.is_file_chooser(tree(23, extra=(("app", "/other"),)), "app", "/root")
+    # a root with no window at all
+    assert not a11y.is_file_chooser(
+        FakeBus({("app", "/root"): {"role": 75, "name": "x", "children": []}}), "app", "/root")
 
 
 def test_editable_fields_lists_only_editable_text():
@@ -1244,3 +1313,407 @@ def test_the_set_calls_refuse_in_a_dry_run(monkeypatch):
     with pytest.raises(Exception, match="(?i)dry"):
         a11y.set_text(bus, *s, "x")
     assert a11y.value_reading(bus, *s)["value"] == 20.0
+
+
+# --- cheap read fixes: the kept bus, batched lookups, guarded containers ----------
+
+REAL_CONNECT = a11y.connect  # conftest stubs it for every test
+
+
+def test_the_bus_address_is_asked_once_and_kept(monkeypatch):
+    asked = []
+    monkeypatch.setattr(a11y, "_kept", None)
+    monkeypatch.setattr(a11y, "bus_address", lambda: asked.append(1) or "unix:path=/a11y")
+    monkeypatch.setattr(a11y.dbuswire, "connection", lambda address: object())
+    first = REAL_CONNECT()
+    assert REAL_CONNECT() is first and asked == [1]  # no busctl on the second call
+
+
+def test_a_bus_that_moved_is_asked_for_again(monkeypatch):
+    addresses = iter(["unix:path=/old", "unix:path=/new"])
+    monkeypatch.setattr(a11y, "_kept", None)
+    monkeypatch.setattr(a11y, "bus_address", lambda: next(addresses))
+    reachable = {"unix:path=/old", "unix:path=/new"}
+
+    def connection(address):
+        if address not in reachable:
+            raise a11y.dbuswire.Unreachable(address)
+        return object()
+
+    monkeypatch.setattr(a11y.dbuswire, "connection", connection)
+    assert REAL_CONNECT().address == "unix:path=/old"
+    reachable.discard("unix:path=/old")  # the bus restarted elsewhere
+    assert REAL_CONNECT().address == "unix:path=/new"
+
+
+def test_a_bus_only_busctl_reaches_is_not_kept(monkeypatch):
+    asked = []
+    monkeypatch.setattr(a11y, "_kept", None)
+    monkeypatch.setattr(a11y, "bus_address", lambda: asked.append(1) or "unix:path=/a11y")
+
+    def unreachable(address):
+        raise a11y.dbuswire.Unreachable(address)
+
+    monkeypatch.setattr(a11y.dbuswire, "connection", unreachable)
+    REAL_CONNECT()
+    REAL_CONNECT()
+    assert asked == [1, 1] and a11y._kept is None
+
+
+def test_a_kept_bus_reads_each_apps_toolkit_once():
+    bus = a11y.Bus("unix:path=/a11y")
+    reads = []
+    bus.prop = lambda svc, path, iface, name: reads.append(name) or (
+        "Qt" if name == "ToolkitName" else "6.11.1")
+    assert a11y.toolkit(bus, ":1.5") == ("Qt", "6.11.1")
+    assert a11y.toolkit(bus, ":1.5") == ("Qt", "6.11.1")
+    assert reads == ["ToolkitName", "Version"]
+
+
+def test_a_label_search_builds_its_fields_in_a_few_round_trips():
+    # three fields named by one label; each used to cost 5 to 7 calls in turn
+    nodes = {("app", "/root"): {"role": 75, "name": "app", "children": [("app", "/label")]},
+             ("app", "/label"): {"role": 29, "name": "Email", "children": [],
+                                 "relations": [(1, [("app", f"/f{i}") for i in range(3)])]}}
+    for i in range(3):
+        nodes[("app", f"/f{i}")] = {"role": 79, "name": "", "extent": (i, 0, 10, 10),
+                                    "states": ALL_STATES | {7}, "children": [],
+                                    "ifaces": ["org.a11y.atspi.Text"], "text": f"v{i}"}
+    bus = _Counting(nodes)
+    found, _ = a11y.find_elements(bus, "app", "/root", name="email")
+    assert [(e["path"], e["name"], e.get("value")) for e in found] == [
+        ("/f0", "Email", "v0"), ("/f1", "Email", "v1"), ("/f2", "Email", "v2")]
+    assert bus.single == ["GetRelationSet"], bus.single
+    assert bus.trips <= 8, bus.trips
+
+
+def test_the_fallback_search_checks_its_candidates_in_batches():
+    # 40 static rows that match the name: each used to cost 4 to 7 calls in turn
+    nodes = {("app", "/root"): {"role": 75, "name": "app",
+                                "children": [("app", f"/r{i}") for i in range(40)]}}
+    for i in range(40):
+        nodes[("app", f"/r{i}")] = {
+            "role": 116, "name": f"Chat {i}", "extent": (0, i, 10, 10), "states": ALL_STATES,
+            "children": [], "ifaces": ["org.a11y.atspi.Action"] if i % 2 else [],
+            "actions": ["press"]}
+    bus = _Counting(nodes)
+    found, _ = a11y.find_elements(bus, "app", "/root", name="chat")
+    assert [e["name"] for e in found] == [f"Chat {i}" for i in range(1, 40, 2)]
+    assert all(e["action"] == "press" for e in found)
+    assert bus.single == [] and bus.trips <= 8, (bus.trips, bus.single)
+    # a listed control that matches wins, and the candidates are never checked
+    nodes[("app", "/r0")]["role"] = 43
+    bus = _Counting(nodes)
+    found, _ = a11y.find_elements(bus, "app", "/root", name="chat")
+    assert [e["name"] for e in found] == ["Chat 0"] and "action" not in found[0]
+
+
+class _Listing(FakeBus):
+    def __init__(self, nodes, toolkits):
+        super().__init__(nodes, toolkits=toolkits)
+        self.listed = []
+
+    def call(self, svc, path, iface, method, *sig):
+        if method == "GetChildren":
+            self.listed.append(path)
+        return super().call(svc, path, iface, method, *sig)
+
+
+def _sheet(child_count, managed=False):
+    nodes = {("app", "/root"): {"role": 75, "name": "app", "children": [("app", "/doc")]},
+             ("app", "/doc"): {"role": 92, "name": "Sheet", "children": [("app", "/table"),
+                                                                        ("app", "/ok")]},
+             ("app", "/table"): {"role": 55, "name": "Sheet1", "child_count": child_count,
+                                 "states": ALL_STATES | ({31} if managed else set()),
+                                 "children": [("app", "/a1")]},
+             ("app", "/a1"): {"role": 43, "name": "A1", "extent": (0, 0, 9, 9),
+                              "states": ALL_STATES, "children": []},
+             ("app", "/ok"): {"role": 43, "name": "OK", "extent": (0, 20, 9, 9),
+                              "states": ALL_STATES, "children": []}}
+    return nodes
+
+
+@pytest.mark.parametrize("count,managed,listed", [
+    (17_179_869_184, False, False),  # a spreadsheet's whole grid
+    (7000, False, False),  # more than a walk reads
+    (5000, True, False),  # made on demand, and many
+    (200, True, True),  # a GTK-style tree view: few rows, listed as before
+    (5000, False, True),
+])
+def test_a_qt_walk_counts_a_containers_children_before_listing_them(count, managed, listed):
+    bus = _Listing(_sheet(count, managed), toolkits={"app": "Qt"})
+    found, _ = a11y.find_elements(bus, "app", "/root")
+    assert ("/table" in bus.listed) is listed
+    assert [e["name"] for e in found] == (["A1", "OK"] if listed else ["OK"])
+
+
+def test_other_toolkits_list_containers_without_counting():
+    # the ATK bridge already refuses a list past 65536 children
+    bus = _Listing(_sheet(17_179_869_184, managed=True), toolkits={"app": "gtk"})
+    found, _ = a11y.find_elements(bus, "app", "/root")
+    assert "/table" in bus.listed and [e["name"] for e in found] == ["A1", "OK"]
+
+
+def test_element_now_reads_a_control_in_one_round_trip():
+    bus = _Counting({("app", "/save"): {"role": 43, "name": "Save", "role_name": "push button",
+                                        "extent": (10, 20, 80, 30), "states": ALL_STATES,
+                                        "children": []}})
+    now = a11y.element_now(bus, "app", "/save")
+    assert now == {"name": "Save", "role_num": 43, "role": "push button",
+                   "states": frozenset(ALL_STATES), "extent": (10, 20, 80, 30)}
+    assert bus.trips == 1
+    assert a11y.element_now(bus, "app", "/gone") is None
+
+
+# --- lean page reads, folded names, and what an empty search says ---
+
+
+def _browser(toolbar=True, tabs=True, doc=True, dialog=False):
+    """A browser window as Chromium lays it out: a frame button, the toolbar,
+    the page, then the tab strip. Each part can be left out."""
+    def leaf(role, name, y, role_name="button"):
+        return {"role": role, "role_name": role_name, "name": name,
+                "extent": (10, y, 40, 20), "states": ALL_STATES, "children": []}
+
+    nodes = {
+        ("b", "/close"): leaf(43, "Close", 5),
+        ("b", "/tb"): {"role": 63, "name": "", "children": [("b", "/back"), ("b", "/url")]},
+        ("b", "/back"): leaf(43, "Back", 40),
+        ("b", "/url"): leaf(79, "Address and search bar", 40, "entry"),
+        ("b", "/doc"): {"role": 95, "name": "Forgejo", "children": [("b", "/home"),
+                                                                    ("b", "/submit")],
+                        "states": ALL_STATES},
+        ("b", "/home"): leaf(88, "Home", 120, "link"),
+        ("b", "/submit"): leaf(43, "Submit", 300),
+        ("b", "/tabs"): {"role": 38, "name": "", "children": [("b", "/tab"), ("b", "/new")]},
+        ("b", "/tab"): leaf(37, "Forgejo - Chromium", 5, "page tab"),
+        ("b", "/new"): leaf(43, "New Tab", 5),
+        ("b", "/dlg"): {"role": 16, "name": "Leave site?", "children": [("b", "/leave")]},
+        ("b", "/leave"): leaf(43, "Leave", 200),
+    }
+    kids = [("b", "/close")]
+    kids += [("b", "/tb")] if toolbar else [("b", "/back")]
+    kids += [("b", "/doc")] if doc else [("b", "/home"), ("b", "/submit")]
+    kids += [("b", "/tabs")] if tabs else []
+    kids += [("b", "/dlg")] if dialog else []
+    nodes[("b", "/frame")] = {"role": 23, "name": "Forgejo - Chromium", "children": kids}
+    return FakeBus(nodes, toolkits={"b": "Chromium"}), ("b", "/frame")
+
+
+def test_a_page_read_leaves_the_browser_chrome_out():
+    bus, root = _browser()
+    report = {}
+    els, truncated = a11y.find_elements(bus, *root, page_only=True, report=report)
+    assert [e["name"] for e in els] == ["Home", "Submit"]
+    assert report["chrome"] == 5  # Close, Back, the address bar, the tab, New Tab
+    assert truncated is False
+
+
+def test_without_page_only_the_chrome_stays_in_walk_order():
+    bus, root = _browser()
+    els, _ = a11y.find_elements(bus, *root)
+    assert [e["name"] for e in els] == ["Close", "Back", "Address and search bar", "Home",
+                                        "Submit", "Forgejo - Chromium", "New Tab"]
+
+
+@pytest.mark.parametrize("parts", [{"toolbar": False, "tabs": False}, {"doc": False}])
+def test_nothing_is_left_out_without_both_a_page_and_a_tab_strip_or_toolbar(parts):
+    # an Electron app has a page and no toolbar; a browser's own settings
+    # window can have a toolbar and no page: either way every control stays,
+    # in walk order
+    bus, root = _browser(**parts)
+    report = {}
+    els, _ = a11y.find_elements(bus, *root, page_only=True, report=report)
+    full, _ = a11y.find_elements(_browser(**parts)[0], *root)
+    assert [e["name"] for e in els] == [e["name"] for e in full]
+    assert report["chrome"] == 0
+
+
+def test_a_dialog_the_browser_draws_over_the_page_stays():
+    bus, root = _browser(dialog=True)
+    els, _ = a11y.find_elements(bus, *root, page_only=True)
+    assert [e["name"] for e in els] == ["Home", "Submit", "Leave"]
+
+
+def test_held_chrome_goes_back_in_order_and_under_the_cap():
+    bus, root = _browser(toolbar=False, tabs=False)
+    els, _ = a11y.find_elements(bus, *root, page_only=True, max_results=3)
+    assert [e["name"] for e in els] == ["Close", "Back", "Home"]
+
+
+@pytest.mark.parametrize("needle", ["release notes", "RELEASE_NOTES", "release - notes",
+                                    "notes-1.4"])
+def test_a_name_search_folds_case_spaces_hyphens_and_underscores(needle):
+    bus, root = _tree()
+    bus.nodes[("app", "/save")]["name"] = "release-notes-1.4.md"
+    els, _ = a11y.find_elements(bus, *root, name=needle)
+    assert [e["name"] for e in els] == ["release-notes-1.4.md"]
+
+
+def test_a_name_of_only_separators_is_matched_as_it_is():
+    bus, root = _tree()
+    bus.nodes[("app", "/save")]["name"] = "a - b"
+    assert [e["name"] for e in a11y.find_elements(bus, *root, name="-")[0]] == ["a - b"]
+    assert a11y.find_elements(bus, *root, name="_")[0] == []
+
+
+def test_same_name_folds_like_a_search():
+    assert a11y.same_name("Release notes", "release-notes")
+    assert not a11y.same_name("Release notes", "release notes 2")
+    assert a11y.same_name("-", "-") and not a11y.same_name("-", "_")
+
+
+def test_an_empty_search_reports_a_loading_page_and_the_nearest_names():
+    bus, root = _browser()
+    bus.nodes[("b", "/doc")]["states"] = ALL_STATES | {a11y._STATE_BUSY}
+    report = {}
+    els, _ = a11y.find_elements(bus, *root, name="submt", report=report)
+    assert els == []
+    assert report["busy"] is True
+    assert report["near"][0] == "Submit"
+
+
+def test_an_empty_search_on_a_loaded_page_is_not_loading():
+    bus, root = _browser()
+    report = {}
+    a11y.find_elements(bus, *root, name="nothing like it at all", report=report)
+    assert report == {"chrome": 0, "busy": False, "near": []}
+
+
+def test_a_search_that_finds_something_reports_no_miss():
+    bus, root = _browser()
+    report = {}
+    a11y.find_elements(bus, *root, name="home", report=report)
+    assert report == {"chrome": 0}
+
+
+def test_nearest_names_are_best_first_and_nothing_far_off():
+    names = ["Releases", "Release notes 1.3", "Settings", "Commit changes", "Notes"]
+    near = a11y.nearest_names("release notes", names)
+    assert near[0] == "Release notes 1.3"
+    assert "Settings" not in near and "Commit changes" not in near
+    assert len(a11y.nearest_names("x", ["x1", "x2", "x3", "x4", "x5", "x6", "x7"])) == 5
+
+
+def test_nearest_names_never_offer_a_text_fields_contents():
+    # a text area's accessible name can be what was typed into it (a
+    # contenteditable's static text): only control, label, heading and row
+    # names are offered
+    bus, root = _tree()
+    bus.nodes[("app", "/frame")]["children"].append(("app", "/typed"))
+    bus.nodes[("app", "/typed")] = {"role": 61, "name": "my secret draft", "children": [],
+                                    "extent": (0, 0, 10, 10), "states": ALL_STATES}
+    report = {}
+    a11y.find_elements(bus, *root, name="my secret drafts", report=report)
+    assert report["near"] == []
+
+
+# --- Chromium's placeholder page (a hidden window that gets no frames) ---
+
+
+def test_an_empty_page_with_no_uri_is_the_placeholder():
+    # Chromium puts an empty stand-in document in the tree when a navigation
+    # commits, and the real page only after the window's next frame
+    bus, root = _browser()
+    bus.nodes[("b", "/doc")]["children"] = []
+    report = {}
+    els, _ = a11y.find_elements(bus, *root, page_only=True, report=report)
+    assert els == []
+    assert report["placeholder"] is True
+
+
+def test_an_empty_page_with_a_uri_is_a_real_page():
+    bus, root = _browser()
+    bus.nodes[("b", "/doc")].update(children=[], attrs={"URI": "about:blank"})
+    report = {}
+    a11y.find_elements(bus, *root, page_only=True, report=report)
+    assert "placeholder" not in report
+
+
+def test_a_page_with_content_is_not_the_placeholder():
+    bus, root = _browser()
+    report = {}
+    a11y.find_elements(bus, *root, page_only=True, report=report)
+    assert "placeholder" not in report
+
+
+def test_an_empty_frame_inside_a_page_is_not_the_placeholder():
+    bus, root = _browser()
+    bus.nodes[("b", "/frame2")] = {"role": a11y.DOC_WEB_ROLE, "name": "", "children": [],
+                                   "states": ALL_STATES}
+    bus.nodes[("b", "/doc")]["children"].append(("b", "/frame2"))
+    report = {}
+    a11y.find_elements(bus, *root, page_only=True, report=report)
+    assert "placeholder" not in report
+
+
+def test_a_document_that_refuses_its_attributes_is_not_called_the_placeholder():
+    bus, root = _browser()
+    bus.nodes[("b", "/doc")]["children"] = []
+    real = bus.call
+
+    def call(svc, path, iface, method, *sig):
+        if method == "GetAttributes" and iface == a11y._DOCUMENT:
+            raise a11y.CallRefused("GetAttributes failed: UnknownMethod")
+        return real(svc, path, iface, method, *sig)
+
+    bus.call = call
+    report = {}
+    a11y.find_elements(bus, *root, page_only=True, report=report)
+    assert "placeholder" not in report
+
+
+# --- GTK 4 controls: the parent's role (a dropdown's button) ---------------------
+
+
+def _form():
+    """A GTK 4 form: a frame holding a box of controls."""
+    F, BOX = ("app", "/frame"), ("app", "/box")
+    kids = {
+        ("app", "/name"): {"role": 61, "states": {11, 24}},
+        ("app", "/label"): {"role": 29, "states": {24}},
+        ("app", "/cobalt"): {"role": 7, "states": {11, 24, 12}},
+        ("app", "/notes"): {"role": 61, "states": {11, 24, 17}},
+        ("app", "/term"): {"role": 60, "states": {11, 24}},
+    }
+    nodes = {F: {"role": 23, "states": {11}, "children": [BOX]},
+             BOX: {"role": 39, "states": set(), "children": list(kids)}}
+    for node, info in kids.items():
+        nodes[node] = {**info, "children": [], "parent": list(BOX)}
+    return FakeBus(nodes), F
+
+
+def test_a_parent_role_is_read_through_the_parent_property():
+    bus, _ = _form()
+    assert a11y.parent_role(bus, "app", "/cobalt") == 39
+    bus.nodes[("app", "/cobalt")]["parent"] = ["app", "/gone"]  # it went away meanwhile
+    assert a11y.parent_role(bus, "app", "/cobalt") == -1
+
+
+def test_the_scroll_bars_are_the_showing_vertical_ones_with_a_value():
+    F = ("app", "/frame")
+    value = {"ifaces": ["org.a11y.atspi.Value"], "children": []}
+    nodes = {
+        F: {"role": 23, "states": set(), "children": [("app", "/v"), ("app", "/h"),
+                                                      ("app", "/gone"), ("app", "/novalue")]},
+        ("app", "/v"): {**value, "role": 48, "states": {29, 25}, "extent": (780, 40, 12, 512),
+                        "cur": 100.0, "min": 0.0, "max": 900.0},
+        ("app", "/h"): {**value, "role": 48, "states": {14, 25}, "extent": (0, 590, 780, 12),
+                        "cur": 0.0, "min": 0.0, "max": 50.0},
+        ("app", "/gone"): {**value, "role": 48, "states": {29}, "extent": (0, 0, 12, 300),
+                           "cur": 0.0, "min": 0.0, "max": 50.0},  # not showing
+        ("app", "/novalue"): {"role": 48, "states": {29, 25}, "extent": (0, 0, 12, 300),
+                              "children": []},
+    }
+    bus = FakeBus(nodes)
+    real_prop = bus.prop
+
+    def prop(svc, path, iface, name):  # an element without Value refuses its properties
+        if name in ("CurrentValue", "MinimumValue", "MaximumValue") and "cur" not in \
+                bus.nodes[(svc, path)]:
+            raise a11y.CallRefused("Get failed: UnknownProperty")
+        return real_prop(svc, path, iface, name)
+
+    bus.prop = prop
+    assert a11y.scroll_bars(bus, *F) == [{"svc": "app", "path": "/v", "extent": (780, 40, 12, 512),
+                                          "value": 100.0, "min": 0.0, "max": 900.0}]

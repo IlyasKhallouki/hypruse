@@ -196,6 +196,193 @@ def test_a_control_that_takes_no_text_is_refused(wired, monkeypatch):
     assert wired["set"] == []
 
 
+# --- text by keys: a field with no EditableText (Chromium's web inputs) -----------
+
+
+@pytest.fixture
+def web(wired, monkeypatch):
+    """FIELD as a Chromium web input in a hidden window: an editable entry
+    with Text but no EditableText, so its text can only go in as keys."""
+    s = wired
+    s.update(field_role=79, toolkit=("Chromium", "142.0"), focus_ok=True, focused=True,
+             grabbed=[], keys=[], value="old", after="Berlin", xwayland=False)
+    monkeypatch.setattr(srv.a11y, "text_field_role", lambda bus, svc, path: None)
+    monkeypatch.setattr(srv.a11y, "field_role",
+                        lambda bus, svc, path: s["field_role"] if path == "/name" else None)
+    monkeypatch.setattr(srv.a11y, "toolkit", lambda bus, svc: s["toolkit"])
+    monkeypatch.setattr(srv, "_focus_on_activate", lambda addr="": 1)
+    monkeypatch.setattr(srv.a11y, "grab_focus",
+                        lambda bus, svc, path: s["grabbed"].append(path) or s["focus_ok"])
+    monkeypatch.setattr(srv.a11y, "is_focused", lambda bus, svc, path: s["focused"])
+    monkeypatch.setattr(srv.a11y, "current_value",
+                        lambda bus, svc, path: {"value": s["value"]})
+    monkeypatch.setattr(srv.hyprctl, "active_layout", lambda: ("us", "", ""))
+    monkeypatch.setattr(srv.hyprctl, "layout_group", lambda: (0, 1))
+    monkeypatch.setattr(srv, "_resolve_window", lambda w="": dict(
+        CLIENT, **{"class": s["class"]}, xwayland=s["xwayland"]))
+
+    def shortcuts(chords, addr):
+        s["keys"].append((list(chords), addr))
+        s["value"] = s["after"]
+
+    monkeypatch.setattr(srv.hyprctl, "send_shortcuts", shortcuts)
+
+    def never(*a):
+        raise AssertionError("a field with no EditableText was read whole or set whole")
+
+    monkeypatch.setattr(srv.a11y, "text_of", never)
+    monkeypatch.setattr(srv.a11y, "set_text", never)
+    return s
+
+
+def test_a_web_input_takes_focus_and_its_text_is_typed_over_by_keys(web, lua_session):
+    # (a Lua session sends keys by name, which reads plainly here)
+    out = srv.click_ui(name="Name", window="0xa", text="Berlin")
+    assert web["grabbed"] == ["/name"] and _untouched(web)
+    ((chords, addr),) = web["keys"]  # one batch, aimed at the window by address
+    assert addr == "0xa"
+    assert chords[0] == ("CTRL", "a")  # select what it holds, then type over it
+    assert chords[1:] == [("SHIFT", "b"), ("", "e"), ("", "r"), ("", "l"), ("", "i"), ("", "n")]
+    assert out.startswith("replaced the text of text 'Name' with 6 characters by focusing it "
+                          "through accessibility and typing over it with sendshortcut (no "
+                          "pointer, the human's focus untouched) in pavucontrol")
+    assert out.endswith("; the field now holds the given text (6 characters)")
+    assert "Berlin" not in out
+
+
+def test_a_web_input_typed_over_reads_back_its_length_in_a_sequence(web, monkeypatch):
+    # the sequence's end-state line hears of it, as a length, never the text
+    notes = []
+    monkeypatch.setattr(srv, "_readbacks", notes)
+    srv.click_ui(name="Name", window="0xa", text="Berlin")
+    assert notes == [("text 'Name'", "holds 6 characters")]
+    web["after"] = "Bern"  # the page changed it as it came in
+    srv.click_ui(name="Name", window="0xa", text="Berlin")
+    assert notes[-1] == ("text 'Name'", "holds other text than given")
+
+
+def test_empty_text_selects_and_deletes(web, lua_session):
+    web["after"] = ""
+    out = srv.click_ui(name="Name", window="0xa", text="")
+    assert web["keys"][0][0] == [("CTRL", "a"), ("", "BackSpace")]
+    assert out.endswith("holds the given text (0 characters)")
+
+
+def test_a_long_text_reads_back_by_the_head_ui_shows(web):
+    text = "x" * 250
+    web["after"] = "x" * 200 + "..."  # element_value cuts a long text
+    out = srv.click_ui(name="Name", window="0xa", text=text)
+    assert out.endswith("holds the given text (250 characters)")
+
+
+def test_typed_over_text_the_app_changed_or_ignored_says_so(web):
+    web["after"] = "Berlin, Germany"  # an autocomplete
+    assert srv.click_ui(name="Name", window="0xa", text="Berlin").endswith(
+        "; the field holds other text than given; read it with ui")
+    web["value"], web["after"] = "old", "old"
+    assert srv.click_ui(name="Name", window="0xa", text="Berlin").endswith("; no change seen")
+
+
+def test_keys_wait_for_the_app_to_report_the_field_focused(web):
+    # ctrl+a and the text would replace whatever control the app has focused
+    web["focused"] = False
+    with pytest.raises(srv.trust.TrustError, match="does not report .* focused"):
+        srv.click_ui(name="Name", window="0xa", text="Berlin")
+    assert web["keys"] == []
+    web["focused"], web["focus_ok"] = True, False
+    with pytest.raises(srv.trust.TrustError, match="did not let .* take focus"):
+        srv.click_ui(name="Name", window="0xa", text="Berlin")
+    assert web["keys"] == []
+
+
+def test_a_web_password_field_needs_allow_auth_and_is_never_read(web, monkeypatch):
+    web["field_role"] = srv.a11y.PASSWORD_ROLE
+    with pytest.raises(srv.trust.TrustError, match="password field"):
+        srv.click_ui(name="Name", window="0xa", text="hunter2")
+    assert web["grabbed"] == [] and web["keys"] == []
+
+    def never(*a):
+        raise AssertionError("a password field was read")
+
+    monkeypatch.setattr(srv.a11y, "current_value", never)
+    out = srv.click_ui(name="Name", window="0xa", text="hunter2", allow_auth=True)
+    assert len(web["keys"][0][0]) == 8 and out.endswith("; not read back")
+    assert "hunter2" not in out
+
+
+def test_the_humans_own_window_is_not_typed_over(web):
+    web["active"] = "0xa"
+    with pytest.raises(ValueError, match="the window the human is in"):
+        srv.click_ui(name="Name", window="0xa", text="Berlin")
+    assert web["grabbed"] == [] and web["keys"] == []
+
+
+@pytest.mark.parametrize("toolkit", [("GTK", "4.22.4"), ("gtk", "3.24.52"), ("", "")])
+def test_a_field_that_cannot_take_focus_in_the_background_is_refused_as_a_click_is(
+        web, toolkit):
+    # the same rules as a background click on a text field: GTK 4 refuses the
+    # focus, GTK 3 (or an unknown toolkit) would bring its window forward
+    web["toolkit"] = toolkit
+    with pytest.raises(srv.trust.TrustError, match="nothing was set"):
+        srv.click_ui(name="Name", window="0xa", text="Berlin")
+    assert web["grabbed"] == [] and web["keys"] == []
+
+
+def test_an_xwayland_window_is_refused(web):
+    web["xwayland"] = True
+    with pytest.raises(srv.trust.TrustError, match="XWayland"):
+        srv.click_ui(name="Name", window="0xa", text="Berlin")
+    assert web["grabbed"] == [] and web["keys"] == []
+
+
+def test_newlines_and_keyless_characters_are_refused_before_any_key(web, monkeypatch):
+    with pytest.raises(ValueError, match="newline can submit a form"):
+        srv.click_ui(name="Name", window="0xa", text="a\nb")
+    with pytest.raises(srv.trust.TrustError, match="character 2 of the text has no key"):
+        srv.click_ui(name="Name", window="0xa", text="a\u4e0a")
+    monkeypatch.setattr(srv.hyprctl, "layout_group", lambda: (1, 2))
+    with pytest.raises(srv.trust.TrustError, match="layout 2 of 2"):
+        srv.click_ui(name="Name", window="0xa", text="Berlin")
+    assert web["grabbed"] == [] and web["keys"] == []
+
+
+def test_under_the_guarantee_a_refusal_says_to_ask_the_human(web, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_BACKGROUND", "1")
+    web["xwayland"] = True
+    with pytest.raises(srv.trust.TrustError, match="ask the human; HYPRUSE_BACKGROUND is set"):
+        srv.click_ui(name="Name", window="0xa", text="Berlin")
+    monkeypatch.delenv("HYPRUSE_BACKGROUND")
+    with pytest.raises(srv.trust.TrustError, match="click_ui it with background=false"):
+        srv.click_ui(name="Name", window="0xa", text="Berlin")
+
+
+def test_a_dry_run_of_typing_over_names_the_method_and_refuses_alike(web, monkeypatch):
+    monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
+    out = srv.click_ui(name="Name", window="0xa", text="Berlin")
+    assert out == ("DRY RUN, nothing was delivered: would replace the text of text 'Name' with "
+                   "6 characters by focusing it through accessibility and typing over it with "
+                   "sendshortcut in pavucontrol")
+    web["toolkit"] = ("GTK", "4.22.4")
+    with pytest.raises(srv.trust.TrustError, match="GTK 4"):
+        srv.click_ui(name="Name", window="0xa", text="Berlin")
+    assert web["grabbed"] == [] and web["keys"] == []
+
+
+def test_a_control_that_is_no_field_is_still_refused_as_before(web):
+    web["field_role"] = None
+    with pytest.raises(ValueError, match="no editable text to replace; click_ui it"):
+        srv.click_ui(name="Name", window="0xa", text="x")
+    assert web["grabbed"] == [] and web["keys"] == []
+
+
+def test_the_journal_keeps_no_text_typed_over_a_field(web, tmp_path, monkeypatch):
+    path = tmp_path / "journal.ndjson"
+    monkeypatch.setenv("HYPRUSE_JOURNAL", str(path))
+    monkeypatch.setattr(srv.journal, "_seq", 0)
+    srv.click_ui(name="Name", window="0xa", text="Berlin")
+    assert "Berlin" not in path.read_text()
+
+
 # --- arguments, rehearsal and guards ---------------------------------------------
 
 

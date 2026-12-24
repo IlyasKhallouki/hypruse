@@ -205,9 +205,13 @@ def next_workspace(
 # alone. focus_on_activate off: an app that asks for focus (Chromium focusing
 # a field, GTK 3 presenting its window) is marked urgent instead of pulling
 # the human to the agent's workspace, whatever misc:focus_on_activate says.
-# render_unfocused on: Hyprland keeps giving the hidden window frame timing.
-# Whether that keeps a hidden capture fresh depends on the toolkit, since
-# Hyprland still marks the window suspended; it is not measured.
+# render_unfocused on: Hyprland keeps sending the hidden window frame
+# callbacks (at misc:render_unfocused_fps), though it still marks it
+# suspended. Measured for Chromium on Hyprland 0.57.2 (2026-12-03): a hidden
+# page's accessibility tree was fresh after 10 of 10 navigations, as fast as
+# a visible window's, where without it the tree kept an empty placeholder
+# for 30 s. Other toolkits are not measured. enroll() below does the same
+# for a window hypruse did not open.
 _CALM = (("focus_on_activate", "0"), ("render_unfocused", "1"))
 CALM_TAG = "hypruse-agent"
 _CALM_COST = {
@@ -247,3 +251,57 @@ def calm(address: str) -> str:
 def calmed(client: dict[str, Any]) -> bool:
     """Whether hypruse turned focus_on_activate off on this window (see calm)."""
     return any(str(t).rstrip("*") == CALM_TAG for t in client.get("tags") or ())
+
+
+# --- fresh hidden windows --------------------------------------------------------
+#
+# Hyprland sends a window on a workspace no monitor shows no frame callbacks,
+# and an app that waits for one stops updating: Chromium loads the page but
+# keeps an empty placeholder document in its accessibility tree until it gets
+# a frame, so reads, waiting and sleeping all see the old state (30 s through
+# 20 reads, measured on Hyprland 0.57.2). The first time hypruse acts on or
+# reads such a window (server._freshen), enroll() gives it frames.
+#
+# Enrollment lasts until the window closes: in Hyprland 0.57.2,
+# render_unfocused 0 and removing the tag both left the window getting
+# frames (8 of 8 navigations), since the timer that sends them forgets a
+# window only when it is destroyed. So only windows the agent works on are
+# enrolled, never every hidden window. focus_on_activate and CALM_TAG are
+# left alone: a window the human owns keeps its own focus behaviour, and
+# calmed() keeps its meaning.
+FRESH_TAG = "hypruse-fresh"
+_enrolled: set[str] = set()  # this process enrolled them
+_unenrollable: set[str] = set()  # Hyprland refused render_unfocused for them
+
+
+def enrolled(client: dict[str, Any]) -> bool:
+    """Whether the window already gets frames while hidden: enrolled by this
+    process, or tagged by an earlier one (a CLI verb is a process of its
+    own) or by calm(), which sets render_unfocused before its tag."""
+    if client.get("address") in _enrolled:
+        return True
+    return any(str(t).rstrip("*") in (FRESH_TAG, CALM_TAG) for t in client.get("tags") or ())
+
+
+def unenrollable(address: str) -> bool:
+    """Whether Hyprland refused to enroll this window (before 0.53, say), so
+    it gets no frames while hidden and the fallbacks apply."""
+    return address in _unenrollable
+
+
+def enroll(address: str) -> bool:
+    """Turn render_unfocused on for this window, then tag it FRESH_TAG. The
+    tag matters: changing one makes Hyprland re-read the window's rules,
+    which starts the frames at once, where the property alone waits for the
+    next title or class change and misses an update inside a page. True
+    when Hyprland took the property; False (remembered, so it is not asked
+    again) when it refused it."""
+    try:
+        hyprctl.set_prop(address, "render_unfocused", "1")
+    except hyprctl.HyprctlError:
+        _unenrollable.add(address)
+        return False
+    _enrolled.add(address)
+    with contextlib.suppress(hyprctl.HyprctlError):
+        hyprctl.dispatch("tagwindow", f"+{FRESH_TAG}", f"address:{address}")
+    return True

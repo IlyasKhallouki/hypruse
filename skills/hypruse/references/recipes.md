@@ -93,37 +93,38 @@ hypruse ui --window $W
 # (exit 4)
 
 hypruse screenshot --window $W
-# /run/user/1000/hypruse/shot-1757770000000.jpg
-# {"geometry":[7,7,950,1066],"scale":1.0,"image":[950,1066],"format":"jpeg","path":"/run/user/1000/hypruse/shot-1757770000000.jpg"}
+# /run/user/1000/hypruse/shot-1757770000000-000000.jpg
+# {"shot":"s3","target":"window","window":"0x55a44b1d2e00","geometry":[7,7,950,1066],"image":[950,1066],"format":"jpeg","scale":1.0,"path":"/run/user/1000/hypruse/shot-1757770000000-000000.jpg"}
 ```
 
 Read the image file. Estimate by proportion: the gear sits about 92% across
-and 4% down a 950x1066 image, so image pixel (874, 43), and
-`global = geometry[:2] + pixel / scale = (7 + 874/1.0, 7 + 43/1.0) = (881, 50)`.
-That is a full-window estimate, good to tens of pixels: zoom, do not click.
+and 4% down a 950x1066 image, so image pixel (874, 43) of shot s3. That is a
+full-window estimate, good to tens of pixels: zoom, do not click.
 
 ```bash
-hypruse zoom 881 50 --window $W
-# /run/user/1000/hypruse/shot-1757770000210.jpg
-# {"geometry":[477,7,480,360],"scale":1.0,"image":[480,360],"format":"jpeg","path":"/run/user/1000/hypruse/shot-1757770000210.jpg","target":"zoom","point":[881,50]}
+hypruse zoom 874 43 --shot s3
+# /run/user/1000/hypruse/shot-1757770000210-000001.jpg
+# {"shot":"s4","target":"zoom","geometry":[477,7,480,360],"image":[480,360],"format":"jpeg","scale":1.0,"point":[881,50],"path":"/run/user/1000/hypruse/shot-1757770000210-000001.jpg"}
 ```
 
-The box was clamped to the window, so the point is not at the image center:
-always compute from `geometry`. On the zoomed image the gear's center is at
-pixel (408, 44), so `global = (477 + 408, 7 + 44) = (885, 51)`.
+The box was clamped to the window, so the point is not at the image center,
+which does not matter: on the zoomed image the gear's center is at pixel
+(408, 44) of shot s4, and hypruse does the conversion.
 
 ```bash
-hypruse pointer click 885 51 --then screenshot
+hypruse pointer click 408 44 --shot s4 --then screenshot
 # click ok; cursor now at (885, 51)
-# /run/user/1000/hypruse/shot-1757770000640.jpg
-# {"geometry":[0,0,1920,1080],"scale":1.0,"image":[1920,1080],"format":"jpeg","path":"/run/user/1000/hypruse/shot-1757770000640.jpg","stable":true}
+# /run/user/1000/hypruse/shot-1757770000640-000003.jpg
+# {"shot":"s5","target":"monitor","monitor":"eDP-1","geometry":[0,0,1920,1080],"image":[1920,1080],"format":"jpeg","scale":1.0,"path":"/run/user/1000/hypruse/shot-1757770000640-000003.jpg","stable":true}
 ```
 
 Read the new capture and confirm the settings panel is open. On a scale 1.5
 monitor the first screenshot would say `"scale":1.5,"image":[1425,1599]` and
-the same gear at image pixel (1311, 64) still maps to `7 + 1311/1.5 = 881`;
-the formula absorbs the scale, so never adjust by hand. If the click missed,
-zoom once more at the corrected point; after two misses, stop and ask.
+the same gear would sit at image pixel (1311, 64); `--shot` absorbs the
+scale, so never adjust by hand. If the window moved since the zoom, the
+click is refused with a fresh capture to read the point from. If the click
+missed, zoom once more at the corrected point; after two misses, stop and
+ask.
 
 ## 3. Drive the owner's launcher with binds, use_bind and wait_for
 
@@ -179,6 +180,7 @@ hypruse sequence '[
   {"op":"wait_for","event":"title_change","match":"invoice","timeout_s":5}
 ]' --then ui
 # sequence: all 4/4 steps ran
+# delivery: complete
 # [0] click_ui : clicked toggle button 'Search' at (1180, 88) in org.gnome.Nautilus
 # [1] keyboard type: typed 7 characters into 0x55a4479a1200
 # [2] keyboard key: pressed enter into 0x55a4479a1200
@@ -194,6 +196,7 @@ the run stops:
 
 ```bash
 # sequence: stopped after 1/4 steps, desktop changed (openwindow) before step 1
+# delivery: partial at step 1 (step 0 done); look before repeating any of it
 # [0] click_ui : clicked toggle button 'Search' at (1180, 88) in org.gnome.Nautilus
 # (exit 4)
 ```
@@ -417,7 +420,7 @@ hypruse ui --window $W
 # [0] text "Name" @981,538 value=""
 # [1] check box "Agree" @960,501 checked=false
 # [2] button "OK" @1019,578
-# note 0x564859226b80 is not on screen (no monitor is showing its workspace 99): these points are inside it, not on what the human sees, so press its controls with click_ui; a pointer click at these points would land on whatever is on screen there
+# note 0x564859226b80 is not on screen (no monitor is showing its workspace 99): use click_ui; a pointer at these points hits what is on screen
 
 hypruse click_ui Agree --window $W
 # pressed check box 'Agree' through its accessibility action (no pointer, the human's focus untouched) in yad; now: checked=true
@@ -427,7 +430,7 @@ hypruse keyboard type "Ada Lovelace" --window $W --then ui
 # [0] text "Name" @981,538 value="Ada Lovelace"
 # [1] check box "Agree" @960,501 checked=true
 # [2] button "OK" @1019,578
-# note 0x564859226b80 is not on screen (no monitor is showing its workspace 99): these points are inside it, not on what the human sees, so press its controls with click_ui; a pointer click at these points would land on whatever is on screen there
+# note 0x564859226b80 is not on screen (no monitor is showing its workspace 99): use click_ui; a pointer at these points hits what is on screen
 ```
 
 The `now:` part, `the field now holds the typed text` and the `--then ui`
