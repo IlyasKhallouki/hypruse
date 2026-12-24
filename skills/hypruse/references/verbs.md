@@ -514,8 +514,11 @@ gets only the characters the first keyboard layout has keys for (see below);
 `-` reads it from stdin. `COMBO` is
 `ctrl+shift+t`, `esc`, `F5`, `enter`, `tab`, `backspace`, `pgup`, `pgdn`,
 `up`/`down`/`left`/`right`, or any XKB keysym. `--window` says where the
-keys go. The window the human is in is focused first (50 ms settle) and
-typed into, with sendshortcut on the first keyboard layout, which hands the
+keys go. The window the human is in is typed into without being focused
+again (its focus is checked once, right before the keys, and nothing is
+sent if it has lost it by then;
+with `--foreground` or HYPRUSE_BACKGROUND=0 it is focused first, 50 ms
+settle), with sendshortcut on the first keyboard layout, which hands the
 keys to the app past Hyprland's binds; text or a key that layout lacks goes
 to a Wayland window through wtype instead. Any other window gets them in
 the background: text goes into

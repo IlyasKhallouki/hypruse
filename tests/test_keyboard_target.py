@@ -1,5 +1,7 @@
-"""keyboard(window=...) focuses the target window before typing, so
-keystrokes never land in whatever happens to hold focus."""
+"""keyboard(window=...) never lets keystrokes land in whatever happens to hold
+focus. With background=false or HYPRUSE_BACKGROUND=0 it focuses the target
+first; in automatic mode it types only while the window still has focus and
+refuses otherwise."""
 
 import re
 import threading
@@ -149,6 +151,46 @@ def test_wayland_keys_are_not_sent_when_focus_did_not_arrive(stub, monkeypatch):
     with pytest.raises(srv.trust.TrustError, match="no key was sent"):
         srv.keyboard("type", text="hi", window="0xabc")
     assert stub["shortcuts"] == [] and stub["typed"] == []
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"action": "type", "text": "hi"},  # sendshortcut
+    {"action": "type", "text": "ok上"},  # wtype: the layout has no key for 上
+    {"action": "key", "keys": "super"},  # wtype: a bare modifier tap
+])
+def test_automatic_mode_never_takes_focus_back_for_the_keys(stub, monkeypatch, kwargs):
+    # the automatic rule puts keys on the human's screen only because the
+    # window has their focus; if they leave it before the keys go out,
+    # focusing it again would pull them back and type into it
+    monkeypatch.delenv("HYPRUSE_BACKGROUND")
+    active = ["0xabc"]
+    monkeypatch.setattr(srv, "_active_address", lambda: active[0])
+    real_decide = srv.bg.decide
+
+    def decide_then_human_leaves(*a):
+        out = real_decide(*a)
+        active[0] = "0xother"
+        return out
+
+    def dispatch(*a):  # a focuswindow does take the focus, as it would live
+        stub["dispatch"].append(a)
+        if a[0] == "focuswindow":
+            active[0] = a[1].removeprefix("address:")
+
+    monkeypatch.setattr(srv.bg, "decide", decide_then_human_leaves)
+    monkeypatch.setattr(srv.hyprctl, "dispatch", dispatch)
+    with pytest.raises(srv.trust.TrustError, match="no key was sent"):
+        srv.keyboard(window="0xabc", **kwargs)
+    assert stub["dispatch"] == []
+    assert stub["shortcuts"] == [] and stub["typed"] == [] and stub["keys"] == []
+
+
+def test_automatic_mode_types_into_the_focused_window_without_refocusing(stub, monkeypatch):
+    monkeypatch.delenv("HYPRUSE_BACKGROUND")
+    out = srv.keyboard("type", text="hi", window="0xabc")
+    assert stub["dispatch"] == [] and stub["slept"] == []
+    assert stub["shortcuts"] == [("", "h", ""), ("", "i", "")]
+    assert out == "typed 2 characters into 0xabc with sendshortcut"
 
 
 def test_wayland_dry_run_names_sendshortcut(stub, monkeypatch):
@@ -529,6 +571,33 @@ def test_xwayland_keys_go_out_under_the_seat_lock(xwayland, monkeypatch):
     srv.keyboard("type", text="hi", window="0xabc")
     assert free["send"] == [False]
     assert free["check"][-1] is False  # the last focus check, right before the keys
+    assert _seat_free_elsewhere()  # and released after
+
+
+@pytest.mark.parametrize("kwargs,sent", [
+    ({"action": "type", "text": "ok上"}, "typed"),  # the layout has no key for 上
+    ({"action": "key", "keys": "super"}, "keys"),  # a bare modifier tap
+])
+def test_automatic_mode_wtype_keys_go_out_under_the_seat_lock(stub, monkeypatch, kwargs, sent):
+    # the focus check that replaces focuswindow holds the seat through to
+    # wtype's keys, as sendshortcut's does
+    monkeypatch.delenv("HYPRUSE_BACKGROUND")
+    free = {"check": [], "send": []}
+
+    def checked():
+        free["check"].append(_seat_free_elsewhere())
+        return "0xabc"
+
+    def send(arg):
+        free["send"].append(_seat_free_elsewhere())
+        stub[sent].append(arg)
+
+    monkeypatch.setattr(srv, "_active_address", checked)
+    monkeypatch.setattr(srv.hinput, "type_text" if sent == "typed" else "key_combo", send)
+    srv.keyboard(window="0xabc", **kwargs)
+    assert free["send"] == [False]
+    assert free["check"][-1] is False  # the last focus check, right before the keys
+    assert stub["dispatch"] == []
     assert _seat_free_elsewhere()  # and released after
 
 

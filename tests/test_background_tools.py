@@ -448,15 +448,25 @@ def test_the_guarantee_requires_a_window(wired_bg, monkeypatch):
 def test_keys_that_focus_a_window_are_refused_while_a_down_holds_a_button(
     wired_bg, monkeypatch, dry
 ):
-    # keyboard(window=) on the human's screen focuses the window first, and
+    # keyboard(window=, background=false) focuses the window first, and
     # Hyprland warps the cursor into a window it focuses
     monkeypatch.setattr(srv.hinput, "_down", "left")
     if dry:
         monkeypatch.setenv("HYPRUSE_DRYRUN", "1")
     wired_bg["active"] = "0xa"
     with pytest.raises(srv.hinput.InputError, match="held by pointer down"):
-        srv.keyboard("type", text="hi", window="0xa")
+        srv.keyboard("type", text="hi", window="0xa", background=False)
     assert wired_bg["dispatch"] == [] and wired_bg["typed"] == []
+
+
+@pytest.mark.usefixtures("lua_session")
+def test_keys_for_the_humans_window_still_go_while_a_down_holds_a_button(wired_bg, monkeypatch):
+    # the window already has the focus, so nothing is focused and the
+    # cursor stays where the hold put it
+    monkeypatch.setattr(srv.hinput, "_down", "left")
+    wired_bg["active"] = "0xa"
+    srv.keyboard("type", text="x", window="0xa")
+    assert wired_bg["shortcuts"] == [("", "x", "")] and wired_bg["dispatch"] == []
 
 
 @pytest.mark.usefixtures("lua_session")
@@ -1353,9 +1363,11 @@ def test_then_ui_after_a_background_press_that_closed_its_window_shows_no_other(
 def test_the_keyboard_on_the_humans_own_window_stays_in_the_foreground(wired_bg):
     wired_bg["active"] = "0xa"
     srv.keyboard("type", text="x", window="0xa")
-    # focused, then the keys to the keyboard focus, no window named
+    # the keys to the keyboard focus, no window named, and no focus dispatch:
+    # the window has the focus already, and focusing it again could only pull
+    # the human back into it if they had just left
     assert wired_bg["typed"] == [] and wired_bg["shortcuts"] == [("", "x", "")]
-    assert ("focuswindow", "address:0xa") in wired_bg["dispatch"]
+    assert wired_bg["dispatch"] == []
 
 
 def test_the_guarantee_keeps_click_and_keys_off_the_humans_windows(wired_bg, monkeypatch):

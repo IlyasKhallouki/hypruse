@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `keyboard` with `window=` on the window you are in focused that window
+  again just before sending the keys, which also moved your cursor to its
+  middle. In automatic background mode that call runs on your screen only
+  because the window has your focus, so the dispatch did nothing useful,
+  except when you switched away in between: then it pulled you back into
+  the window you had just left and typed there. The window is no longer
+  focused again: its focus is checked under the seat lock right before the
+  keys, and if it has gone nothing is sent. A switch in the middle of a
+  long text can still leave the rest of it with the window you moved to,
+  as before. `background=false` and `HYPRUSE_BACKGROUND=0` still focus the
+  window first (#18, thanks @ConsultingFuture4200).
+
 ## [0.17.0] - 2026-12-17
 
 ### Added
