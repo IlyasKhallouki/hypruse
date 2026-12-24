@@ -154,6 +154,21 @@ def test_wayland_keys_are_not_sent_when_focus_did_not_arrive(stub, monkeypatch):
 
 
 @pytest.mark.parametrize("kwargs", [
+    {"action": "type", "text": "ok上"},  # wtype: the layout has no key for 上
+    {"action": "key", "keys": "super"},  # wtype: a bare modifier tap
+])
+def test_wtype_keys_are_not_sent_when_focusing_did_not_take(stub, monkeypatch, kwargs):
+    # HYPRUSE_BACKGROUND=0 here: the window is focused first, and a window
+    # can refuse the focus; wtype would then type into whatever has it, as
+    # sendshortcut would, and say it typed into this window
+    monkeypatch.setattr(srv, "_active_address", lambda: "0xother")
+    with pytest.raises(srv.trust.TrustError, match="after focusing it, so no key was sent"):
+        srv.keyboard(window="0xabc", **kwargs)
+    assert stub["dispatch"] == [("focuswindow", "address:0xabc")]
+    assert stub["typed"] == [] and stub["keys"] == []
+
+
+@pytest.mark.parametrize("kwargs", [
     {"action": "type", "text": "hi"},  # sendshortcut
     {"action": "type", "text": "ok上"},  # wtype: the layout has no key for 上
     {"action": "key", "keys": "super"},  # wtype: a bare modifier tap
@@ -179,7 +194,10 @@ def test_automatic_mode_never_takes_focus_back_for_the_keys(stub, monkeypatch, k
 
     monkeypatch.setattr(srv.bg, "decide", decide_then_human_leaves)
     monkeypatch.setattr(srv.hyprctl, "dispatch", dispatch)
-    with pytest.raises(srv.trust.TrustError, match="no key was sent"):
+    # and it says what works now: the window is not the human's any more
+    with pytest.raises(srv.trust.TrustError,
+                       match="no key was sent; call keyboard again to send them to it in the "
+                             "background"):
         srv.keyboard(window="0xabc", **kwargs)
     assert stub["dispatch"] == []
     assert stub["shortcuts"] == [] and stub["typed"] == [] and stub["keys"] == []

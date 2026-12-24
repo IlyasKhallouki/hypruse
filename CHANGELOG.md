@@ -22,6 +22,14 @@ All notable changes to this project are documented here. The format follows
 - `--out x.webp` (and `.avif`) is refused again on Python 3.11 and 3.12
   without a system `mime.types`, as on a stock Arch install, instead of
   saving a PNG or JPEG under a WebP name.
+- `keyboard` with `window=` and `background=false` or `HYPRUSE_BACKGROUND=0`
+  focuses the window first. Text the keyboard layout has no key for, and a
+  bare modifier tap, then went out through wtype without a check that the
+  focus had arrived, and the reply said they went into that window. They
+  now get the same check as other keys, and nothing is sent if the window
+  does not have the focus. When the window you are in loses the focus
+  before its keys, the refusal now says that calling again sends them in
+  the background.
 
 ## [0.17.0] - 2026-12-17
 

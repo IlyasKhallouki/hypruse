@@ -1932,13 +1932,13 @@ def keyboard(
     if window and not stay:
         hyprctl.dispatch("focuswindow", addr_str)
         time.sleep(0.05)  # let keyboard focus settle before typing into it
-    if stay and chords is None:
+    if window and chords is None:
         # wtype types into whatever has the keyboard, so the same check as
-        # sendshortcut's below, held through to the last key
+        # sendshortcut's below, held through to the last key; after a
+        # focuswindow too, which a window can refuse
         with hinput.seat_held():
             if _active_address() != keyed["address"]:
-                raise trust.TrustError(f"{keyed['address']} does not have keyboard focus "
-                                       "any more, so no key was sent")
+                raise trust.TrustError(_keys_lost_focus(keyed["address"], stay))
             if action == "type":
                 hinput.type_text(text)
             else:
@@ -1955,9 +1955,7 @@ def keyboard(
         # check to the last key, as for wtype's.
         with hinput.seat_held():
             if _active_address() != keyed["address"]:
-                after = " after focusing it" if window and not stay else ""
-                raise trust.TrustError(f"{keyed['address']} does not have keyboard focus"
-                                       f"{after}, so no key was sent")
+                raise trust.TrustError(_keys_lost_focus(keyed["address"], stay, bool(window)))
             _send_chords(chords, keyed["address"], named=xwayland or _hyprlang_keys())
     elif action == "type":
         hinput.type_text(text)
@@ -1968,6 +1966,18 @@ def keyboard(
     if action == "type":
         return _acted(f"typed {len(text)} characters{into}{how}{note}", then)
     return _acted(f"pressed {keys}{into}{how}{note}", then)
+
+
+def _keys_lost_focus(addr: str, stay: bool, focused: bool = True) -> str:
+    """The refusal when the window is not focused right before its keys.
+    `stay`: automatic mode sent them to the human's screen because the
+    window had the focus, so calling again sends them in the background.
+    `focused`: hypruse dispatched focuswindow to it first."""
+    if stay:
+        return (f"{addr} does not have keyboard focus any more, so no key was sent; "
+                "call keyboard again to send them to it in the background")
+    after = " after focusing it" if focused else ""
+    return f"{addr} does not have keyboard focus{after}, so no key was sent"
 
 
 def _give_locks_back() -> str:
