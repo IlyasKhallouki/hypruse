@@ -19,9 +19,11 @@ All notable changes to this project are documented here. The format follows
   long text can still leave the rest of it with the window you moved to,
   as before. `background=false` and `HYPRUSE_BACKGROUND=0` still focus the
   window first (#18, thanks @ConsultingFuture4200).
-- `--out x.webp` (and `.avif`) is refused again on Python 3.11 and 3.12
-  without a system `mime.types`, as on a stock Arch install, instead of
-  saving a PNG or JPEG under a WebP name.
+- `--out x.webp` is refused on Python 3.11 and 3.12 without a system
+  `mime.types`, as on a stock Arch install, instead of saving a PNG or
+  JPEG under that name. So are `.jxl` on any Python without that file, and
+  `.qoi`, which Python does not know even with it (#20, thanks
+  @mikkelelliot).
 - `keyboard` with `window=` and `background=false` or `HYPRUSE_BACKGROUND=0`
   focuses the window first. Text the keyboard layout has no key for, and a
   bare modifier tap, then went out through wtype without a check that the

@@ -332,9 +332,9 @@ def _steps(arg: str) -> list[dict[str, Any]]:
 
 # the image format a capture file name asks for, by its suffix
 _FORMAT_OF = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg"}
-# image names refused even where mimetypes does not know them: Python before
-# 3.13 learns .webp and .avif only from a system mime.types, which Arch does
-# not install by default
+# image names refused even where mimetypes does not know them: without a
+# system mime.types, which Arch does not install by default, Python before
+# 3.13 does not know .webp and none knows .jxl; .qoi is unknown even with it
 _OTHER_IMAGE = {".webp", ".avif", ".gif", ".bmp", ".tif", ".tiff", ".jxl", ".heic", ".qoi"}
 
 
