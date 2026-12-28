@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-28
+
 ### Fixed
 
 - `keyboard` with `window=` on the window you are in focused that window
